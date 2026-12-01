@@ -4,6 +4,23 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Access-log privacy filter ready for uvicorn 0.55 (2026-12-01)
+
+Branch `fix/uvicorn-055-access-log`. Upgrade actions: none.
+
+### Why
+
+uvicorn 0.55.0 (released after main's last green CI) logs the request path exactly as the client sent it (`scope["raw_path"]`) instead of re-quoting the decoded path. `requirements.txt` allows `>=0.41,<1.0`, so CI installed 0.55 and `test_access_log_strips_query_from_uvicorns_own_rendering` failed on every PR (its fake scope had no `raw_path`). The production image is still on 0.54 (its pip layer is cached until `requirements.txt` changes).
+
+Checking this showed that `StripQueryStringFilter` already let a client-hidden "?" through on 0.54 in production: a "?" encoded three levels deep with a mixed encoding (`%2525%2533f`) was logged with the text after it, and so was a hidden "?" followed later by a visible one (only the visible one was cut). With 0.55's raw logging, two levels (`%25%33f`) would have been enough. No first-party client sends these paths: the text would be whatever the sender put in the path.
+
+### Changed
+
+- `log_config.StripQueryStringFilter`: the part of the path before any visible `?` / `%3F` / `%253F`… is percent-decoded up to 16 rounds. If a `?` or `/api/audio/` appears there, or it is still changing at the cap, or it is longer than 8,192 chars, the line is cut at its first `%` (nothing before it decodes; a visible audio name before it is still masked). On 0.55 this also keeps encoded audio routes (`/api/au%64io/<name>`, `/api/audio%2F<name>`) from logging the clip's secret name. Normal paths log the same as before on 0.54; hidden forms are now cut on both versions, and an audio path containing a `%` now ends in `?…`.
+- `tests/test_no_user_content_in_logs.py`: the uvicorn-rendering test builds the scope like uvicorn's protocols do (`raw_path` included), so it runs against 0.54 and 0.55. New tests cover hidden encodings (alone and followed by a visible mark), encoded audio routes, the round and length caps, and paths with escapes but no query.
+
+---
+
 ## [Unreleased] — Claude Code helpers: agents vs skills, and a CLAUDE.md three times smaller (2026-11-26)
 
 Branch `chore/agents-skills-claude-md`. Docs and Claude Code config only; no code or behavior change.

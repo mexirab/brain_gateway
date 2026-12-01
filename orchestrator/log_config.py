@@ -14,6 +14,7 @@ import re
 import uuid
 from contextvars import ContextVar
 from typing import Any, Dict
+from urllib.parse import unquote
 
 # Context variable for request ID tracking
 request_id_var: ContextVar[str] = ContextVar("request_id", default="")
@@ -92,14 +93,40 @@ def content_shape(text: Any) -> str:
 
 
 # Where the query text starts in an access line's path: a "?", or one the
-# client percent-encoded. uvicorn re-quotes the decoded path, so a "%3F" sent
-# by the client is logged as "%3F" and a "%253F" as "%253F", text following.
+# client percent-encoded ("%3F", "%253F"…). uvicorn up to 0.54 logs the
+# re-quoted decoded path; 0.55+ logs the raw path exactly as the client sent
+# it, so any encoding the client chose reaches the line, text following.
 _QUERY_START_RE = re.compile(r"\?|%(?:25)*3f", re.IGNORECASE)
-
 
 # Tokenless audio URLs (/api/audio/<name>): the name is the only secret, and
 # the clip is a spoken reply. Logged, it would be fetchable from Loki.
 _AUDIO_NAME_RE = re.compile(r"(/api/audio/)[^/?#\s]+")
+
+# Decoding rounds before a raw path that is still changing is treated as
+# hiding something, and the length past which it is without decoding (no real
+# path is that long; uvicorn accepts far longer targets). Both bound the work
+# on a hostile path, which runs on the event loop for every access line.
+_MAX_DECODE_ROUNDS = 16
+_MAX_DECODE_CHARS = 8192
+
+
+def _hidden_by_encoding(path: str) -> bool:
+    """True when percent-decoding the logged path, round after round, reveals
+    a "?" (e.g. "%25%33f" -> "%3f" -> "?") or "/api/audio/" (e.g.
+    "/api/au%64io/<name>", whatever the name starts with). uvicorn 0.55+ logs
+    the raw path as the client sent it, so neither need be visible in the
+    line. A path still changing after _MAX_DECODE_ROUNDS, or longer than
+    _MAX_DECODE_CHARS, counts too."""
+    if len(path) > _MAX_DECODE_CHARS:
+        return True
+    for _ in range(_MAX_DECODE_ROUNDS):
+        decoded = unquote(path)
+        if "?" in decoded or "/api/audio/" in decoded:
+            return True
+        if decoded == path:
+            return False
+        path = decoded
+    return True
 
 
 class StripQueryStringFilter(logging.Filter):
@@ -113,8 +140,17 @@ class StripQueryStringFilter(logging.Filter):
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             path = args[2]
             start = _QUERY_START_RE.search(path)
-            if start:
-                path = path[: start.start()] + "?…"
+            cut = start.start() if start else None
+            # Only the part before a visible mark: a real "?" in the whole
+            # path would count as hidden and move ordinary cuts.
+            head = path if cut is None else path[:cut]
+            if "%" in head and _hidden_by_encoding(head):
+                # Nothing before the first "%" decodes, so a hidden "?" or
+                # audio name sits after it, ahead of any visible mark. Names
+                # visible before it are masked below.
+                cut = head.index("%")
+            if cut is not None:
+                path = path[:cut] + "?…"
             path = _AUDIO_NAME_RE.sub(r"\1…", path)
             if path != args[2]:
                 record.args = args[:2] + (path,) + args[3:]
