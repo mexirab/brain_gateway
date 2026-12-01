@@ -225,8 +225,9 @@ def test_access_log_query_string_stripped():
 @pytest.mark.parametrize(
     "full_path",
     [
-        # uvicorn logs quote(scope["path"]): a "?" the client sent as %3F
-        # arrives decoded and is re-quoted, with the text still after it
+        # uvicorn 0.54 logs quote(scope["path"]): a "?" the client sent as
+        # %3F arrives decoded and is re-quoted, with the text still after it
+        # (0.55 logs the path as sent, the same string here)
         "/api/documents%3Fsearch%3Dprivate%20words",
         "/api/documents%3fsearch=private",
         "/api/documents%253Fsearch%253Dprivate",
@@ -263,13 +264,16 @@ def test_access_log_encoded_query_mark_stripped(full_path):
         "/api/documents%253Fsearch=private",
         "/api/documents%253fsearch=private",
         "/api/documents%25253Fsearch=private",
-        "/api/documents%25%33fsearch=private",  # decodes to "%3f", logged "%253f"
+        "/api/documents%25%33fsearch=private",  # 0.54 logs "%253f"; 0.55 logs it as sent
     ],
 )
 def test_access_log_strips_query_from_uvicorns_own_rendering(target):
-    """The strings above, but produced by the installed uvicorn: its HTTP
-    protocols set scope["path"] = unquote(<target path>) and log
-    get_path_with_query_string(scope) (quote(path) + "?" + query)."""
+    """The strings above, but produced by the installed uvicorn. Its HTTP
+    protocols split the request target at the first "?" into
+    scope["raw_path"] (bytes as sent) and scope["query_string"], set
+    scope["path"] = unquote(raw_path), and log
+    get_path_with_query_string(scope): quote(path) up to 0.54, raw_path as
+    sent from 0.55, then "?" + query."""
     import logging
     from urllib.parse import unquote
 
@@ -277,12 +281,116 @@ def test_access_log_strips_query_from_uvicorns_own_rendering(target):
     from orchestrator.log_config import StripQueryStringFilter
 
     raw_path, _, query = target.partition("?")
-    scope = {"type": "http", "path": unquote(raw_path), "query_string": query.encode("ascii"), "root_path": ""}
+    scope = {
+        "type": "http",
+        "path": unquote(raw_path),
+        "raw_path": raw_path.encode("ascii"),
+        "query_string": query.encode("ascii"),
+        "root_path": "",
+    }
     args = ("10.0.0.1:5000", "GET", uvicorn_utils.get_path_with_query_string(scope), "1.1", 404)
     rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
     assert StripQueryStringFilter().filter(rec) is True
     assert "private" not in rec.getMessage()
     assert "/api/documents?…" in rec.getMessage()
+
+
+def _deep_hidden_mark(levels: int) -> str:
+    """A "?" percent-encoded `levels` times with its "3" encoded as "%33" at
+    the base, so _QUERY_START_RE never sees "%(25)*3f" in the raw text."""
+    mark = "%25%33f"  # 2 levels: -> "%3f" -> "?"
+    for _ in range(levels - 2):
+        mark = mark.replace("%", "%25")
+    return mark
+
+
+@pytest.mark.parametrize(
+    "full_path",
+    [
+        # uvicorn 0.55+ logs the raw path as sent: encodings that only show a
+        # "?" after decoding, once or several times
+        pytest.param("/api/documents%25%33fsearch=private", id="pct-encoded-3"),
+        pytest.param("/api/documents%25%33Fsearch=private", id="pct-encoded-3-upper"),
+        pytest.param("/api/documents%2%35%33fsearch=private", id="pct-encoded-5-and-3"),
+        pytest.param("/api/documents%2525%2533fsearch=private", id="three-levels"),
+        pytest.param("/api/documents" + _deep_hidden_mark(10) + "search=private", id="ten-levels"),
+        pytest.param("/api/documents" + _deep_hidden_mark(30) + "search=private", id="past-round-cap"),
+        pytest.param("/api/documents%25%33fsearch=private?x=1", id="hidden-then-real-query"),
+        pytest.param("/api/documents%25%33fsearch=private%3f", id="hidden-then-visible-mark"),
+        # 0.54 (quote of the decoded path) logs this as "%2525%2533f…%3D…?…"
+        pytest.param("/api/documents%2525%2533fsearch%3Dprivate?page=2", id="prod-054-rendering"),
+    ],
+)
+def test_access_log_query_mark_hidden_by_raw_encoding_stripped(full_path):
+    import logging
+
+    from orchestrator.log_config import StripQueryStringFilter
+
+    args = ("10.0.0.1:5000", "GET", full_path, "1.1", 404)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert StripQueryStringFilter().filter(rec) is True
+    assert "private" not in rec.getMessage()
+    assert "/api/documents?…" in rec.getMessage()
+
+
+@pytest.mark.parametrize(
+    "full_path",
+    [
+        pytest.param("/api/docs%25%32F3", id="double-encoded-slash"),
+        pytest.param("/api/caf%C3%A9/menu", id="utf8"),
+        pytest.param("/api/docs%zz/3", id="invalid-escape"),
+        pytest.param("/api/100%25/done", id="literal-percent"),
+        pytest.param("/api/x%", id="trailing-percent"),
+        pytest.param("/api/x%F", id="short-escape"),
+        pytest.param("/api/x%FF", id="invalid-utf8"),
+        pytest.param("/api/x%C0%BF", id="overlong"),
+    ],
+)
+def test_access_log_raw_encoded_path_without_query_untouched(full_path):
+    import logging
+
+    from orchestrator.log_config import StripQueryStringFilter
+
+    args = ("10.0.0.1:5000", "GET", full_path, "1.1", 200)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert StripQueryStringFilter().filter(rec) is True
+    assert rec.args == args
+
+
+def test_access_log_overlong_raw_path_cut_without_decoding(monkeypatch):
+    import logging
+
+    from orchestrator import log_config
+
+    monkeypatch.setattr(log_config, "unquote", lambda text: pytest.fail("decoded an overlong path"))
+    full_path = "/api/x/" + "%41" * 3000 + "/private"
+    args = ("10.0.0.1:5000", "GET", full_path, "1.1", 404)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert log_config.StripQueryStringFilter().filter(rec) is True
+    assert rec.args[2] == "/api/x/?…"
+
+
+def test_access_log_raw_path_decoding_stops_at_round_cap(monkeypatch):
+    """A path still decoding after the round cap: the work stops at the cap,
+    and the path counts as hiding a query (cut at its first "%")."""
+    import logging
+
+    from orchestrator import log_config
+
+    calls = []
+    real_unquote = log_config.unquote
+
+    def counting_unquote(text):
+        calls.append(len(text))
+        return real_unquote(text)
+
+    monkeypatch.setattr(log_config, "unquote", counting_unquote)
+    full_path = "/api/x/" + "%" + "25" * 500 + "41" + "/private"
+    args = ("10.0.0.1:5000", "GET", full_path, "1.1", 404)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert log_config.StripQueryStringFilter().filter(rec) is True
+    assert len(calls) == log_config._MAX_DECODE_ROUNDS
+    assert rec.args[2] == "/api/x/?…"
 
 
 @pytest.mark.parametrize("full_path", ["/api/documents", "/api/docs%2F3", "/api/audio", "/api/audiox/3f9a1c2e.wav"])
@@ -308,7 +416,16 @@ _AUDIO_TOKEN = "Ab3_-x9Kq2LmN0pQr7StUv8w"  # secrets.token_urlsafe(18) shape
         pytest.param("/api/audio/3f9a1c2e.mp3", "/api/audio/…", id="old-clip"),
         pytest.param(f"/api/audio/{_AUDIO_TOKEN}.wav?x=private", "/api/audio/…?…", id="with-query"),
         pytest.param(f"/api/audio/{_AUDIO_TOKEN}.wav%3Fx=private", "/api/audio/…?…", id="encoded-query"),
-        pytest.param(f"/api/audio/{_AUDIO_TOKEN}%2Fx", "/api/audio/…", id="encoded-slash"),
+        # a "%" anywhere in an audio path cuts there (decoding could reveal
+        # another name): the visible name before it is still masked
+        pytest.param(f"/api/audio/{_AUDIO_TOKEN}%2Fx", "/api/audio/…?…", id="encoded-slash"),
+        # uvicorn 0.55+ logs the raw path, so the route can be spelled encoded
+        pytest.param(f"/api/au%64io/s-{_AUDIO_TOKEN}.wav", "/api/au?…", id="encoded-route"),
+        pytest.param(f"/api/audio%2Fs-{_AUDIO_TOKEN}.wav", "/api/audio?…", id="encoded-route-slash"),
+        pytest.param(f"/api/audio%2F{_AUDIO_TOKEN}.wav?x=private", "/api/audio?…", id="encoded-route-query"),
+        pytest.param(f"/api/audio/x/../au%64io/{_AUDIO_TOKEN}.wav", "/api/audio/…/../au?…", id="second-name-hidden"),
+        pytest.param(f"/api/audio%2F%20{_AUDIO_TOKEN}.wav", "/api/audio?…", id="encoded-route-space"),
+        pytest.param(f"/api/audio%2F%23{_AUDIO_TOKEN}.wav", "/api/audio?…", id="encoded-route-hash"),
     ],
 )
 def test_access_log_audio_name_redacted(full_path, logged):
