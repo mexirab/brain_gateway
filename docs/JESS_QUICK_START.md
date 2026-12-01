@@ -89,6 +89,7 @@ Brain dumps are the highest-leverage feature for ADHD use. You never have to kno
 | "What's on my calendar?" | Today's events read aloud |
 | "Add pickleball Thursday at 7pm" | Creates a Google Calendar event (requires the wizard's Calendar integration) |
 | "Check my email" / "Any new messages?" | Read-only Gmail summary (requires the wizard's Gmail integration) |
+| "Read me the email from the airline" / "What does that email say?" | Finds the email and reads you its full text (read-only; it stays unread). Typed chat only, not voice |
 
 The assistant also proactively announces upcoming events with escalating alerts (1hr → 30min → 15min → 5min) and computes "leave by" times for events with locations.
 
