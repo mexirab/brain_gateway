@@ -63,21 +63,27 @@ BACKLOG_CATEGORIES = {"task", "errand"}
 _URGENCY_TO_PRIORITY = {"soon": "high", "today": "high", "someday": "low", "later": "low"}
 
 
+def destination(category: Any, urgency: Any) -> str:
+    """Where ``route_item`` sends an item: "reminder", "backlog" or "memory"
+    (RAG, also the fallback). Pure, so the write-tool gate (``tool_intent``)
+    can tell which kind of change a brain_dump item needs before it runs."""
+    if category == "reminder" or (category in REMINDER_CATEGORIES and urgency in ("now", "today")):
+        return "reminder"
+    if category in BACKLOG_CATEGORIES:
+        return "backlog"
+    return "memory"
+
+
 async def route_item(item: CapturedItem) -> str:
     """Route a single captured item to its destination.
 
     Returns a short confirmation string.
     """
-    if item.category == "reminder" or (item.category in REMINDER_CATEGORIES and item.urgency in ("now", "today")):
+    where = destination(item.category, item.urgency)
+    if where == "reminder":
         return await _route_to_reminder(item)
-
-    if item.category in BACKLOG_CATEGORIES:
+    if where == "backlog":
         return await _route_to_backlog(item)
-
-    if item.category in RAG_CATEGORIES:
-        return await _route_to_rag(item)
-
-    # Fallback: store in RAG
     return await _route_to_rag(item)
 
 

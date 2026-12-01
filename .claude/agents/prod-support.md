@@ -310,6 +310,10 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 4. Refused by the shared guard (`ha_guard.py`)? `bgw_ha_call_refused_total{path=tool|nlp|api}` + WARNING `[HA] Legacy command refused` / `[HA] API command refused`. unlock / open-cover / vacuum are refused by design (chat, fast path, `/api/ha/command`).
 5. Chat only — refused by the did-the-user-ask gate (`ha_intent.py`)? `bgw_ha_unrequested_blocked_total{domain}` / `bgw_ha_intent_decision_total{result,via}` + Loki `Blocked unrequested home_assistant call` (ids only; reason `none` = no device intent in the user's message, `untrusted_content` = intent not explicit enough after a web/mail/memory/photo result). The call never ran and the model should have asked, naming the device; a "yes" to that question goes through. `allowed{via=confirmed}` climbing with the blocks = the detector misses real requests. To measure without blocking: `HA_INTENT_GATE=shadow` in `.env` + `docker compose up -d --force-recreate orchestrator` (logs "Would block …", still executes). Fast path, `/api/ha/command` and internal callers are never gated.
 
+### "Jess asked instead of saving / setting it" (after reading mail, a page, a photo …)
+1. The write-tool gate (`tool_intent.py`) refused the write (or a `look_it_up` URL the user didn't write): `bgw_tool_intent_decision_total{tool,result,via}` + Loki `{container="brain-orchestrator"} | json | logger="orchestrator.tool_intent"` (`trigger=` names the tool whose result made the turn strict). Nothing ran; a "yes" to Jess's question goes through.
+2. Working as designed unless the user's own words asked for that change; then it's a detector miss (`allowed{via=~"confirmed|confirmed_next_turn"}` rising with the blocks). Runbook: `monitoring/README.md` → Write-tool gate.
+
 ### "Reminders not firing"
 1. Check scheduler is running: health endpoint → `scheduler.running`
 2. Check pending reminders: `curl -s http://localhost:8888/api/reminders`

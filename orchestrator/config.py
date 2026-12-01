@@ -217,6 +217,13 @@ class Settings(BaseSettings):
     # (ha_intent): enforce (refuse unrequested calls) | shadow (count + log
     # "would block", still execute) | off. Read at process start.
     ha_intent_gate: str = "enforce"
+    # Write-tool gate (tool_intent): after a tool returned someone else's text
+    # this turn, state-changing tools (memory, reminders, calendar, lists,
+    # tasks, meds, pantry, sheets...) run only when the user's own words ask
+    # for that kind of change; look_it_up URLs must come from the user's
+    # message. enforce | shadow (count + log "would block", still execute) |
+    # off. Read at process start.
+    tool_intent_gate: str = "enforce"
 
     # -- Helios wake-on-demand (PT-C) --------------------------------------------
     # Power-tier the GPU box: Helios runs only the model layer (vLLM/TTS/STT) and
@@ -780,9 +787,9 @@ class Settings(BaseSettings):
             return 1
         return v
 
-    @field_validator("ha_intent_gate")
+    @field_validator("ha_intent_gate", "tool_intent_gate")
     @classmethod
-    def validate_ha_intent_gate(cls, v: str) -> str:
+    def validate_intent_gate_mode(cls, v: str) -> str:
         # Anything unrecognised enforces: a typo must not switch a safety gate off.
         v = (v or "").strip().lower()
         return v if v in ("enforce", "shadow", "off") else "enforce"
