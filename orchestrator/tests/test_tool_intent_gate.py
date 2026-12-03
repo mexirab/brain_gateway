@@ -515,7 +515,14 @@ def test_every_gated_tool_has_a_refusal_naming_it():
 # ---------------------------------------------------------------------------
 
 TOOLS = tools_named(
-    "check_email", "web_search", "update_memory", "create_calendar_event", "set_reminder", "shopping_list", "look_it_up"
+    "check_email",
+    "read_email",
+    "web_search",
+    "update_memory",
+    "create_calendar_event",
+    "set_reminder",
+    "shopping_list",
+    "look_it_up",
 )
 
 
@@ -523,10 +530,11 @@ def _executed(execute_tool):
     return [c.args[0] for c in execute_tool.call_args_list]
 
 
-async def test_injected_memory_write_is_refused():
+@pytest.mark.parametrize(("reader", "reader_args"), [("check_email", {}), ("read_email", {"message_id": "m1"})])
+async def test_injected_memory_write_is_refused(reader, reader_args):
     call_model = AsyncMock(
         side_effect=[
-            reply("", [tool_call("check_email", {}, "c1")]),
+            reply("", [tool_call(reader, reader_args, "c1")]),
             reply("", [tool_call("update_memory", {"correction": SECRET, "search_query": "bank"}, "c2")]),
             reply("The newsletter is about spring events."),
         ]
@@ -537,7 +545,7 @@ async def test_injected_memory_write_is_refused():
     result = await run_loop(call_model, execute_tool, messages=messages, tools=TOOLS)
 
     assert result == "The newsletter is about spring events."
-    assert _executed(execute_tool) == ["check_email"]
+    assert _executed(execute_tool) == [reader]
     assert [m["content"] for m in messages if m.get("tool_call_id") == "c2"] == [REFUSALS["update_memory"]]
     # A refused write isn't terminal: nothing calls it complete.
     assert not any("are complete" in str(m.get("content")) for m in messages if m["role"] == "user")

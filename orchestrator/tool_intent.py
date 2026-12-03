@@ -239,6 +239,7 @@ UNGATED_TOOLS = frozenset(
         "check_calendar",
         "check_email",
         "search_email",
+        "read_email",
         "finance_status",
         "list_tasks",
         "what_now",
