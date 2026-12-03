@@ -117,6 +117,32 @@ REQUESTS = [
     ("log_set", "8 reps at 135"),
     ("workout_setup", "add a location for the hotel gym"),
     ("modify_workout", "swap the bench for dumbbells"),
+    # Bodyweight and timed sets.
+    ("log_set", "held a plank for 45 seconds"),
+    ("log_set", "did 20 push-ups"),
+    ("log_set", "20 push-ups"),
+    ("log_set", "15 diamond push-ups"),
+    ("log_set", "30 burpees done"),
+    ("log_set", "2 minutes of jumping jacks"),
+    ("log_set", "45 second wall sit"),
+    ("log_set", "wall sit for about 40 seconds"),
+    ("log_set", "plank 45s"),
+    ("log_set", "held it for a minute"),
+    ("log_set", "I held it for a minute"),
+    ("log_set", "held for 45 seconds"),
+    ("log_set", "held the plank for a full minute"),
+    ("log_set", "twenty push-ups"),
+    ("log_set", "plank for 1.5 minutes"),
+    ("log_set", "plank for thirty seconds"),
+    ("log_set", "3x10 push-ups"),
+    ("log_set", "push ups x 20"),
+    ("log_set", "log my planks"),
+    ("log_set", "log my push-ups"),
+    ("log_set", "log my wall sits"),
+    ("workout_setup", "add my own exercise, the cable crunch"),
+    ("workout_setup", "push my bench up to 185"),
+    ("modify_workout", "push up my workout to 4pm"),
+    ("log_set", "squats 3x10"),
 ]
 
 
@@ -162,6 +188,43 @@ NOT_REQUESTS = [
     ("routine_action", "what's the weather?"),
     ("helios_power", "check the system logs"),
     ("log_set", "what's the weather like for a run?"),
+    # A move counts only next to a count or a duration.
+    ("log_set", "is a 30 day plank challenge worth it?"),
+    ("log_set", "what does the email say about push-ups?"),
+    ("log_set", "the burpee video was funny"),
+    ("log_set", "how long should a plank be?"),
+    ("log_set", "I have to leave for squats in 10 minutes"),
+    ("log_set", "the 100 push-up challenge"),
+    ("log_set", "10 minute abs video in the email"),
+    ("workout_setup", "what exercises are in the email?"),
+    ("log_set", "a 30 second plank challenge"),
+    ("log_set", "is the plank for 2 minutes challenge worth it?"),
+    ("log_set", "the 10 minute plank video"),
+    ("log_set", "does a 10 minute plank routine work?"),
+    ("log_set", "read me the newsletter about 50 burpees"),
+    ("log_set", "what does the email about the 30 second plank say?"),
+    ("log_set", "do I have to sit up for 30 minutes after the pill?"),
+    ("log_set", "pull up 10 minutes early"),
+    ("log_set", "chin up, 10 minutes to go"),
+    ("log_set", "they held it for 10 minutes at the pharmacy, check my email"),
+    ("log_set", "I was held for 30 minutes at the airport"),
+    ("log_set", "I held that for a second before replying to the email"),
+    ("log_set", "buy 10 planks of wood for the shelf"),
+    ("log_set", "add 2 crunch bars to the shopping list"),
+    ("log_set", "bring 3 dips to the party, and check my email"),
+    ("log_set", "there were 2 rollouts today, any new mail?"),
+    ("log_set", "the hotel has 2 squat racks"),
+    ("log_set", "10 squat variations from the newsletter"),
+    ("log_set", "100 push ups a day, says the email"),
+    ("log_set", "the 90's push up craze"),
+    ("log_set", "the leg raise video was funny"),
+    ("log_set", "pull up the email and add the dentist to my calendar"),
+    ("log_set", "wait a minute, pull up my calendar"),
+    ("log_set", "at 5, pull up the email from school"),
+    ("log_set", "sit up straight and add milk to the list"),
+    ("log_set", "I held for 20 minutes on the phone with the pharmacy"),
+    ("log_set", "the package got held for 30 minutes at customs"),
+    ("log_set", "50 squats a week, says the email"),
 ]
 
 
@@ -337,6 +400,12 @@ def test_no_untrusted_content_no_decision():
 )
 def test_reads_and_ungated_tools_pass(tool, arguments):
     assert _check(tool, arguments) is None
+
+
+def test_saving_an_own_exercise_needs_the_users_words():
+    arguments = {"action": "add_exercise", "exercise": SECRET, "muscle": "core"}
+    assert _check("workout_setup", arguments) == REFUSALS["workout_setup"]
+    assert _check("workout_setup", arguments, "add my own exercise, the cable crunch") is None
 
 
 @pytest.mark.parametrize("arguments", [{}, {"action": "ADD"}, {"action": ["add"]}, ["add"], None, "add"])
@@ -1014,6 +1083,10 @@ def test_write_verbs_and_family_nouns_never_share_a_word():
         verbs = tool_intent._FAMILY_WRITE_VERBS.get(family, tool_intent._WRITE_VERBS)
         verbs = verbs | tool_intent._FAMILY_VERBS.get(family, frozenset())
         assert not verbs & nouns, (family, verbs & nouns)
+        phrase_words = {w for phrase in tool_intent._FAMILY_NOUN_PHRASES.get(family, ()) for w in phrase.split()}
+        assert not verbs & phrase_words, (family, verbs & phrase_words)
+    workout_verbs = tool_intent._FAMILY_WRITE_VERBS.get("workout", tool_intent._WRITE_VERBS)
+    assert not workout_verbs & tool_intent._WORKOUT_MOVE_NOUNS
 
 
 @pytest.mark.parametrize(
@@ -1123,5 +1196,33 @@ def test_short_read_questions_are_not_list_upkeep(text):
     assert not any(turn.via_for_family(f) for f in ("list", "task", "kitchen")), text
 
 
+@pytest.mark.parametrize(
+    "tool,offer",
+    [
+        ("log_set", "Nice work! Want me to log those push-ups?"),
+        ("log_set", "Want me to log 20 push-ups?"),
+        ("log_set", "Should I log a 45 second plank?"),
+        ("workout_setup", "Want me to save the cable crunch as your own exercise?"),
+        ("modify_workout", "Your leg workout is on Thursday. Want me to push it to Friday?"),
+        ("modify_workout", "Want me to push up your workout to 4?"),
+    ],
+)
+def test_jess_offering_to_log_a_set_confirms_the_workout(tool, offer):
+    assert _via(tool, "yes", offer) == "confirmed"
+
+
+@pytest.mark.parametrize("offer", ["Did you do 20 push-ups today?", "Is 20 push-ups too many for a beginner?"])
+def test_a_yes_to_a_question_about_a_set_confirms_nothing(offer):
+    assert _via("log_set", "yes", offer) is None
+
+
+@pytest.mark.parametrize("name", tool_intent._WORKOUT_MOVE_NAMES)
+def test_every_workout_move_is_a_workout_noun(name):
+    assert _via("log_set", f"log my {name}") == "request"
+
+
 def test_jess_asking_to_remove_a_list_item_confirms_the_list():
     assert _via("shopping_list", "yes", "Want me to remove the milk?") == "confirmed"
+    # Workout move names don't count as another family's noun here.
+    assert _via("shopping_list", "yes", "Want me to remove the dips?") == "confirmed"
+    assert _via("shopping_list", "yes", "Want me to tick off the planks?") == "confirmed"

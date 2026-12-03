@@ -18,6 +18,7 @@ Branch `claude/busy-jemison-2248ac`.
 - `TOOL_INTENT_GATE` = `enforce` (default) | `shadow` | `off`.
 - Metrics `bgw_tool_intent_decision_total{tool,result,via}`, `bgw_tool_intent_blocked_turns_total`; Grafana Tools row 2 panel "Writes refused after untrusted content (/1h)"; alert `ToolIntentBlocked` (≥ 2 refused turns in 6h, info, `pushover-quiet`, 24h repeat). Refusal logs carry the tool, the schema action and `trigger=` (the tool or `photo` that made the turn strict), never arguments.
 - `ha_intent.py`: refactor only — public text helpers and `closing_sentences()` for the new gate; HA behaviour unchanged. `research_helper.urls_in_text()` is the one URL extraction for `read_page`'s allow-list and the gate.
+- Workout sets after an untrusted read: bodyweight and timed reports from #201 ("20 push-ups", "held a plank for 45 seconds") count as asking; `workout_setup` `add_exercise` is a gated write.
 - `telegram_bot.py`: `link_preview_options: {is_disabled: true}` on every `sendMessage` and the Done/Snooze `editMessageText`.
 
 ### Upgrade

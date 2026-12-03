@@ -66,7 +66,10 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
   "about …" clause is a topic: "the email about the location change" asks
   for nothing, "add the one about the party to my calendar" still does. Bare topic words never count: "the email from
   my doctor", "the wedding guests", "what did it say?", "what's helios
-  doing?".
+  doing?". A workout set counts as the user reports it: reps, weight, or a
+  bodyweight / timed move next to a count or a duration ("20 push-ups",
+  "held a plank for 45 seconds"); the move alone doesn't ("the 30 day plank
+  challenge").
 - **confirmed**: the message is a yes with no negation ("yes", "ok", "yes,
   add it", "yes add it", or a short "add it" / "save that"), and Jess's
   previous message ends with her own question or offer about that kind of
@@ -99,6 +102,12 @@ tool at all; it is counted as ``confirmed_next_turn``). Known limits:
 - auto_learn reads assistant turns too, so a mail Jess summarised can still
   become a learned fact with no tool call (a soft "user facts only" rule);
 - text the user pastes into their own message counts as theirs;
+- a workout set (a count or a duration next to a move) counts in a
+  question, about someone else, or as what a mail says: "can you do 20
+  push-ups?", "my dad did 50 squats", "the email says 20 push-ups"; a yes to
+  "did you do 3 sets of push-ups?" confirms. Missed (one "yes"): "about"
+  counts ("did about 20 push-ups" — "about" opens a topic), past-tense moves
+  ("planked for 45 seconds"), "1 pull up" without "did";
 - a URL from an earlier user message has to be given again;
 - with real streaming, words the model wrote before a refused call already
   reached the screen.
@@ -215,7 +224,7 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     "workout_setup": GatedTool(
         _fs(WORKOUT),
         _fs("get"),
-        _fs("set_program", "clear_program", "add_location", "update_location", "remove_location"),
+        _fs("set_program", "clear_program", "add_location", "update_location", "remove_location", "add_exercise"),
     ),
     "modify_workout": GatedTool(_fs(WORKOUT)),
     "log_set": GatedTool(_fs(WORKOUT)),
@@ -329,6 +338,84 @@ _STEP_ANSWER = (
     r"^(?:(?:ok|okay|yes|yep|yeah|alright) )?(?:done|next|ready|got it|finished|did it|all done|all set|complete|"
     r"completed)\b|\bi (?:did it|m done|am done|finished|completed)\b"
 )
+# Bodyweight and timed sets, as the user reports them: "20 push-ups", "held a
+# plank for 45 seconds", "2 minutes of jumping jacks", "3x10 lunges". A move
+# counts only next to a count or a duration, in a sentence with its "about …"
+# topic removed (see ``_asks_for``), so "is a 30 day plank challenge worth
+# it?", "the newsletter about 50 burpees" or "10 planks of wood" don't open
+# the family. One list, in word-string spelling: the same names are the
+# family's nouns ("log my wall sits"), folded to one token ("wallsits") for
+# the noun and verb checks so "push" / "raise" inside a name is never a verb.
+_WORKOUT_MOVE_NAMES: Tuple[str, ...] = (
+    "pushup", "pushups", "push ups", "pullup", "pullups", "pull ups", "chinup", "chinups", "chin ups", "situp",
+    "situps", "sit ups", "step ups", "dips",
+    "crunches", "burpee", "burpees", "lunge", "lunges", "squat", "squats", "squat jumps", "plank", "planks",
+    "wall sit", "wall sits", "hollow hold", "hollow holds", "hollow body hold", "hollow body holds",
+    "jumping jacks", "high knees", "butt kicks", "mountain climber", "mountain climbers", "glute bridge",
+    "glute bridges", "leg raise", "leg raises", "ab rollout", "ab rollouts", "ab wheel rollout",
+    "ab wheel rollouts", "supermans", "dead hang", "dead hangs",
+)  # fmt: skip
+# A noun only, never a set: "bring 3 dips to the party". Not listed: words
+# that are mostly something else ("crunch bars", "superman") and the
+# phrasal-verb singulars ("pull up the email", "sit up straight", "push up
+# my workout to 4"; "did 1 pull up" still counts through "did N").
+_WORKOUT_NOUN_ONLY = frozenset({"dips"})
+
+
+def _alternation(names) -> str:
+    return "(?:" + "|".join(sorted(names, key=len, reverse=True)) + ")"
+
+
+_WORKOUT_FOLD_RE = re.compile(r"\b" + _alternation(n for n in _WORKOUT_MOVE_NAMES if " " in n) + r"\b")
+_WORKOUT_MOVES = _alternation(n for n in _WORKOUT_MOVE_NAMES if n not in _WORKOUT_NOUN_ONLY)
+# The family's move nouns, read only when asking about WORKOUT itself: "Want
+# me to remove the dips?" still confirms the shopping list.
+_WORKOUT_MOVE_NOUNS = frozenset(n.replace(" ", "") for n in _WORKOUT_MOVE_NAMES)
+_WORKOUT_MOVE_MODS = (
+    r"(?:(?:more|diamond|wide|pike|bodyweight|air|side|reverse|walking|decline|incline|hanging|single leg|weighted) )?"
+)
+_NUMBER_WORDS = (
+    r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+    r"eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a hundred|hundred"
+)
+_WORKOUT_COUNT = rf"(?:\d+ ?x ?\d+|\d+|{_NUMBER_WORDS})"
+# "1.5 minutes" reads "1 5 minutes". "45s" only after the move: "the 90s
+# push-up craze" is a decade.
+_WORKOUT_UNIT_DURATION = rf"(?:\d+(?: \d+)?|a|an|half a|{_NUMBER_WORDS}) (?:full )?(?:seconds?|secs?|minutes?|mins?)"
+_WORKOUT_DURATION = rf"(?:{_WORKOUT_UNIT_DURATION}|\d+(?:s|sec|secs|min|mins))"
+# A bare "held": plank-length only, so "on hold for 20 minutes" isn't a set.
+_WORKOUT_HOLD_DURATION = (
+    rf"(?:(?:\d+(?: \d+)?|a|an|half a|{_NUMBER_WORDS}) (?:full )?(?:seconds?|secs?)|\d+(?:s|sec|secs)|"
+    r"(?:a|an|half a|one|two|three|four|five|[1-5](?: \d+)?) (?:full )?(?:minutes?|mins?)|[1-5](?:min|mins))"
+)
+_WORKOUT_FOR = r"(?:for )?(?:about |around |like |almost |nearly |over |a full )?"
+_WORKOUT_NOT_A_SET = (
+    r"(?! (?:challenges?|videos?|plans?|programs?|tips|ways|variations?|routines?|racks?|workouts?|exercises?|"
+    r"guides?|tutorials?|crazes?|tests?|of|bars?|a day|per day|every day|each day|a week|per week|per minute|"
+    r"per set)\b)"
+)
+_WORKOUT_SET_RE = re.compile(
+    r"\b(?:"
+    + "|".join(
+        (
+            rf"{_WORKOUT_COUNT} {_WORKOUT_MOVE_MODS}{_WORKOUT_MOVES}\b{_WORKOUT_NOT_A_SET}",
+            rf"{_WORKOUT_MOVES} (?:x ?\d+|\d+ ?x ?\d+)",
+            rf"{_WORKOUT_MOVES} {_WORKOUT_FOR}{_WORKOUT_DURATION}\b{_WORKOUT_NOT_A_SET}",
+            rf"{_WORKOUT_UNIT_DURATION} (?:of )?{_WORKOUT_MOVE_MODS}{_WORKOUT_MOVES}\b{_WORKOUT_NOT_A_SET}",
+            # Not someone else's: "they held it for 10 minutes at the pharmacy".
+            r"(?<!\bthey )(?<!\bhe )(?<!\bshe )(?<!\bwas )(?<!\bwere )(?<!\bbeen )(?<!\bbe )(?<!\bis )"
+            r"(?<!\bare )(?<!\bgot )(?<!\bbeing )(?<!\bve )"
+            rf"held (?:(?:it|the hold|the plank|the position) )?{_WORKOUT_FOR}{_WORKOUT_HOLD_DURATION}",
+        )
+    )
+    + r")\b"
+)
+
+
+def _fold(words: str, family: str) -> str:
+    """Workout move names as one token: "log my push ups" → "log my pushups"."""
+    return _WORKOUT_FOLD_RE.sub(lambda m: m.group(0).replace(" ", ""), words) if family == WORKOUT else words
+
 
 _FAMILY_PHRASES: Dict[str, re.Pattern] = {
     MEMORY: _rx(
@@ -685,7 +772,8 @@ _LEADING_CLAUSE_RE = re.compile(r"[,.!?;:\n]|\s[-–—]\s|\band\b|\bthen\b")
 _TRIGGER_RE = re.compile(r"[a-z_]{1,40}")
 # "the email about the location change": an about-clause is a topic, so the
 # verb + noun rule doesn't read it (up to the next and / then / so / comma).
-_TOPIC_CLAUSE_RE = re.compile(r"\b(?:about|regarding)\b.*?(?=,|\b(?:and|then|so|to|on|in|into|onto)\b|$)")
+# "for about 40 seconds" is a length, not a topic.
+_TOPIC_CLAUSE_RE = re.compile(r"(?<!\bfor )\b(?:about|regarding)\b.*?(?=,|\b(?:and|then|so|to|on|in|into|onto)\b|$)")
 
 
 def _verb_tokens(tokens: List[str], verbs: FrozenSet[str]) -> bool:
@@ -702,8 +790,11 @@ def _verb_tokens(tokens: List[str], verbs: FrozenSet[str]) -> bool:
     return False
 
 
-def _has_noun(words: str, family: str) -> bool:
-    if set(words.split()) & _FAMILY_NOUNS[family]:
+def _has_noun(words: str, family: str, *, moves: bool = True) -> bool:
+    """``moves``: workout move names count as WORKOUT nouns ("log my planks")."""
+    words = _fold(words, family)
+    tokens = set(words.split())
+    if tokens & _FAMILY_NOUNS[family] or (moves and family == WORKOUT and tokens & _WORKOUT_MOVE_NOUNS):
         return True
     padded = f" {words} "
     return any(f" {phrase} " in padded for phrase in _FAMILY_NOUN_PHRASES.get(family, ()))
@@ -717,7 +808,7 @@ def _phrase_or_verb(words: str, family: str) -> bool:
 
 
 def _write_verb(words: str, family: str) -> bool:
-    return _verb_tokens(words.split(), _FAMILY_WRITE_VERBS.get(family, _WRITE_VERBS))
+    return _verb_tokens(_fold(words, family).split(), _FAMILY_WRITE_VERBS.get(family, _WRITE_VERBS))
 
 
 def _verb_and_noun(sentence: str, family: str) -> bool:
@@ -754,6 +845,8 @@ def _asks_for(words: str, sentences: List[str], family: str, question: bool = Fa
         words = _TASK_STATEMENT_RE.sub(" ", words)
     if _phrase_or_verb(words, family):
         return True
+    if family == WORKOUT and any(_WORKOUT_SET_RE.search(s) for s in sentences):
+        return True
     if any(_verb_and_noun(s, family) for s in sentences):
         return True
     tokens = words.split()
@@ -788,7 +881,7 @@ def _ask_is_about(sentences: List[str], family: str) -> bool:
     if (
         family in _SHORT_WRITE_FAMILIES
         and _verb_tokens(ask.split(), _ASK_LIST_VERBS)
-        and not any(_has_noun(ask, other) for other in _FAMILY_NOUNS if other not in _SHORT_WRITE_FAMILIES)
+        and not any(_has_noun(ask, other, moves=False) for other in _FAMILY_NOUNS if other not in _SHORT_WRITE_FAMILIES)
     ):
         return True
     if not (_FAMILY_PHRASES[family].search(ask) or _write_verb(ask, family)):

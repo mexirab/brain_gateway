@@ -313,6 +313,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 ### "Jess asked instead of saving / setting it" (after reading mail, a page, a photo …)
 1. The write-tool gate (`tool_intent.py`) refused the write (or a `look_it_up` URL the user didn't write): `bgw_tool_intent_decision_total{tool,result,via}` + Loki `{container="brain-orchestrator"} | json | logger="orchestrator.tool_intent"` (`trigger=` names the tool whose result made the turn strict). Nothing ran; a "yes" to Jess's question goes through.
 2. Working as designed unless the user's own words asked for that change; then it's a detector miss (`allowed{via=~"confirmed|confirmed_next_turn"}` rising with the blocks). Runbook: `monitoring/README.md` → Write-tool gate.
+3. A detector miss: the user's words are never logged, so ask what they said. Add it as a case in `orchestrator/tests/test_tool_intent_gate.py` and widen that family in `tool_intent.py` (`_FAMILY_PHRASES`, `_FAMILY_NOUNS`, `_FAMILY_WRITE_VERBS`; workout moves: `_WORKOUT_MOVE_NAMES`). `log_set` has no actions, so its lines read `action=-`.
 
 ### "Reminders not firing"
 1. Check scheduler is running: health endpoint → `scheduler.running`
