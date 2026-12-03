@@ -181,6 +181,8 @@ export interface RoutinesPutResponse extends RoutinesPayload {
   _reload?: {
     loaded: string[];
     rescheduled: string[];
+    // Routine ids with a scheduled trigger but no job: off (no days) or invalid.
+    not_scheduled?: string[];
     removed: string[];
     reload_error?: string;
   };

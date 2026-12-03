@@ -91,7 +91,10 @@ async def load_routines(yaml_path: str) -> None:
 
         with open(yaml_path) as f:
             data = yaml.safe_load(f) or {}
-        _routines = data.get("routines", {})
+        _routines = data.get("routines", {}) if isinstance(data, dict) else None
+        if not isinstance(_routines, dict):
+            logger.warning("[ROUTINE] routines file has no 'routines' mapping; no routines loaded")
+            _routines = {}
         count = len(_routines)
         logger.info(f"[ROUTINE] Loaded {count} routine(s) from {yaml_path}")
     except FileNotFoundError:

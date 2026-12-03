@@ -13,6 +13,9 @@ Covers:
   routine-level fields.
 - reload_routines_and_reschedule: reloads routine_manager state, schedules
   cron jobs, prunes deleted routines.
+- routine_cron_fields: missing days = every day, days: [] / invalid days =
+  not scheduled; one bad routine never stops the others; startup and the
+  Settings save share one code path.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import yaml
 
 from orchestrator import background_jobs, routine_manager, shared
 from orchestrator.routines_config import (
+    ALL_DAYS,
     PRESERVED_STEP_KEYS,
     _is_routine_trigger_job,
     effective_path,
@@ -32,6 +36,7 @@ from orchestrator.routines_config import (
     load_routines,
     merge_with_existing,
     reload_routines_and_reschedule,
+    routine_cron_fields,
     save_routines,
     validate_routines,
 )
@@ -546,6 +551,8 @@ async def test_reload_skips_non_scheduled_triggers(routines_paths, reload_env, m
 
     summary = await reload_routines_and_reschedule()
     assert summary["rescheduled"] == []
+    # Manual routines never get a job by design: not reported as "not scheduled".
+    assert summary["not_scheduled"] == []
 
 
 async def test_reload_skips_routine_with_bad_time(routines_paths, reload_env, monkeypatch):
@@ -561,3 +568,322 @@ async def test_reload_skips_routine_with_bad_time(routines_paths, reload_env, mo
 
     summary = await reload_routines_and_reschedule()
     assert summary["rescheduled"] == []
+
+
+# ---------------------------------------------------------------------------
+# routine_cron_fields: THE rule for when a routine's trigger fires
+# ---------------------------------------------------------------------------
+
+_EVERY_DAY = "mon,tue,wed,thu,fri,sat,sun"
+
+
+def _sched(**trigger) -> Dict[str, Any]:
+    return {"trigger": {"type": "scheduled", "time": "07:30", **trigger}, "steps": [{"id": "x"}]}
+
+
+def test_cron_fields_missing_days_key_means_every_day():
+    """The documented YAML default: no `days` key = every day."""
+    assert routine_cron_fields("morning", _sched()) == {"hour": 7, "minute": 30, "day_of_week": _EVERY_DAY}
+
+
+def test_cron_fields_empty_days_means_not_scheduled(caplog):
+    """`days: []` is what the panel saves when every day is deselected: off,
+    never every day. INFO log, routine id only."""
+    rdef = _sched(days=[])
+    rdef["display_name"] = "SECRET-NAME"
+    rdef["steps"] = [{"id": "x", "label": "SECRET-STEP"}]
+    with caplog.at_level("INFO", logger="orchestrator.routines_config"):
+        assert routine_cron_fields("morning", rdef) is None
+    recs = [r for r in caplog.records if "morning" in r.getMessage()]
+    assert [r.levelname for r in recs] == ["INFO"]
+    assert "no days" in recs[0].getMessage()
+    for r in caplog.records:
+        assert "SECRET" not in r.getMessage()
+        assert "07:30" not in r.getMessage()
+
+
+@pytest.mark.parametrize(
+    "days",
+    [
+        pytest.param(["mon", "funday"], id="unknown-name"),
+        pytest.param(["mon", ""], id="empty-string"),
+        pytest.param(["mon", 7], id="int-entry"),
+        pytest.param(["mon-fri"], id="range-expr"),
+        pytest.param(["mo"], id="two-letter"),
+        pytest.param(["monkey"], id="three-letter-start-only"),
+        pytest.param("mon", id="string-not-list"),
+        pytest.param(None, id="null"),
+        pytest.param({"mon": True}, id="mapping"),
+    ],
+)
+def test_cron_fields_invalid_days_means_not_scheduled(days, caplog):
+    """Present-but-invalid days never fall back to every day."""
+    with caplog.at_level("WARNING", logger="orchestrator.routines_config"):
+        assert routine_cron_fields("morning", _sched(days=days)) is None
+    assert any(r.levelname == "WARNING" and "morning" in r.getMessage() for r in caplog.records)
+
+
+def test_cron_fields_normalizes_day_names():
+    """Full names, 3+ letter abbreviations and any case are accepted
+    (hand-edited YAML worked before); duplicates collapse and the output is
+    in week order."""
+    rdef = _sched(days=["Sunday", "MON", " wed ", "mon", "friday", "Tues", "THURS"])
+    assert routine_cron_fields("morning", rdef)["day_of_week"] == "mon,tue,wed,thu,fri,sun"
+
+
+@pytest.mark.parametrize(
+    "rdef",
+    [
+        pytest.param(_sched(), id="missing-days"),
+        pytest.param(_sched(days=["Sunday", "MON"]), id="normalized"),
+        pytest.param(_sched(days=["sat"]), id="one-day"),
+    ],
+)
+def test_cron_fields_are_accepted_by_real_apscheduler(rdef):
+    """Whatever the helper returns must build a real CronTrigger: the original
+    bug was `day_of_week=""`, which APScheduler rejects."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    CronTrigger(**routine_cron_fields("morning", rdef), timezone="UTC")
+
+
+@pytest.mark.parametrize(
+    "rdef",
+    [
+        pytest.param({"trigger": {"type": "manual"}}, id="manual"),
+        pytest.param({"steps": [{"id": "x"}]}, id="no-trigger"),
+        pytest.param({"trigger": None}, id="trigger-null"),
+        pytest.param({"trigger": {"time": "07:00", "days": ["mon"]}}, id="type-missing"),
+        pytest.param("not a mapping", id="rdef-str"),
+        pytest.param(None, id="rdef-null"),
+    ],
+)
+def test_cron_fields_not_a_scheduled_routine(rdef):
+    assert routine_cron_fields("adhoc", rdef) is None
+
+
+@pytest.mark.parametrize(
+    "time",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param("25:00", id="hour-25"),
+        pytest.param("07:60", id="minute-60"),
+        pytest.param("seven", id="word"),
+        pytest.param("07:00:00", id="seconds"),
+        # Unquoted `time: 7:00` / `21:00` in YAML 1.1 parse as base-60 ints
+        # (420 / 1260); `07:00` stays a string. Quote the time.
+        pytest.param(420, id="yaml-sexagesimal-7"),
+        pytest.param(1260, id="yaml-sexagesimal-21"),
+    ],
+)
+def test_cron_fields_bad_time_means_not_scheduled(time, caplog):
+    rdef = _sched(days=["mon"])
+    if time is None:
+        del rdef["trigger"]["time"]
+    else:
+        rdef["trigger"]["time"] = time
+    with caplog.at_level("WARNING", logger="orchestrator.routines_config"):
+        assert routine_cron_fields("morning", rdef) is None
+    assert any(r.levelname == "WARNING" and "morning" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# reload: days handling end to end, one bad routine among good ones
+# ---------------------------------------------------------------------------
+
+
+async def test_reload_empty_days_not_scheduled_missing_days_every_day(routines_paths, fake_scheduler, reload_env):
+    routines_paths["overrides"].write_text(
+        yaml.safe_dump(
+            {
+                "routines": {
+                    "morning": _sched(days=[]),
+                    "evening": {"trigger": {"type": "scheduled", "time": "21:00"}, "steps": [{"id": "x"}]},
+                }
+            }
+        )
+    )
+
+    summary = await reload_routines_and_reschedule()
+
+    assert summary["rescheduled"] == ["routine_evening"]
+    assert "routine_morning" not in fake_scheduler._jobs
+    assert fake_scheduler._jobs["routine_evening"].day_of_week == _EVERY_DAY
+
+
+async def test_reload_one_bad_routine_does_not_stop_the_others(routines_paths, fake_scheduler, reload_env, caplog):
+    """Regression: startup once wrapped the whole loop in one try/except, so
+    a single `days: []` routine left every routine unscheduled."""
+    routines_paths["overrides"].write_text(
+        yaml.safe_dump(
+            {
+                "routines": {
+                    "a_off": _sched(days=[]),
+                    "b_bad_day": _sched(days=["funday"]),
+                    "c_bad_time": {"trigger": {"type": "scheduled", "time": "nope"}, "steps": [{"id": "x"}]},
+                    "d_scheduler_raises": _sched(days=["tue"]),
+                    "e_good": _sched(days=["mon", "thu"]),
+                    "f_not_a_mapping": "oops",
+                }
+            }
+        )
+    )
+    real_add_job = fake_scheduler.add_job.side_effect
+
+    def add_job(func, **kwargs):
+        if kwargs["id"] == "routine_d_scheduler_raises":
+            raise ValueError("boom")
+        return real_add_job(func, **kwargs)
+
+    fake_scheduler.add_job.side_effect = add_job
+
+    with caplog.at_level("INFO", logger="orchestrator.routines_config"):
+        summary = await reload_routines_and_reschedule()
+
+    assert summary["rescheduled"] == ["routine_e_good"]
+    assert summary["not_scheduled"] == ["a_off", "b_bad_day", "c_bad_time", "d_scheduler_raises", "f_not_a_mapping"]
+    assert fake_scheduler._jobs["routine_e_good"].day_of_week == "mon,thu"
+    assert any("d_scheduler_raises" in r.getMessage() and r.levelname == "WARNING" for r in caplog.records)
+    # The exception text itself never reaches the log, only its type.
+    assert not any("boom" in r.getMessage() for r in caplog.records)
+
+
+async def test_reload_mixed_key_types_and_reserved_ids(routines_paths, fake_scheduler, monkeypatch):
+    """Hand-edited YAML: an int key next to string keys must not abort the
+    reload (sorted() of mixed types raised TypeError), and a `nudge_*` id is
+    refused (its job would land in the routine_nudge_* namespace)."""
+    monkeypatch.setattr(background_jobs, "trigger_routine", AsyncMock())
+    # Real routine_manager.load_routines runs; monkeypatch restores _routines after.
+    monkeypatch.setattr(routine_manager, "_routines", {})
+    routines_paths["overrides"].write_text(
+        yaml.safe_dump({"routines": {1: _sched(days=["mon"]), "nudge_x": _sched(days=["tue"]), "e": _sched()}})
+    )
+
+    summary = await reload_routines_and_reschedule()
+
+    assert summary["rescheduled"] == ["routine_1", "routine_e"]
+    assert summary["not_scheduled"] == ["nudge_x"]
+    assert "routine_nudge_x" not in fake_scheduler._jobs
+
+
+async def test_reload_clearing_days_removes_the_existing_job(routines_paths, fake_scheduler, reload_env):
+    """Deselecting every day in Settings turns the routine off now: its
+    existing cron job is pruned (the save path used to re-arm it daily)."""
+    fake_scheduler._jobs["routine_morning"] = MagicMock(id="routine_morning")
+    routines_paths["overrides"].write_text(yaml.safe_dump({"routines": {"morning": _sched(days=[])}}))
+
+    summary = await reload_routines_and_reschedule()
+
+    assert summary["removed"] == ["routine_morning"]
+    assert "routine_morning" not in fake_scheduler._jobs
+
+
+async def test_reload_routines_not_a_mapping_schedules_nothing(routines_paths, fake_scheduler, reload_env):
+    fake_scheduler._jobs["routine_morning"] = MagicMock(id="routine_morning")
+    routines_paths["overrides"].write_text(yaml.safe_dump({"routines": ["morning", "evening"]}))
+
+    summary = await reload_routines_and_reschedule()
+
+    assert summary["rescheduled"] == []
+    assert summary["removed"] == ["routine_morning"]
+
+
+# ---------------------------------------------------------------------------
+# Startup and Settings save agree
+# ---------------------------------------------------------------------------
+
+
+async def test_save_with_no_days_stays_off_and_panel_shows_it(routines_paths, fake_scheduler, reload_env):
+    """The Settings round-trip: save `days: []` -> no cron job, and the panel
+    reads back `[]` (shown as off), not the every-day default."""
+    routines_paths["base"].write_text(yaml.safe_dump(_existing_with_ha_action()))
+    payload = _canonical_payload()
+    payload["routines"]["morning"]["trigger"]["days"] = []
+
+    save_routines(payload)
+    summary = await reload_routines_and_reschedule()
+
+    assert "routine_morning" not in summary["rescheduled"]
+    assert "routine_evening" in summary["rescheduled"]
+    assert list_routines_for_panel()["routines"]["morning"]["trigger"]["days"] == []
+
+
+def test_panel_missing_days_shows_every_day(routines_paths):
+    """A routine with no `days` key is scheduled every day, and the panel
+    shows every day highlighted: the two agree."""
+    routines_paths["base"].write_text(
+        yaml.safe_dump({"routines": {"evening": {"trigger": {"type": "scheduled", "time": "21:00"}, "steps": []}}})
+    )
+    shown = list_routines_for_panel()["routines"]["evening"]["trigger"]["days"]
+    assert ",".join(shown) == routine_cron_fields("evening", load_routines()["routines"]["evening"])["day_of_week"]
+
+
+@pytest.mark.parametrize(
+    ("trigger", "shown"),
+    [
+        pytest.param({"type": "scheduled", "time": "07:00", "days": None}, [], id="null-shows-off"),
+        pytest.param({"type": "scheduled", "time": "07:00", "days": ["funday"]}, [], id="unknown-shows-off"),
+        pytest.param({"type": "scheduled", "time": "07:00", "days": "mon"}, [], id="string-shows-off"),
+        pytest.param(
+            {"type": "scheduled", "time": "07:00", "days": ["Friday", "MON"]},
+            ["mon", "fri"],
+            id="full-names-normalized",
+        ),
+        pytest.param("not a mapping", list(ALL_DAYS), id="trigger-not-mapping"),
+    ],
+)
+def test_panel_days_match_what_the_scheduler_uses(routines_paths, trigger, shown):
+    """The panel shows the days the scheduler acts on, not the raw YAML:
+    invalid days (never scheduled) show as off instead of crashing the panel
+    (`days: null` used to reach the frontend's `.length`), and hand-written
+    full names light up the right buttons."""
+    routines_paths["base"].write_text(yaml.safe_dump({"routines": {"morning": {"trigger": trigger, "steps": []}}}))
+    out = list_routines_for_panel()["routines"]["morning"]["trigger"]
+    assert out["days"] == shown
+
+
+def _add_job_calls_with_trigger_routine(path) -> list[int]:
+    """Line numbers of `<x>.add_job(trigger_routine, ...)` calls in a module."""
+    import ast
+
+    tree = ast.parse(path.read_text())
+    lines = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_job"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "trigger_routine"
+        ):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_routine_triggers_are_built_in_one_place_only():
+    """Startup and save must share one code path: only routines_config adds
+    the routine trigger cron jobs, and the startup lifespan calls
+    reload_routines_and_reschedule() instead of building its own."""
+    from pathlib import Path
+
+    pkg = Path(__file__).resolve().parents[1]
+    offenders = {
+        p.name: lines
+        for p in sorted(pkg.glob("*.py"))
+        if p.name != "routines_config.py" and (lines := _add_job_calls_with_trigger_routine(p))
+    }
+    assert offenders == {}
+    assert _add_job_calls_with_trigger_routine(pkg / "routines_config.py")
+
+    import ast
+
+    awaited = [
+        node
+        for node in ast.walk(ast.parse((pkg / "orchestrator.py").read_text()))
+        if isinstance(node, ast.Await)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "reload_routines_and_reschedule"
+    ]
+    assert len(awaited) == 1

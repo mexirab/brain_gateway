@@ -505,3 +505,27 @@ class TestFireStepHaAction:
     async def test_ha_exception_is_swallowed(self, ha):
         ha.call_service.side_effect = RuntimeError("HA down")
         await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))  # no raise
+
+
+# ---------------------------------------------------------------------------
+# load_routines: a malformed routines file never leaves a non-dict behind
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("routines:\n  - morning\n  - evening\n", id="routines-list"),
+        pytest.param("routines:\n", id="routines-null"),
+        pytest.param("- just\n- a list\n", id="top-level-list"),
+    ],
+)
+async def test_load_routines_non_mapping_means_no_routines(tmp_path, monkeypatch, caplog, content):
+    """routines_config's reload reads `_routines.keys()` right after this;
+    a list or null there used to raise and abort the whole reschedule."""
+    path = tmp_path / "routines.yaml"
+    path.write_text(content)
+    monkeypatch.setattr(routine_manager, "_routines", {"stale": {}})
+    with caplog.at_level(logging.WARNING, logger="orchestrator.routine_manager"):
+        await routine_manager.load_routines(str(path))
+    assert routine_manager._routines == {}
