@@ -5,6 +5,7 @@ Tool execution handlers: dispatcher + all tool_* functions.
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -2617,11 +2618,20 @@ async def _reg_generate_workout(arguments: dict) -> str:
     for ex in result.get("exercises", []):
         sets = ex["sets"]
         first = sets[0]
-        target_reps = first.get("target_reps")
         target_w = first.get("target_weight_lbs")
-        weight_txt = f"{target_w:g} lb" if target_w else "user weight"
+        if first.get("target_seconds"):
+            amount = f"{len(sets)}x{first['target_seconds']} s"
+        else:
+            amount = f"{len(sets)}x{first.get('target_reps')}"
+        if target_w:
+            weight_txt = f" @ {target_w:g} lb"
+        elif ex.get("equipment") == "bodyweight":
+            weight_txt = " (bodyweight)"
+        else:
+            weight_txt = " @ user weight"
+        rest = f", rest {ex['rest_seconds']} s" if ex.get("rest_seconds") else ""
         note = f" — {ex['note']}" if ex.get("note") else ""
-        lines.append(f"  - {ex['name']} ({ex['primary_muscle']}): {len(sets)}x{target_reps} @ {weight_txt}{note}")
+        lines.append(f"  - {ex['name']} ({ex['primary_muscle']}): {amount}{weight_txt}{rest}{note}")
     lines.append("(Saved to the dashboard. User asked at the gym — do not read this aloud.)")
     return "\n".join(lines)
 
@@ -2706,6 +2716,24 @@ async def _reg_workout_setup(arguments: dict) -> str:
         loc = result["location"]
         return f"Location added: {loc['name']} — equipment: {', '.join(loc['equipment']) or 'none (bodyweight only)'}."
 
+    if action == "add_exercise":
+        result = await asyncio.to_thread(
+            workout_setup.add_custom_exercise,
+            arguments.get("exercise"),
+            arguments.get("muscle"),
+            arguments.get("equipment"),
+            arguments.get("measure") or "reps",
+            None,
+            "jess",
+        )
+        if not result["ok"]:
+            return json.dumps(result)
+        ex = result["exercise"]
+        return (
+            f"Saved '{ex['name']}' to their exercises ({ex['equipment']}, {ex['primary_muscle']}, "
+            f"logged in {ex['measure']}). To put it in today's workout, call modify_workout with add_exercises."
+        )
+
     if action in ("update_location", "remove_location"):
         # Removal needs the exact name; a fuzzy match must never delete the wrong place.
         match, locations = await asyncio.to_thread(
@@ -2745,33 +2773,77 @@ async def _reg_log_set(arguments: dict) -> str:
         return "Workout tracking isn't enabled on this install."
     import asyncio
 
+    from orchestrator import state_store
     from orchestrator.workout_manager import log_set
+    from orchestrator.workout_setup import EXERCISE_NAME_RULE, valid_exercise_name
 
-    exercise = str(arguments.get("exercise") or "").strip()[:200]
-    if not exercise:
+    raw_name = arguments.get("exercise")
+    if not raw_name or not isinstance(raw_name, str) or not raw_name.strip():
         return "Exercise name is required."
-    try:
-        weight = float(arguments.get("weight_lbs"))
-        reps = int(arguments.get("reps"))
-    except (TypeError, ValueError):
-        return "weight_lbs and reps are required (numeric)."
-    if not (0 < weight <= 2000):
-        return "weight_lbs must be between 0 and 2000."
-    if not (0 < reps <= 1000):
-        return "reps must be between 1 and 1000."
+    exercise = valid_exercise_name(raw_name)
+    if not exercise:
+        return f"Exercise name not accepted ({EXERCISE_NAME_RULE})."
+
+    def _opt(key: str, lo: float, hi: float, integer: bool) -> tuple[float | None, bool]:
+        raw = arguments.get(key)
+        if raw in (None, "") or isinstance(raw, bool):
+            return None, raw in (None, "")
+        try:
+            f = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None, False
+        ok = math.isfinite(f) and lo <= f <= hi and (not integer or f.is_integer())
+        return (f if ok else None), ok
+
+    weight, ok_w = _opt("weight_lbs", 0, 2000, False)
+    reps_f, ok_r = _opt("reps", 1, 1000, True)
+    seconds_f, ok_s = _opt("seconds", 1, 3600, True)
+    if not ok_w:
+        return "weight_lbs must be between 0 and 2000 (omit it for bodyweight)."
+    if not ok_r:
+        return "reps must be a whole number from 1 to 1000."
+    if not ok_s:
+        return "seconds must be a whole number from 1 to 3600."
+    if reps_f is None and seconds_f is None:
+        return "reps (or seconds, for a timed exercise) is required."
+    reps = int(reps_f) if reps_f is not None else None
+    seconds = int(seconds_f) if seconds_f is not None else None
+    known = await asyncio.to_thread(state_store.get_exercise, exercise)
+    if known:
+        exercise = known["name"]
+        if known.get("measure") == "seconds" and seconds is None:
+            # A timed set logged as reps never counts toward its progression.
+            return (
+                f"{exercise} is tracked in seconds, not reps. If the user said how long, call log_set again "
+                "with seconds; if they only counted reps, ask roughly how many seconds it took."
+            )
+        if known.get("measure") != "seconds" and known.get("equipment") != "bodyweight" and not weight:
+            # Saved without a weight, a loaded set reads as a miss and can trigger a weight cut.
+            return (
+                f"weight_lbs is required for {exercise} ({known.get('equipment')}). "
+                "Use the weight from their last set if they said 'same weight', otherwise ask."
+            )
     rpe_raw = arguments.get("rpe")
     rpe: float | None = None
     if rpe_raw not in (None, ""):
         try:
             rpe = float(rpe_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             rpe = None
         if rpe is not None and not (0 < rpe <= 10):
             rpe = None
 
-    result = await asyncio.to_thread(log_set, exercise, weight, reps, rpe)
+    result = await asyncio.to_thread(log_set, exercise, weight or None, reps, rpe, seconds=seconds)
+    if not result.get("ok"):
+        return f"Set not logged: {result.get('error')}."
+    parts = [f"{weight:g} lb" if weight else "bodyweight"]
+    if reps is not None:
+        parts.append(f"× {reps}")
+    if seconds is not None:
+        parts.append(f"for {seconds} s")
     return (
-        f"Logged: {exercise} {weight:.0f} lb × {reps}"
+        f"Logged: {exercise} "
+        + " ".join(parts)
         + (f" @ RPE {rpe}" if rpe else "")
         + f" (workout {result['workout_id']})."
     )
@@ -2783,7 +2855,7 @@ async def _reg_workout_status(arguments: dict) -> str:
         return "Workout tracking isn't enabled on this install."
     import asyncio
 
-    from orchestrator.workout_manager import get_history, get_status
+    from orchestrator.workout_manager import compact_status, get_history, get_status
 
     action = arguments.get("action", "today")
     if action == "how_to":
@@ -2820,9 +2892,9 @@ async def _reg_workout_status(arguments: dict) -> str:
         days = int(arguments.get("days") or 7)
         history = await asyncio.to_thread(get_history, days)
         return json.dumps({"days": days, "sessions": history})
-    # default: today
+    # default: today. Compact: the full dashboard shape overflows the 8000-char tool-result cap.
     status = await asyncio.to_thread(get_status)
-    return json.dumps(status)
+    return json.dumps(compact_status(status))
 
 
 @register_tool("modify_workout")
@@ -2833,12 +2905,23 @@ async def _reg_modify_workout(arguments: dict) -> str:
 
     from orchestrator.workout_manager import modify_workout
 
-    workout_id = arguments.get("workout_id")
-    if not workout_id:
-        return "workout_id is required."
-    remove = arguments.get("remove_exercises") or []
-    add = arguments.get("add_exercises") or []
-    result = await asyncio.to_thread(modify_workout, int(workout_id), remove, add)
+    raw_id = arguments.get("workout_id")
+    if isinstance(raw_id, float) and math.isfinite(raw_id) and raw_id.is_integer():
+        raw_id = int(raw_id)
+    # Checked here with a fixed reply: a bad value must never reach int(), whose
+    # error text (the model's words) execute_tool would log.
+    text_id = str(raw_id).strip() if isinstance(raw_id, (int, str)) and not isinstance(raw_id, bool) else ""
+    if not (text_id.isascii() and text_id.isdecimal() and len(text_id) < 19 and int(text_id) > 0):
+        return "workout_id is required (a number: today's workout id from workout_status or generate_workout)."
+    workout_id = int(text_id)
+    remove = arguments.get("remove_exercises")
+    add = arguments.get("add_exercises")
+    result = await asyncio.to_thread(modify_workout, workout_id, remove, add)
+    if any(s.get("reason") == "not in the exercise catalog" for s in result.get("skipped_exercises") or []):
+        result["hint"] = (
+            "An exercise not in the list can be saved as the user's own: ask what main muscle it works and "
+            "what the load is, call workout_setup action=add_exercise, then add it here."
+        )
     return json.dumps(result)
 
 

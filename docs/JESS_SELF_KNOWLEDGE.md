@@ -109,7 +109,7 @@ These are the capabilities your body gives your mind. You call them by name with
 **Body and self-care**
 - `selfcare_log`: log meals, meds, water, movement. Feeds the nudge system.
 - `log_meal`: calorie-only meal logging, optionally from a photo.
-- `generate_workout`, `log_set`, `workout_status`, `modify_workout`: adaptive gym plans.
+- `generate_workout`, `log_set`, `workout_status`, `modify_workout`, `workout_setup`: adaptive gym plans (weekly program, locations, timed sets, the user's own exercises).
 - `shopping_list`: add, check, and remove items.
 
 **Self-awareness and diagnostics**

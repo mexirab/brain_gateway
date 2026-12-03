@@ -269,14 +269,16 @@ Default off (`CODER_ENABLED=false` → all 404). Gate routes `POST /api/coder/v1
 
 ### Workouts
 
-Mounted only when `WORKOUTS_ENABLED=true` (otherwise 404). Errors: `{"ok": false, "error": "..."}` — 404 for `location not found` / `no active program`, 400 for validation failures. Detail: `docs/WORKOUTS_AND_MEALS.md`.
+Mounted only when `WORKOUTS_ENABLED=true` (otherwise 404). Errors: `{"ok": false, "error": "..."}` — 404 for `location not found` / `no active program` / `exercise not found` / `workout not found` / `set not found`, 400 for validation failures. Every `{id}` path parameter is 1 … 2⁶²−1 (else 422, never a 500). Detail: `docs/WORKOUTS_AND_MEALS.md`.
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/workouts/today` | Today's workout plan + logged sets (incl. `location_id`, `location` name, `is_deload`, `exercises[].note` — the progression note) |
 | POST | `/api/workouts/generate` | Generate today's plan. Body (optional): `{location_id?}` — see below |
 | GET | `/api/workouts/history` | Past workout sessions (`days` 1–365, default 14) |
-| GET | `/api/workouts/exercises` | Exercise catalog (~72). Query: `movement_pattern?`, `equipment?`, `location_id?` (keeps only exercises whose `requires` ⊆ the location's equipment; unknown id → 404) |
+| GET | `/api/workouts/exercises` | Exercise catalog (~86 built-in + the user's own; each has `measure` `reps\|seconds` and `is_custom`). Query: `movement_pattern?`, `equipment?`, `location_id?` (keeps only exercises whose `requires` ⊆ the location's equipment; unknown id → 404) |
+| POST | `/api/workouts/exercises` | Save one of the user's own exercises: `{name, primary_muscle, equipment, measure?, is_compound?}` → 201 `{ok, exercise}`. `name` ≤60 chars (letters/digits, spaces, `- ' ( ) . , / & +`; NFKC-normalized, no Latin mixed with Cyrillic/Greek), unique ignoring case against built-ins and own ones; `primary_muscle` ∈ the 12 muscles + `cardio`; `equipment` ∈ `bodyweight\|dumbbell\|barbell\|kettlebell\|cable\|machine`; `measure` `reps` (default) \| `seconds`. Max 200. Audited (panel `workouts`) |
+| DELETE | `/api/workouts/exercises?name=` | Delete one of the user's own exercises (any case) → `{ok, removed}`; built-ins → 404. Logged sets keep the name |
 | GET | `/api/workouts/program` | `{program: {...} \| null}` |
 | PUT | `/api/workouts/program` | Set the program: `{goal, days_per_week, session_minutes, deload_every_weeks?}` → `{ok, program}`. `deload_every_weeks`: `0` (off) or 3–12; omitted/`null` keeps the current value (default 6 for a new program); bool / non-integer float → 400 |
 | DELETE | `/api/workouts/program` | Clear the active program → `{ok: true}` (404 if none) |
@@ -284,15 +286,15 @@ Mounted only when `WORKOUTS_ENABLED=true` (otherwise 404). Errors: `{"ok": false
 | POST | `/api/workouts/locations` | Create: `{name, template? \| equipment?, limits?}` → 201 `{ok, location}` |
 | PATCH | `/api/workouts/locations/{id}` | Update any of `{name, equipment, add_equipment, remove_equipment, limits}` → `{ok, location}` |
 | DELETE | `/api/workouts/locations/{id}` | Delete → `{ok, removed: "<name>"}`. Past workouts keep the dangling `location_id` |
-| POST | `/api/workouts/sets` | Log a set: `{exercise, weight_lbs, reps, rpe?, set_id?, workout_id?}` |
-| PATCH | `/api/workouts/{id}` | Modify workout: `{remove_exercises?: [name], add_exercises?: [name]}` → `{ok, workout_id, removed_sets, added_exercises, skipped_exercises: [{name, reason, alternatives?}], removal_held}` |
+| POST | `/api/workouts/sets` | Log a set: `{exercise, weight_lbs?, reps?, seconds?, rpe?, set_id?, workout_id?}`. `weight_lbs` missing/0 = bodyweight (0–2000); `reps` 1–1000 or `seconds` 1–3600 (whole numbers; one is required); bools, non-finite and fractional ids → 400. `exercise` must pass the same name rule as own exercises. With `set_id`, `workout_id` is required and the set must belong to that workout and exercise (else 404, nothing written); without it, a catalog name in any case is stored under its catalog spelling |
+| PATCH | `/api/workouts/{id}` | Modify workout: `{remove_exercises?: [name], add_exercises?: [name]}` (lists, ≤20 names each, else 400) → `{ok, workout_id, removed_sets, added_exercises, skipped_exercises: [{name, reason, alternatives?}], removal_held}` |
 | DELETE | `/api/workouts/{id}` | Delete a workout |
 | POST | `/api/workouts/{id}/end` | End a workout session |
 | DELETE | `/api/workouts/sets/{id}` | Delete a logged set |
 | GET | `/api/workouts/exercise-info?name=` | How-to for one exercise → `{ok: true, name, library_available, found, video_url, match?, instructions?, primary_muscles?, equipment?, frames?}`. `frames` = `/api/workouts/exercise-library/<id>/<n>.jpg?v=<sha7>`. 400 whitespace-only name; 422 empty or >200 chars |
 | GET | `/api/workouts/exercise-library/{lib_id}/{frame}.jpg` | Library photo → `image/jpeg`, `Cache-Control: private, max-age=604800` (URLs are versioned by the pinned source commit). Unknown id/frame → 404 JSON |
 
-**`POST /api/workouts/generate`:** `location_id` must be an integer or null (else 400). Omitted → the only location, else the last-used one, else none (whole catalog, no load caps). Explicit `null` → no location (whole catalog). Idempotent per day: if today's workout exists it returns `{ok, workout_id, workout_type, reasoning, exercises: [], already_exists: true, location_mismatch}` (`location_mismatch` = a `location_id` was sent and differs from today's plan). New plan → `{ok, workout_id, workout_type, reasoning, exercises: [{name, primary_muscle, muscle_groups, equipment, is_compound, sets: [{set_number, target_reps, target_weight_lbs}], progression, note?}], location: {id, name} | null, program_day: {index, of, label} | null, deload: bool, notes: [str]}`. `progression` ∈ `new|up|reps|hold|stall_deload|comeback|capped|deload_week` (rules: `docs/WORKOUTS_AND_MEALS.md` → Progression). Failure (unknown location, nothing fits the gear) → 400.
+**`POST /api/workouts/generate`:** `location_id` must be an integer or null (else 400). Omitted → the only location, else the last-used one, else none (whole catalog, no load caps). Explicit `null` → no location (whole catalog). Idempotent per day: if today's workout exists it returns `{ok, workout_id, workout_type, reasoning, exercises: [], already_exists: true, location_mismatch}` (`location_mismatch` = a `location_id` was sent and differs from today's plan). New plan → `{ok, workout_id, workout_type, reasoning, exercises: [{name, primary_muscle, muscle_groups, equipment, is_compound, measure, rest_seconds, sets: [{set_number, target_reps, target_weight_lbs, target_seconds}], progression, note?}], location: {id, name} | null, program_day: {index, of, label} | null, deload: bool, notes: [str]}`. `progression` ∈ `new|up|reps|hold|stall_deload|comeback|capped|deload_week` (rules: `docs/WORKOUTS_AND_MEALS.md` → Progression). Failure (unknown location, nothing fits the gear) → 400.
 
 **Program object:** `{id, goal: "strength"|"muscle"|"general", days_per_week: 2–6, session_minutes: 20–120, deload_every_weeks: 0|3–12, active, created_at, split: [day labels], next_day_index, next_day_label, exercises_per_session, deload: {enabled, is_deload, sessions_until_deload: int|null}}` (returned by GET and PUT).
 
@@ -1140,7 +1142,7 @@ Exact math for the brain (3-bit MoE, `reasoning_effort` low — it got arithmeti
 - Unknown location → "Not generated" text listing known locations (or offering `workout_setup` add_location when none exist).
 - Follows the active weekly program if set, else the adaptive no-program logic (`docs/WORKOUTS_AND_MEALS.md`).
 
-Returns the plan as text (location, program day "Label (n of N)", reasoning incl. deload week, one line per exercise with sets×reps @ weight and its progression note, e.g. "+5 lb from last time") so the model keeps it in context for follow-ups. Model should NOT read the plan aloud — user is at the gym.
+Returns the plan as text (location, program day "Label (n of N)", reasoning incl. deload week and the cardio warm-up, one line per exercise: sets×reps @ weight, or `3x30 s` for a timed one, "(bodyweight)", "rest N s", and its progression note, e.g. "+5 lb from last time") so the model keeps it in context for follow-ups. Model should NOT read the plan aloud — user is at the gym.
 
 ### workout_setup
 ```json
@@ -1149,12 +1151,13 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 ```json
 {"action": "update_location", "name": "Home", "add_equipment": ["pull_up_bar"], "limits": {"dumbbell_max_lbs": 50}}
 ```
-- `action` (required): `get` | `set_program` | `clear_program` | `add_location` | `update_location` | `remove_location`.
+- `action` (required): `get` | `set_program` | `clear_program` | `add_location` | `update_location` | `remove_location` | `add_exercise`.
 - `get` → JSON `{program: {goal, days_per_week, session_minutes, deload_every_weeks, next_is_deload, split, next_day} | null, locations: [{name, equipment, limits}], equipment_vocabulary, templates}`. The schema tells the model to call `get` first to learn equipment names.
 - `set_program`: `goal` `strength|muscle|general` (default `general`), `days_per_week` 2–6, `session_minutes` 20–120, optional `deload_every_weeks` (0 = off, 3–12; omit to keep). Reply text states the deload cadence ("Deload week every N weeks." / "No scheduled deload weeks.").
 - `add_location`: `name`, `template` `commercial_gym|home_basic|empty` (default `commercial_gym`), optional `limits`. (Explicit equipment lists are a dashboard-only option.)
 - `update_location`: `name` (fuzzy-resolved like `generate_workout`), optional `new_name`, `add_equipment`, `remove_equipment`, `limits` (`dumbbell_max_lbs`, `dumbbell_step_lbs`, `kettlebell_weights_lbs`; `null` clears one).
 - `remove_location`: `name` must match exactly (case/punctuation-insensitive) — no fuzzy match, so a near-name never deletes the wrong place.
+- `add_exercise`: `exercise` (name), `muscle` (enum: 12 muscles + `cardio`), `equipment` (enum `bodyweight|dumbbell|barbell|kettlebell|cable|machine`), optional `measure` `reps|seconds`. Same rules as `POST /api/workouts/exercises`. Reply tells the model to call `modify_workout` add_exercises to put it in today's plan. No chat action removes one (dashboard only).
 - Validation and limits are shared with the REST routes (`orchestrator/workout_setup.py`); errors return `{"ok": false, "error": ...}` JSON (location misses add `known_locations`). Writes are audited (`config_changes`, panel `workouts`, `changed_by=jess`).
 - Gated with the other workout tools (`WORKOUT_TOOL_NAMES`, `WORKOUTS_ENABLED`).
 
@@ -1162,7 +1165,13 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 ```json
 {"exercise": "Goblet Squat", "weight_lbs": 35.0, "reps": 10, "rpe": 8}
 ```
-- All weights in lbs.
+```json
+{"exercise": "Plank", "seconds": 45}
+```
+- Only `exercise` is required. All weights in lbs; omit `weight_lbs` (or 0) for bodyweight. `reps` 1–1000 or `seconds` 1–3600, whole numbers; bools / non-finite / out-of-range values come back as a fixed error text.
+- `exercise` must pass the own-exercise name rule (`workout_setup.valid_exercise_name`; refusals: "Exercise name not accepted (…)"). A catalog name in any case is logged under its catalog spelling ("plank" → "Plank").
+- Catalog exercise rules, checked before anything is written: a timed one (`measure=seconds`) sent with reps only → "… is tracked in seconds, not reps" (resend with seconds or ask); a loaded one (not bodyweight, not timed) without a weight → "weight_lbs is required for … (equipment)" (a weightless loaded set would read as a miss and could trigger a weight cut). Names not in the catalog stay permissive.
+- Reply: "Logged: {exercise} {N lb | bodyweight} [× reps] [for N s] [@ RPE r] (workout id)."
 - Side effect: after persisting the set, calls `selfcare_manager.record_movement_logged(f"set:{exercise_name}")`, which resets both `last_movement_nudge` and `sitting_since` (prevents sitting-timer nudges while at the gym). Wrapped in try/except; never blocks the set write.
 
 ### workout_status
@@ -1171,6 +1180,7 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 ```
 - `action` required. `days` for `history` (default 7); `exercise` for `how_to`.
 - `how_to` → `{exercise, reference, steps: [≤8, ≤500 chars each], muscles, note}`; no guide → `{exercise, steps: null, video_url, note}` (note tells the model not to improvise form cues). Source: `docs/WORKOUTS_AND_MEALS.md` → Exercise how-to library.
+- `today` → `workout_manager.compact_status()`: `{has_workout, workout_id, workout_type, location?, is_deload?, reasoning, ended_at?, total_sets, completed_sets, exercises: [{name, timed?, bodyweight?, rest_seconds?, note?, sets: [{n, target?: "8 @ 135 lb" | "12 reps" | "30 s", done?}]}]}` in plan order. Not the dashboard's full `/api/workouts/today` shape, which overflows the 8000-char tool-result cap on long plans (10 exercises / 34 sets ≈ 13,000 chars full vs < 4,000 compact).
 
 ### modify_workout
 ```json
@@ -1178,7 +1188,8 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 ```
 - Only planned (uncompleted) sets are removed. Adds are validated BEFORE anything is removed: names not in the catalog, already in today's plan (duplicates), or needing gear the workout's location lacks are returned in `skipped_exercises` (`{name, reason, alternatives?}` — up to 2 same-pattern exercises the location supports).
 - `removal_held: true` when adds were requested, none fit, and removals were requested — the removal is not applied (a failed swap must not just delete the original).
-- Added exercises get the active program's rep scheme (if the workout belongs to it) and the location's load caps.
+- Added exercises get the active program's rep scheme (if the workout belongs to it) and the location's load caps. The user's own exercises can be added by name (any case); a catalog miss adds a `hint` telling the model to offer `workout_setup` add_exercise.
+- `workout_id` must be a whole number (a fixed error text otherwise, never the raw value). `remove_exercises` / `add_exercises`: a lone string counts as one name; duplicates dropped; more than 20 → `{ok: false, error}`.
 
 ### log_meal
 ```json
@@ -1361,10 +1372,12 @@ Created by `SCHEMA_SQL`; `init_db()` adds the new columns to pre-existing DBs (o
 |----------------|-------|
 | `workout_locations` | `id`, `name` (UNIQUE, `COLLATE NOCASE`), `equipment` (JSON list of tokens), `limits` (JSON object), `last_used_at` (stamped on generate; drives the default location), `created_at`, `updated_at`. |
 | `workout_programs` | `id`, `goal`, `days_per_week`, `session_minutes`, `deload_every_weeks` (INTEGER NOT NULL DEFAULT 6; 0 = off), `active` (0/1), `created_at`. One active row; replaced programs stay as inactive history. Goal/minutes/deload changes update the active row in place. |
-| `exercises.requires` | JSON list of equipment tokens the exercise needs (default `[]`). Written only by the startup seed (upsert). |
+| `exercises.requires` | JSON list of equipment tokens the exercise needs (default `[]`). Written by the startup seed (upsert) and, for own exercises, derived from their equipment. |
+| `exercises.measure` / `is_custom` | `measure` TEXT NOT NULL DEFAULT `'reps'` (`seconds` = timed: Plank, Wall Sit, cardio moves). `is_custom` INTEGER NOT NULL DEFAULT 0; 1 = the user's own exercise (`movement_pattern` `custom`, never picked by the planner; the seed resets a same-name row to 0). |
 | `workouts.location_id` / `program_id` / `program_day` | Nullable. Set on generate. `program_day` is the index into the split; the next day is computed from the newest workout in the program with ≥1 completed set. `location_id` may dangle after a location is deleted. |
 | `workouts.is_deload` | INTEGER NOT NULL DEFAULT 0. 1 = program deload session; excluded from progression history, counted for comeback timing and as the training-block boundary. |
 | `workout_sets.notes` (set 1) | Holds the exercise's progression note for the planned session. |
+| `workout_sets.target_seconds` / `seconds` / `rest_seconds` | Nullable INTEGER. Planned and logged time of a timed set; planned rest after each set. `weight_lbs` NULL = bodyweight. |
 
 ### Pantry tables (F-015)
 

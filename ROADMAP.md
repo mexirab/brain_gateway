@@ -72,8 +72,9 @@ Shipped (behind `WORKOUTS_ENABLED`): weekly program (goal + days/week + session 
 
 Phase 2 ✅ BUILT (2026-10-10, same branch): progression + deloads — per-exercise progressive overload from logged history (weight up / hold / stall deload / comeback, rep progression for bodyweight + capped gear), sticky program-day lifts per training block, deload weeks every N trained weeks (default 6, configurable/off).
 
+Phase 3 ✅ BUILT (2026-12-03): bodyweight days need no weight, timed sets (plank, wall sit, cardio moves in seconds, with their own progression), a cardio warm-up at home/bodyweight locations, the user's own exercises (machines, variations), rest timer between sets + hold stopwatch on `/workouts`.
+
 Later phases ⬜:
-- Rest timer
 - Supersets
 - Workout calorie estimate
 - e1RM trends

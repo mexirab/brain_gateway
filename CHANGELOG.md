@@ -4,6 +4,60 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Workouts: bodyweight without a weight, timed sets, home cardio, your own exercises, rest timer (2026-12-03)
+
+Branch `feat/workout-bodyweight-timers`. Feedback from using a Jess-generated bodyweight workout:
+- every set asked for a weight (0 and blank were refused);
+- planks were planned as 8 reps;
+- home and bodyweight days had no cardio;
+- there was no way to add a machine or push-up variation the list lacked;
+- nothing tracked rest between sets the way SmartGym does.
+
+### What changed
+
+- **Bodyweight needs no weight.** `weight_lbs` is optional (missing or 0 = bodyweight, stored NULL) on `POST /api/workouts/sets` and `log_set`. Bodyweight rows on `/workouts` have no weight box. Loaded catalog lifts still need one in chat: a weightless loaded set would read as a miss and could trigger a 10% weight cut.
+- **Timed sets.** New `exercises.measure` (`reps`/`seconds`). Plank, Side Plank, Hollow Body Hold, Wall Sit and the cardio moves are planned and logged in seconds (`workout_sets.target_seconds` / `seconds`). They have their own progression: 30 s start, +5 s when every set is held, hold on a miss, comeback, caps of 120 s for holds and 60 s for cardio, and deload. A stopwatch on each timed row counts up, chimes and shows a check mark at the target.
+- **Cardio warm-up at home.** A location with no gym gear opens with 2 `conditioning` moves: Jumping Jacks, High Knees, Butt Kicks, Mountain Climbers, Squat Jumps or Burpees.
+- **More bodyweight variations** as fallbacks: Wide, Diamond and Pike Push-Up, Single-Leg Glute Bridge, Superman, Wall Sit. A loaded floor variant still wins where there are dumbbells. Catalog 72 → 86.
+- **Your own exercises.** Endpoints: `POST`/`DELETE /api/workouts/exercises`, `workout_setup action=add_exercise`, and "+ Create your own…" on the dashboard.
+  - Each one is stored with `is_custom = 1` and pattern `custom`, so the planner never picks it by itself. Add it to a plan by name; it then progresses like any other.
+  - Names follow one rule (`workout_setup.valid_exercise_name`: NFKC, no blank fillers, no Latin/Cyrillic look-alikes). The same rule now applies to every logged set's name.
+  - Limits: at most 200, unique ignoring case. The cap and name checks run inside one write transaction.
+- **Rest between sets.** Every planned exercise gets `rest_seconds`:
+  - 30 s for cardio, 45 s for holds and isolation, 60 s for bodyweight compounds, 90–120 s for loaded compounds (longer on a strength program).
+  - On `/workouts`, ✓ starts a rest countdown bar with −15s / +15s / Skip and "Next: …". It chimes at 0 and then counts overtime.
+  - While a rest or hold is running, the page holds a Screen Wake Lock. If the phone still locked through the end, the bar keeps the overtime until OK and survives a reload.
+- **Chat.**
+  - `workout_status today` now returns a compact summary in plan order. The full dashboard shape went over the 8000-char tool cap at a home location, and the last exercises were cut.
+  - `log_set` stores "plank" as "Plank" and refuses a timed exercise sent as reps.
+  - `modify_workout` takes ≤20 names, accepts a lone string, and replies with a fixed text for a bad `workout_id`. Before, the model's text could reach the ERROR log.
+- **Hardening from the review.**
+  - `set_id` must belong to the given workout and exercise (404 otherwise); before, any set could be overwritten.
+  - An unknown workout, an oversized number, `Infinity` or an id ≥ 2⁶³ now gives a 400, 404 or 422, never a 500. Every `{id}` path parameter is bounded.
+  - `PATCH /api/workouts/{id}` lists are capped at 20.
+- **Dashboard order:** exercises are listed in plan order (warm-up first), not A–Z.
+
+### Upgrade
+
+- Run `scripts/backup_state.py` right before merging. Then `init_db` adds `exercises.measure`, `exercises.is_custom`, `workout_sets.target_seconds`, `workout_sets.seconds` and `workout_sets.rest_seconds`; expect 5 `[STATE] Migrated …` lines plus `Exercise catalog: 15 rows inserted or updated`. Rollback with the columns present is safe.
+- A Plank logged in reps before this change restarts at 30 s.
+
+### Not covered
+
+- iPhone Silent mode mutes the chime, and Safari can't vibrate.
+- An own timed exercise with a load gets no planned weight.
+- No `log_set` outcome metric yet.
+- PR #198 (tool_intent) must classify `add_exercise` and recognise "held a plank for 45 seconds".
+
+### Files
+
+- **Orchestrator:** `exercises_seed.py`, `exercise_library.py`, `state_store.py`, `workout_manager.py`, `workout_setup.py`, `routes_workout.py`, `tool_definitions.py`, `tool_handlers.py`.
+- **Frontend:** `workouts/page.tsx`, `components/workouts/{RestTimer,HoldTimerButton,CustomExerciseForm}.tsx` (new), `lib/workout-timer.ts` (new), `lib/api.ts`, `lib/types.ts`.
+- **Tests:** `test_workout_manager.py`, `test_workout_setup.py`, `test_routes_workout_program.py`, `test_state_store_workouts.py`, `fixtures_pantry.py`, `RestTimer.test.tsx` (new), `HoldTimerButton.test.tsx` (new), `workout-timer.test.ts` (new).
+- **Docs.**
+
+---
+
 ## [Unreleased] — Vacation mode: one switch keeps Jess off the house speakers (2026-12-03)
 
 Branch `feat/vacation-mode`. With the owner away and a house sitter at home, Jess kept speaking: briefings, the 18:00 daily progress recap, nudges, calendar alerts. Settings had no control for most of them, and sleep mode can't cover a trip because the morning briefing lifts it every day.

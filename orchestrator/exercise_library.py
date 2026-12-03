@@ -123,6 +123,22 @@ _ALIASES: dict[str, Optional[str]] = {
     "Dumbbell Floor Skull Crusher": None,
     "Single-Leg Dumbbell Calf Raise": "Standing_Dumbbell_Calf_Raise",
     "Glute Bridge": "Butt_Lift_Bridge",
+    "Side Plank": "Side_Bridge",
+    "Hollow Body Hold": None,
+    "Wide Push-Up": "Push-Up_Wide",
+    "Diamond Push-Up": "Push-Ups_-_Close_Triceps_Position",
+    "Pike Push-Up": None,
+    "Single-Leg Glute Bridge": "Single_Leg_Glute_Bridge",
+    "Superman": "Superman",
+    "Wall Sit": None,
+    # The library's "Star Jump" / "Single Leg Butt Kick" are plyometric jumps,
+    # not the cardio moves: video link instead of the wrong photo.
+    "Jumping Jacks": None,
+    "High Knees": None,
+    "Butt Kicks": None,
+    "Mountain Climbers": "Mountain_Climbers",
+    "Squat Jumps": "Freehand_Jump_Squat",
+    "Burpees": None,
 }
 
 
