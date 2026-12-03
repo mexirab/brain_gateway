@@ -580,6 +580,13 @@ async def _fire_step_ha_action(step: RoutineStep) -> None:
     if shared.DND_ACTIVE:
         logger.info("[ROUTINE] DND active — skipping HA action for step %s", step.id)
         return
+    # A routine started from chat, or already running when vacation mode came
+    # on: don't switch lights on whoever is staying in the house.
+    from orchestrator import vacation_mode
+
+    if vacation_mode.is_on():
+        logger.info("[ROUTINE] Vacation mode — skipping HA action for step %s", step.id)
+        return
     try:
         entity_id = step.ha_action.get("entity_id", "")
         service = step.ha_action.get("service", "")

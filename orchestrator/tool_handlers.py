@@ -705,7 +705,10 @@ MAX_REMINDER_DELIVERY_ATTEMPTS = 2
 # How long a suppressed delivery waits before trying again. DND lasts until
 # the user wakes (so poll slowly); a voice session window is 60s (so retry
 # quickly). Suppression does NOT consume an attempt — it isn't a failure.
-SUPPRESSED_RESCHEDULE_MINUTES = {"dnd_active": 30, "voice_session_active": 2}
+# vacation_mode: unreachable today (deliver_reminder_job checks it with no await
+# before the speaker call); guards a future await in between. The retry a minute
+# later goes phone-only.
+SUPPRESSED_RESCHEDULE_MINUTES = {"dnd_active": 30, "voice_session_active": 2, "vacation_mode": 1}
 
 # An active voice session (the user talking to Jess in the dashboard / HA
 # Assist) only holds back the SPEAKER part of a reminder — the phone push goes
@@ -795,6 +798,25 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
             )
             return False
+
+    from orchestrator import vacation_mode
+
+    if target in ("voice", "both") and vacation_mode.is_on():
+        if shared.DND_ACTIVE:
+            # Sleep mode still holds the whole delivery, as it does when the
+            # speakers are in play (no 3am buzz); the morning briefing lifts it.
+            _reschedule(
+                SUPPRESSED_RESCHEDULE_MINUTES["dnd_active"],
+                attempt,
+                voice_done,
+                phone_done,
+                "suppressed (dnd_active, vacation mode)",
+            )
+            return
+        # The owner is away: the phone carries it, and nothing waits to replay
+        # on the house speakers when they're back (vacation_mode.py).
+        logger.info(f"[REMINDER] {reminder_id} vacation mode — phone only, no speakers")
+        target = "phone"
 
     voice_needed = target in ["voice", "both"]
     phone_needed = target in ["phone", "both"]
@@ -1921,6 +1943,13 @@ async def _reg_sleep_mode(arguments: dict) -> str:
     else:
         state_store.clear_notification_flag("dnd_active")
         logger.info("[DND] Announcements resumed")
+        from orchestrator import vacation_mode
+
+        if vacation_mode.is_on():
+            return (
+                "Sleep mode is off, but vacation mode is still on, so the house speakers stay silent. "
+                "Turn it off in the dashboard: Settings, then Vacation Mode."
+            )
         return "Unmuted! Announcements are back on."
 
 

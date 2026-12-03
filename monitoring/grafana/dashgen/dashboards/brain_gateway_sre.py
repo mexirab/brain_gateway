@@ -1327,6 +1327,45 @@ def build() -> dict:
     row, y = grid_row(vwstts_row_2, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
+    # Vacation mode (vacation_mode.py): while it's on, flat TTS / speaker /
+    # wind-down panels are by design, not an outage.
+    vwstts_row_3 = [
+        stat(
+            "Vacation Mode",
+            "bgw_vacation_mode",
+            graph_mode="none",
+            color_mode="background",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "0": {"text": "off", "color": "green", "index": 0},
+                        "1": {"text": "ON: speakers silent", "color": "orange", "index": 1},
+                    },
+                }
+            ],
+            description="On = Jess makes no announcements on the house speakers and reminders go to the "
+            "phone only, until the owner switches it off (dashboard Settings, Vacation Mode). Quiet TTS "
+            "and speaker panels are expected while it's on.",
+        ),
+        timeseries(
+            "Announcements Held Back by Reason (/day)",
+            [("sum by (reason) (increase(bgw_announcement_suppressed_total[1d]))", "{{reason}}")],
+            unit="none",
+            description="Announcements kept off the speakers on purpose: vacation_mode, dnd_active (sleep "
+            "mode), voice_session_active (the user was talking to Jess). Never failures. Series start on "
+            "first use, so the first one after a restart doesn't show.",
+        ),
+        timeseries(
+            "Announcements Held Back by Type (/day)",
+            [("sum by (type) (increase(bgw_announcement_suppressed_total[1d]))", "{{type}}")],
+            unit="none",
+            stack=True,
+        ),
+    ]
+    row, y = grid_row(vwstts_row_3, y, heights=[6, 6, 6])
+    panels.extend(row)
+
     # -------------------------------------------------------- Reminders + Fast Path
     r, y = row_divider("Reminders + Fast Path", y)
     panels.append(r)
@@ -1653,7 +1692,8 @@ def build() -> dict:
             [("sum by (device, result) (increase(bgw_satellite_turn_total[6h]))", "{{device}} {{result}}")],
             unit="none",
             description=(
-                "duplicate = another device heard the same wake word first and answered; this one stayed quiet."
+                "duplicate = another device heard the same wake word first and answered; this one stayed quiet. "
+                "vacation = vacation mode ended the turn silently (no STT, brain or reply)."
             ),
         ),
         timeseries(
@@ -1671,7 +1711,8 @@ def build() -> dict:
             unit="none",
             description=(
                 "A wake followed by nothing said is almost always a false wake. In voice-match rooms a TV "
-                "or game wake ends as not_recognized (not a known voice) instead — a guest does too."
+                "or game wake ends as not_recognized (not a known voice) instead — a guest does too. "
+                "In vacation mode turns end before STT, so this ratio means nothing while it's on."
             ),
         ),
         timeseries(

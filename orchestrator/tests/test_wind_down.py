@@ -170,6 +170,27 @@ async def test_nudge_skipped_under_dnd(reset_shared):
     mocks["voice"].assert_not_awaited()
 
 
+async def test_dim_skipped_in_vacation_mode(reset_shared, monkeypatch):
+    """The owner is away: never dim the house on whoever is staying there.
+    The heartbeat still proves the job fired."""
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    ha, dim_hb = await _run_dim(reset_shared, "scene.bedroom_dimmed")
+
+    ha.call_service.assert_not_awaited()
+    dim_hb.set.assert_called_once()
+
+
+async def test_nudge_skipped_in_vacation_mode(reset_shared, monkeypatch):
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    mocks = await _run_nudge(_nudge_patches())
+    mocks["voice"].assert_not_awaited()
+    mocks["tomorrow"].assert_not_awaited()
+
+
 async def test_nudge_skipped_during_routine(reset_shared):
     patches = _nudge_patches()
     with patch.object(routine_manager, "_active_session", MagicMock()):

@@ -3145,6 +3145,48 @@ async def test_voice_match_unknown_voice_ends_silently(make_sat, monkeypatch, ca
     assert "voice match not recognized score=0.05" in caplog.text
 
 
+async def test_vacation_mode_ends_the_turn_silently(make_sat, monkeypatch):
+    """The owner is away: a guest's question never reaches voice match,
+    Helios, STT, the brain or the speaker, makes no sound, holds no reminder
+    off, and doesn't use up the rate limit."""
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    matcher = FakeMatcher(0.9)
+    sat, p = _vm_sat(make_sat, monkeypatch, matcher)
+    before = _turns("vacation")
+
+    await _one_turn(sat)
+
+    assert not matcher.scored
+    assert p.status.await_count == 0 and p.stt.await_count == 0 and p.speak.await_count == 0
+    assert sat._chat.calls == []
+    assert sat._client.names == [RUN_START, STT_START, VAD_START, RUN_END]
+    assert _turns("vacation") == before + 1
+    assert sat._busy is False and len(sat._turn_starts) == 0
+    assert shared._last_voice_activity_at == 0.0
+
+
+async def test_vacation_mode_switched_on_mid_turn_is_not_an_error(sat, pipeline, monkeypatch):
+    """Switched on while the brain was answering: the reply is held back by
+    _announce_voice, the turn ends as `vacation`, and no error sound plays."""
+    pipeline.speak.return_value = "vacation"
+    before = _turns("vacation", helios="awake")
+
+    await _one_turn(sat)
+
+    assert pipeline.speak.await_count == 1
+    assert sat._client.names == [RUN_START, STT_START, VAD_START, RUN_END]
+    assert _turns("vacation", helios="awake") == before + 1
+    assert sat._history == []
+
+
+async def test_speak_reports_vacation_when_the_reply_is_held_back(sat, monkeypatch):
+    held = AsyncMock(return_value={"success": True, "suppressed": True, "reason": "vacation_mode"})
+    monkeypatch.setattr(reminder_manager, "_announce_voice", held)
+    assert await sat._speak("It's three o'clock.") == "vacation"
+
+
 async def test_voice_match_threshold_is_inclusive(make_sat, monkeypatch):
     sat, p = _vm_sat(make_sat, monkeypatch, FakeMatcher(0.35))
     await _one_turn(sat)

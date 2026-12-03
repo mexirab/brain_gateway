@@ -178,6 +178,18 @@ def _reset_announcement_routes_cache():
 
 
 @pytest.fixture(autouse=True)
+def _reset_vacation_mode():
+    """vacation_mode keeps its state in a module global that silences every
+    announcement: a test that switches it on must never leak that into the
+    next one (it would quietly change what later announcement tests see)."""
+    from orchestrator import vacation_mode
+
+    vacation_mode._since = None
+    yield
+    vacation_mode._since = None
+
+
+@pytest.fixture(autouse=True)
 def _no_ha_registry_network(monkeypatch):
     """The HA guard warms ``ha_registry`` (a WebSocket read of HA's
     registries) before every chat/NLP call. No test reaches a real HA: start

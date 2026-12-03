@@ -159,6 +159,13 @@ async def deliver_check_in():
 
 async def _start_audio_for_source(audio_source: str, player: str, duration: int, soundscape: str) -> bool:
     """Start the appropriate audio based on source type."""
+    from orchestrator import vacation_mode
+
+    if vacation_mode.is_on():
+        # The owner may start a session from their phone while away: the
+        # music would play in the house (vacation_mode.py).
+        logger.info("[FOCUS] Vacation mode — no ambient audio on the house speakers")
+        return False
     if audio_source == "lofi":
         return await start_focus_stream_audio(FOCUS_AUDIO_LOFI_URL, player)
     elif audio_source == "coffee_shop":
@@ -225,9 +232,11 @@ async def tool_start_focus(
             pass  # user explicitly said no soundscape in legacy mode
         else:
             audio_started = await _start_audio_for_source(effective_audio, player, duration, soundscape)
+            from orchestrator import vacation_mode
+
             if audio_started:
                 logger.info(f"[FOCUS] Started {effective_audio} audio on {player}")
-            else:
+            elif not vacation_mode.is_on():  # vacation mode skips it on purpose (logged at INFO)
                 logger.warning(f"[FOCUS] {effective_audio} audio failed to start on {player}")
 
     # Enable site blocking

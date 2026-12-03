@@ -201,8 +201,13 @@ async def check_selfcare():
 async def trigger_routine(routine_id: str):
     """Called by APScheduler at routine trigger time."""
     try:
+        from orchestrator import vacation_mode
         from orchestrator.routine_manager import _active_session, start_routine
 
+        if vacation_mode.is_on():
+            # Its steps speak and can fire ha_action lights: nobody to guide.
+            logger.info(f"[ROUTINE] Skipping scheduled trigger for '{routine_id}' — vacation mode")
+            return
         if _active_session is not None:
             logger.info(f"[ROUTINE] Skipping scheduled trigger for '{routine_id}' — session already active")
             return
