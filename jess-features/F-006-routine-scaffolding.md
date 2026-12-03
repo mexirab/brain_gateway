@@ -170,6 +170,17 @@ routines:
 
 Optional per-step `ha_action` (`{entity_id, service, data}`) fires via `shared.ha_client` when the step is announced (`routine_manager._fire_step_ha_action`). **Skipped while DND is active** (`shared.DND_ACTIVE`, set by `sleep_mode`) so a routine can't turn lights on during quiet time. The example above is illustrative; the live `data/routines.yaml` has no `ha_action` steps.
 
+**When a scheduled trigger fires** (one rule, `routines_config.routine_cron_fields()`; startup and every Settings save both reach it through `reload_routines_and_reschedule()`):
+
+- No `days` key (like `evening` above): every day.
+- `days: []`: **off**, never scheduled (INFO log). It's what the Settings panel saves when every day is deselected, and the panel then says the routine is off.
+- `days` present but not a list of day names (null, a string, a typo like `funday`), or a missing / non-`HH:MM` `time`: not scheduled, WARNING. Never guessed as every day. Day names: `mon`..`sun`, full English names or 3+ letters of one (`Tues`), any case. Quote the time in YAML: unquoted `21:00` parses as a number.
+- The Settings panel shows the same days (`trigger_days()`): invalid days show as off, full names light up the right buttons.
+- Routine ids starting `nudge_` are refused (WARNING): `routine_nudge_*` is the live step-nudge job namespace.
+- Each routine is scheduled on its own, so one bad routine can't stop the others. A routine that stops being schedulable (turned off, invalid, deleted) loses its `routine_<id>` job on the next reload.
+
+The scheduling logs in `routines_config` carry the routine id only, never its name, time, days or steps (APScheduler's own "Running job" line still shows the cron fields). Each reload logs one summary: rescheduled, not scheduled (off or invalid), removed.
+
 ### Tools
 
 ```json
