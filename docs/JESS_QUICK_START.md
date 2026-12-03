@@ -266,10 +266,14 @@ The question leaves the house, so the helper never sees your memory, meds or cal
 | "Add my home gym — just dumbbells and a kettlebell" | Adds a workout location from a template |
 | "My home gym has a pull-up bar now" | Adds equipment to a location |
 | "My dumbbells go up to 50" / "I have a 25 and a 35 pound kettlebell" | Sets that location's weight limits |
-| "I did 3 sets of bench press at 135 for 10 reps" | Logs the sets, updates PR tracking |
+| "I did 3 sets of bench press at 135 for 10 reps" | Logs the sets, updates PR tracking. A weighted lift needs the weight: if you leave it out, Jess asks |
+| "I did 20 push-ups" / "Held a plank for 45 seconds" | Bodyweight moves need no weight; planks, wall sits and cardio moves are logged in seconds |
+| "Add an exercise: hack squat machine, quads" / "Add diamond push-ups, triceps, bodyweight" | Saves your own exercise (a machine or variation the built-in list lacks) so it can go in a workout and progress. Jess never picks it by herself: ask her to add it to today's plan |
 | "Show me today's workout" | Reads back the plan + what you've logged |
 | "How do I do a goblet squat?" | Step-by-step form cues (or a video link if there's no stored guide). On the dashboard, tap an exercise name for photos + steps |
 | "Swap out the deadlifts" | Modifies today's plan in place — if the replacement needs gear this location lacks, Jess keeps the original and suggests alternatives |
+
+**Timed sets and rest:** planks, wall sits and cardio moves (jumping jacks, high knees, burpees…) are done for a time: 30 s to start, +5 s each time you hold every set for the full time. At home or a bodyweight-only spot, the workout starts with 2 cardio moves to warm up. Each exercise says how long to rest between sets (30–45 s for light or cardio work, 1–2 min for heavy lifts). On the dashboard, tapping ✓ starts a rest countdown that chimes when it's over; timed sets have a Start/Stop stopwatch.
 
 **How weights go up:** Jess looks at what you actually logged for each exercise. Finish every set at the planned weight and reps → a bit heavier next time (+5 lb, +10 lb on big leg lifts). Miss a set → same weight again. Miss twice at the same weight → about 10% lighter to build back up. Away from a lift for 3+ weeks → you restart around 90%. Bodyweight moves, and gear that can't go heavier (home dumbbells, your heaviest kettlebell), add a rep instead. Each exercise shows a short note like "+5 lb from last time".
 

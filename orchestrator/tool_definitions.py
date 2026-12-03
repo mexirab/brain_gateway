@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Dict, List
 
 from orchestrator import shared
+from orchestrator.exercises_seed import EXERCISE_EQUIPMENT, MUSCLES
 from orchestrator.ha_guard import HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.ha_integration import Entity
 from orchestrator.shared import _HA_TOOL_CACHE_TTL, ha_client
@@ -1344,8 +1345,9 @@ STATIC_TOOLS = [
                 "View or change the user's weekly training program and their workout locations "
                 "(each gym/home and the equipment it has). Use for 'set me up on 4 days a week', "
                 "'my sessions are 45 minutes', 'add my work gym', 'my home gym has a pull-up bar now', "
-                "'my dumbbells go up to 50'. Call action=get first to see equipment names. Only change "
-                "things the user asked for."
+                "'my dumbbells go up to 50'. add_exercise saves the user's own exercise (a machine or "
+                "variation not in the list) so modify_workout can add it. Call action=get first to see "
+                "equipment names. Only change things the user asked for."
             ),
             "parameters": {
                 "type": "object",
@@ -1359,6 +1361,7 @@ STATIC_TOOLS = [
                             "add_location",
                             "update_location",
                             "remove_location",
+                            "add_exercise",
                         ],
                     },
                     "goal": {
@@ -1385,6 +1388,22 @@ STATIC_TOOLS = [
                         "type": "object",
                         "description": "Gear limits in lb: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (list). null clears one.",
                     },
+                    "exercise": {"type": "string", "description": "add_exercise: its name, as the user says it."},
+                    "muscle": {
+                        "type": "string",
+                        "enum": list(MUSCLES),
+                        "description": "add_exercise: main muscle worked.",
+                    },
+                    "equipment": {
+                        "type": "string",
+                        "enum": list(EXERCISE_EQUIPMENT),
+                        "description": "add_exercise: what the load is.",
+                    },
+                    "measure": {
+                        "type": "string",
+                        "enum": ["reps", "seconds"],
+                        "description": "add_exercise: seconds for holds and cardio moves, else reps (default).",
+                    },
                 },
                 "required": ["action"],
             },
@@ -1395,10 +1414,10 @@ STATIC_TOOLS = [
         "function": {
             "name": "log_set",
             "description": (
-                "Record one completed set of a strength exercise. Weights are in pounds (lb). "
+                "Record one completed set of an exercise. Weights are in pounds (lb). "
                 "Call this when the user says things like 'log 185 pound squat 5 reps', "
-                "'I did 3 sets of bench at 135', etc. For multiple sets say so in the response and "
-                "call this tool once per set."
+                "'I did 3 sets of bench at 135', '20 push-ups', 'held a plank for 45 seconds'. "
+                "For multiple sets say so in the response and call this tool once per set."
             ),
             "parameters": {
                 "type": "object",
@@ -1409,18 +1428,22 @@ STATIC_TOOLS = [
                     },
                     "weight_lbs": {
                         "type": "number",
-                        "description": "Weight used for this set, in pounds.",
+                        "description": "Weight used for this set, in pounds. Omit for bodyweight (push-ups, planks).",
                     },
                     "reps": {
                         "type": "integer",
                         "description": "Number of reps completed in this set.",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "description": "Timed exercises (plank, wall sit, jumping jacks): how long, in seconds. Instead of reps.",
                     },
                     "rpe": {
                         "type": "number",
                         "description": "Optional RPE 1-10 (rate of perceived exertion).",
                     },
                 },
-                "required": ["exercise", "weight_lbs", "reps"],
+                "required": ["exercise"],
             },
         },
     },
@@ -1480,7 +1503,7 @@ STATIC_TOOLS = [
                     "add_exercises": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Exercise names to add (must match catalog entries).",
+                        "description": "Exercise names to add (catalog or the user's own exercises).",
                     },
                 },
                 "required": ["workout_id"],

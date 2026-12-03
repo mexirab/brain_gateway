@@ -388,10 +388,15 @@ def workout_session(name, weight, reps, target_reps=8, *, days_ago=2, rpe=None, 
 
 
 def workout_train_all(workout_id):
-    """Complete every planned set at its target (20 lb where none)."""
+    """Complete every planned set at its target (20 lb where none; timed sets for their target seconds)."""
     from orchestrator import state_store
 
     for s in state_store.get_workout(workout_id)["sets"]:
         state_store.log_completed_set(
-            workout_id, s["exercise_name"], s["target_weight_lbs"] or 20.0, s["target_reps"], set_id=s["id"]
+            workout_id,
+            s["exercise_name"],
+            s["target_weight_lbs"] or 20.0,
+            s["target_reps"],
+            set_id=s["id"],
+            seconds=s.get("target_seconds"),
         )

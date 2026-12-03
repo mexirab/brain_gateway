@@ -23,6 +23,8 @@ import type {
   GenerateWorkoutResponse,
   ExerciseCatalogEntry,
   ExerciseInfo,
+  ExerciseMeasure,
+  CreateExerciseResult,
   WorkoutLocationsResponse,
   WorkoutProgram,
   WorkoutSet,
@@ -242,10 +244,38 @@ export const api = {
     ),
   workoutLocations: () => fetcher<WorkoutLocationsResponse>('/api/workouts/locations'),
   workoutProgram: () => fetcher<{ program: WorkoutProgram | null }>('/api/workouts/program'),
+  // Own exercises. Returns the JSON body on 4xx too, so the form can show
+  // "already in the exercise list" instead of a generic failure.
+  createExercise: async (body: {
+    name: string;
+    primary_muscle: string;
+    equipment: string;
+    measure: ExerciseMeasure;
+  }): Promise<CreateExerciseResult> => {
+    const res = await fetch(`${PROXY}/api/workouts/exercises`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status >= 500) throw new Error(`API ${res.status}: ${res.statusText}`);
+    try {
+      return (await res.json()) as CreateExerciseResult;
+    } catch {
+      return { ok: false, error: `http_${res.status}` };
+    }
+  },
+  deleteExercise: (name: string) =>
+    fetcher<{ ok: boolean; removed?: string }>(
+      `/api/workouts/exercises?name=${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
   logSet: (body: {
     exercise: string;
-    weight_lbs: number;
-    reps: number;
+    /** null = bodyweight (no added load). */
+    weight_lbs: number | null;
+    reps: number | null;
+    /** Timed sets only. */
+    seconds?: number | null;
     rpe?: number | null;
     set_id?: number;
     workout_id?: number;
