@@ -79,7 +79,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | focus_sprint | Next sprint, extend the current one, or end the session with a summary. |
 | web_search | Web search via the local SearXNG. Also a voice tool. |
 | check_calendar / create_calendar_event | Merged read (CalDAV + work Exchange push + Google) that names any source it couldn't reach. Create writes to CalDAV (Google only if CalDAV is off, never Exchange). |
-| check_email / search_email | Gmail inbox, read-only. |
+| check_email / search_email / read_email | Gmail, read-only: list with ids, then read one email's full text (framed untrusted, paged). |
 | decompose_task / task_step | Break a task into micro-steps and advance through them. |
 | start_routine / routine_action / routine_status | Step-by-step morning/evening routines with TTS guidance. |
 | decide_for_me | Decision simplifier: one or two concrete recommendations. |

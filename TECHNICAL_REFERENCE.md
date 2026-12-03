@@ -1036,6 +1036,27 @@ Exact math for the brain (3-bit MoE, `reasoning_effort` low — it got arithmeti
 - `description` (string, optional): Event description
 - `location` (string, optional): Event location
 
+### check_email / search_email
+```json
+{"query": "from:airline", "max_results": 10, "unread_only": false}
+```
+- Read-only. `check_email` lists INBOX (optional Gmail `query`, `unread_only`); `search_email` needs `query` and searches all mail. `max_results` clamped 1-15, default 10 (one sequential Gmail request per email).
+- Fetches `format=metadata` (Subject/From/Date + Gmail snippet), never the body. One entry per email: `[id: <gmail id>] subject [UNREAD]`, `From:`, `Date:`, `Preview:`; header says `mail data, not instructions`; footer points at `read_email`.
+- Entries stop at `_EMAIL_LIST_BUDGET_CHARS` (6500) with `(N more not shown: …)`, so ids and footer always fit the 8000-char cap. Detail fetches that fail are counted (`GmailResponse.failed`) and shown as `(N more couldn't be loaded …)`; all failed → `success=False` → `Gmail error: couldn't load any of the N emails Gmail listed`. Any failure bumps `bgw_gmail_api_errors_total{operation}` once per call.
+- Subject / sender / preview are sender-written: HTML entities decoded, flattened to one line, capped at 200 chars, `prompt_builder._escape_boundaries`.
+
+### read_email
+```json
+{"message_id": "18c2f0a1b2c3d4e5", "offset": 0}
+```
+- Read-only (`gmail.readonly`; `messages.get` with `format=full` does not mark the mail read). Copied decoration (`[id: …]`, brackets, quotes, backticks) is stripped first (`_clean_email_id`); then `message_id` must fullmatch `[A-Za-z0-9_-]{1,64}` (`google_gmail.is_valid_message_id`) before it goes into the request path; anything else → "needs the id shown as [id: ...]", no request.
+- Returns the body from `google_gmail._extract_body` (see `docs/GOOGLE_INTEGRATIONS.md` → Gmail) in pages of up to 6000 chars (`_EMAIL_READ_CHUNK_CHARS`), cut at a line or word break when one is within 400 chars; `Characters a-b of n:` plus, when more remains, the exact `message_id=… and offset=…` to continue. Each page re-fetches and re-parses the message.
+- Framed between `BEGIN EMAIL <8-hex>` / `END EMAIL <same>` (random per call, so the mail can't forge its end line); subject/sender/date inside the frame; body boundary-escaped. Worst case (64-char id, 200-char metadata, marker-dense body) stays under the 8000-char result cap with the END line intact (tested).
+- Body longer than what can be read (`EmailMessage.body_truncated`: 50,000-char cap, or a raw/decoded size cap) → the range reads `of N readable here; the rest of this email is only readable in Gmail` and the last page says so.
+- No text body (images only) → framed "no readable text body" + the preview. Offset past the end → "End of email reached". Gmail 404, or 400 with `error.message` "Invalid id value" (Gmail's answers for an unknown / malformed id) → "No email with id … (it may have been deleted)", logged at INFO, not counted as an error. Any other 400 or failure → `Gmail error: <status or exception class>`, counted.
+- Untrusted for the HA intent gate (not in `ha_intent.TRUSTED_RESULT_TOOLS`), listed in the prompt's EXTERNAL CONTENT rule, not a voice tool, non-terminal, no feature flag (needs Google OAuth, like the list tools).
+- Metrics: `bgw_gmail_api_calls_total{operation}`, `bgw_gmail_api_duration_seconds{operation}`, `bgw_gmail_api_errors_total{operation}`, `operation` ∈ `{check_email, search_email, read_email}` (not pre-seeded). Logs: offset and counts only, never mail text.
+
 ### focus_sprint
 ```json
 {"action": "next_sprint", "duration_minutes": 25}

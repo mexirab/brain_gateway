@@ -4,6 +4,38 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Jess can read an email's full text: `read_email` (2026-12-01)
+
+Branch `feat/read-email`. Asked to pull up an email, Jess could only give subject, sender and Gmail's preview: `check_email` / `search_email` threw the body away and nothing could open one message.
+
+### What changed
+
+- **New tool `read_email`** (`tool_handlers.tool_read_email`, schema in `tool_definitions.py`): opens one email by the `[id: …]` the list tools now print and returns its full text in 6000-char pages (`offset`). Read-only; the mail stays unread. Framed between `BEGIN EMAIL <random tag>` / `END EMAIL <tag>`, boundary-escaped, untrusted for the HA intent gate, added to the prompt's EXTERNAL CONTENT rule. Not a voice tool, no feature flag.
+- **`check_email` / `search_email`:** show each email's id and a read_email footer; fetch `format=metadata` instead of the full message (they never showed the body); `max_results` clamped to 1-15 (was unbounded); sender-written subject/sender/preview are one line, entity-decoded, 200 chars max, boundary-escaped.
+- **Body extraction (`google_gmail.py`):** an HTML-to-text pass (stdlib `HTMLParser`: no CSS/scripts/comments, one line per block) replaces the old tag-stripping regex, which left `<style>` text in. MIME walk is depth-limited and skips attachments; the part's charset is honored (non-text or quadratic codecs fall back to utf-8); a short plain-text stub loses to richer HTML. Kept text 2000 → 50,000 chars. The email-to-calendar job (dormant by default) gets the cleaner text and still slices 1500 chars.
+- **Hostile-mail limits:** raw parts cut at ~2 MB before decoding, decoded text at 500 KB before any pass, every pass linear. The review found that the first version's break-collapsing regex was quadratic (a 100K-newline email froze the event loop ~10 s) and that a `charset=punycode` part decoded quadratically; both are fixed and pinned by timing tests. Worst crafted message measured at ~0.75 s.
+- `get_message` validates the id (no path-walking into other Gmail endpoints; copied `[id: …]` decoration is stripped first). Only Gmail's real not-found answers (404, or 400 "Invalid id value") read as "may have been deleted"; any other 400 is an error.
+- Reported, not silent: an email longer than what can be read says the rest is only in Gmail (`EmailMessage.body_truncated`); list results stop at ~6500 characters with "N more not shown"; emails Gmail listed but couldn't load are named, and a list where none loaded is an error instead of "no emails" (this was a pre-existing false all-clear).
+- Also from review: an HTML email that leaves `<head>` open no longer loses its whole body; `us-ascii`-labelled mail is read as utf-8.
+
+### Known limits
+
+CSS-hidden text is still extracted; `<pre>` blocks in HTML-only mail lose their line breaks. Only `home_assistant` is gated in code after an email is read; other state-changing tools rely on the soft prompt rule, so a crafted email can try to make Jess save a memory or set a reminder (more room than the old previews). Detail: `docs/GOOGLE_INTEGRATIONS.md` → Gmail.
+
+### Also
+
+- Removed the dead `EMAIL_POLL_INTERVAL` / `EMAIL_POLL_ENABLED` keys from `.env.example` and `docs/GOOGLE_INTEGRATIONS.md` (the polling job was deleted earlier, in 75830af).
+
+### Files
+
+`orchestrator/google_gmail.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/prompt_builder.py`, new `orchestrator/tests/test_google_gmail.py`; docs `CLAUDE.md`, `TECHNICAL_REFERENCE.md`, `docs/GOOGLE_INTEGRATIONS.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `docs/JESS_QUICK_START.md`, `.env.example`.
+
+### Upgrade
+
+None: deploys with the orchestrator. The first chat turn after deploy misses the llama.cpp prefix cache once (the tool schemas and one prompt rule changed).
+
+---
+
 ## [Unreleased] — Access-log privacy filter ready for uvicorn 0.55 (2026-12-01)
 
 Branch `fix/uvicorn-055-access-log`. Upgrade actions: none.

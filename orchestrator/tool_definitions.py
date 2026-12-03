@@ -611,7 +611,7 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "check_email",
-            "description": "Check the user's Gmail inbox for recent or unread emails. Use when they ask about their email, new messages, or want to see what's in their inbox.",
+            "description": "Check the user's Gmail inbox for recent or unread emails. Use when they ask about their email, new messages, or want to see what's in their inbox. Shows subject, sender, date and a short preview, with each email's [id: ...] for read_email.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -633,7 +633,7 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "search_email",
-            "description": "Search the user's Gmail with specific criteria. Use Gmail search syntax: from:, to:, subject:, has:attachment, after:YYYY/MM/DD, before:YYYY/MM/DD, newer_than:2d, older_than:1w.",
+            "description": "Search the user's Gmail with specific criteria. Use Gmail search syntax: from:, to:, subject:, has:attachment, after:YYYY/MM/DD, before:YYYY/MM/DD, newer_than:2d, older_than:1w. Shows subject, sender, date and a short preview, with each email's [id: ...] for read_email.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -644,6 +644,32 @@ STATIC_TOOLS = [
                     "max_results": {"type": "integer", "description": "Maximum number of results (default: 10)"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_email",
+            "description": (
+                "Open one email and read its full text (read-only; it stays unread). Use when the user wants "
+                "the details of a specific email ('what does it say', 'read me that email', 'pull up the email "
+                "about X'): find it with check_email or search_email first, then pass the [id: ...] those show. "
+                "Long emails come in parts: call again with the offset it gives to read on."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {
+                        "type": "string",
+                        "description": "The email's id, exactly as shown in [id: ...] by check_email or search_email",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Character offset to continue a long email from (default 0)",
+                    },
+                },
+                "required": ["message_id"],
             },
         },
     },
