@@ -199,6 +199,7 @@ New or changed files in your RAG folder are picked up automatically within a cou
 | Say this | What happens |
 |----------|--------------|
 | "Goodnight" / "Bedtime" | DND: all announcements suppressed until morning |
+| (Away from home? Dashboard → Settings → Vacation Mode) | Jess stays off the house speakers until you switch it off; reminders still reach your phone |
 | "Good morning" | Wakes the assistant back up (auto-clears when morning briefing fires 5–11am) |
 
 Quiet hours can also be scheduled in `/settings → Quiet Hours` (with per-day-of-week control).

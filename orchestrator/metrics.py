@@ -654,7 +654,8 @@ SATELLITE_TURN_TOTAL = Counter(
     #         service_down | stt_failed | chat_failed | speaker_unavailable |
     #         tts_failed | error | duplicate (another device heard the same
     #         wake word first and answers; this one stays quiet) |
-    #         not_recognized (voice match: not an enrolled voice, ended silently)
+    #         not_recognized (voice match: not an enrolled voice, ended silently) |
+    #         vacation (vacation mode: ended silently before Helios/STT/brain)
     #         (no_speech + empty_transcript per wake_word ~ false wakes)
     # wake_word: hey_jess | okay_jess | okay_nabu | button | other
     # helios: unchecked (run never got that far) | awake | woken (waited for it)
@@ -1374,6 +1375,21 @@ ANNOUNCE_FALLBACK_TOTAL = Counter(
     "bgw_announcement_fallback_total",
     "Announcements re-routed to the reminder speakers because every routed speaker was dead",
     ["type"],
+)
+
+# Announcements _announce_voice held off the speakers on purpose (never a
+# failure). type = announcement_type (fixed strings in code);
+# reason: vacation_mode | dnd_active | voice_session_active.
+ANNOUNCE_SUPPRESSED_TOTAL = Counter(
+    "bgw_announcement_suppressed_total",
+    "Announcements kept off the speakers by vacation mode, sleep mode or an active voice session",
+    ["type", "reason"],
+)
+
+# 1 while vacation mode (vacation_mode.py) keeps every house speaker silent.
+VACATION_MODE = Gauge(
+    "bgw_vacation_mode",
+    "1 while vacation mode keeps Jess off the house speakers",
 )
 
 PROGRESS_EVENTS_RECORDED = Counter(

@@ -168,7 +168,7 @@ routines:
         skippable: true
 ```
 
-Optional per-step `ha_action` (`{entity_id, service, data}`) fires via `shared.ha_client` when the step is announced (`routine_manager._fire_step_ha_action`). **Skipped while DND is active** (`shared.DND_ACTIVE`, set by `sleep_mode`) so a routine can't turn lights on during quiet time. The example above is illustrative; the live `data/routines.yaml` has no `ha_action` steps.
+Optional per-step `ha_action` (`{entity_id, service, data}`) fires via `shared.ha_client` when the step is announced (`routine_manager._fire_step_ha_action`). **Skipped while DND is active** (`shared.DND_ACTIVE`, set by `sleep_mode`) so a routine can't turn lights on during quiet time, and in vacation mode (`vacation_mode.py`), which also stops scheduled routines from starting. The example above is illustrative; the live `data/routines.yaml` has no `ha_action` steps.
 
 ### Tools
 
@@ -269,8 +269,8 @@ If either holds, the spoken briefing is skipped, its text is mirrored off the sp
 
 | Rung | Does | Rules |
 |------|------|-------|
-| `wind_down_dim` (T-60) | Activates each scene in the comma-separated `WIND_DOWN_SCENE` via `ha_client.call_service(scene, "turn_on")`. Silent | Non-`scene.*` entries are dropped with a WARN: a `.env` typo must not turn on an arbitrary domain every night. Per-scene error isolation. No-op when unset. Skipped under DND (a scene can raise lights an early goodnight turned off) |
-| `wind_down_nudge` (T-30) | Speaks a screens-away line + a one-line tomorrow anchor (`get_tomorrow_events()`; no anchor when a calendar source failed) on the `briefing` speaker route | Same DND / active-routine silent-skip rules as the evening briefing. Outcome-honest log |
+| `wind_down_dim` (T-60) | Activates each scene in the comma-separated `WIND_DOWN_SCENE` via `ha_client.call_service(scene, "turn_on")`. Silent | Non-`scene.*` entries are dropped with a WARN: a `.env` typo must not turn on an arbitrary domain every night. Per-scene error isolation. No-op when unset. Skipped under DND (a scene can raise lights an early goodnight turned off) and in vacation mode |
+| `wind_down_nudge` (T-30) | Speaks a screens-away line + a one-line tomorrow anchor (`get_tomorrow_events()`; no anchor when a calendar source failed) on the `briefing` speaker route | Same DND / active-routine silent-skip rules as the evening briefing, plus vacation mode. Outcome-honest log |
 
 **Morning half.** `sleep_mode("on")` stamps `app_state.sleep_started_at` via `tool_handlers._stamp_sleep_started` — **goodnight intent only**: indefinite mutes (no `duration_hours`) between 20:00 and 05:00. The same tool is also "mute, guests over" and "quiet for 2 h", and stamping those would falsely soften the next morning. `morning_briefing` reads + clears the stamp and goes gentle (softer greeting, weather skipped) when the night ran under `WIND_DOWN_SHORT_NIGHT_HOURS` (6.5 h). Stamps more than 16 h old are ignored, so afternoon timed mutes don't count.
 

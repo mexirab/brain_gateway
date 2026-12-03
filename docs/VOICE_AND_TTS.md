@@ -98,7 +98,7 @@ Limits: Known limits below.
 | D1 | Reply plays on the room's Google speaker via HA `play_media`, not on the device | The ATOM Echo speaker is tiny and shares the I2S bus with the mic; the device plays only short sounds |
 | D2 | Turn = in-process `cloud_brain.chat(..., is_voice=True)`, not HTTP to `/v1/chat/completions` | Same brain call the dashboard makes. The route only spots voice from HA's IP or the STT beacon, so a direct call is exact. No API token in the bridge |
 | D3 | One `play_media` per reply, synthesized in pieces (amended 2026-11-11; was "one TTS clip") | ≤ 200 chars: one clip, the first word waits for its whole synthesis. Longer (≤ 1200): one stream URL, playing once ~8 s of audio exists while the rest is synthesized (Progressive replies below) |
-| D4 | Answers even under sleep mode (`ignore_dnd`) | You asked out loud, so you want the answer. Announcements and reminders stay muted |
+| D4 | Answers even under sleep mode (`ignore_dnd`), but never in vacation mode | You asked out loud, so you want the answer. Announcements and reminders stay muted. Vacation mode (the owner is away, someone else is home) ends the turn silently before voice match, Helios, STT and the brain (result `vacation`) |
 | D5 | Helios asleep → wake it and answer late, capped | `jess-waking` says the answer is coming; capped by `VOICE_SATELLITE_HELIOS_TIMEOUT_SECONDS` |
 | D6 | Reply bypasses the mid-conversation guard (`ignore_voice_session`) | Each turn calls `shared.mark_voice_activity()` so reminders hold off while you talk; without the bypass the reply would hold itself off |
 | D7 | Short history: RAM, ≤ 12 messages, reset after 5 min of silence, only replies that started playing | Follow-ups ("and tomorrow?") work; a restart loses it. A progressive reply cut short is remembered whole |
@@ -322,7 +322,7 @@ Other `_announce_voice` flags (defaults keep the announcement behaviour; the voi
 | Flag | Default | Effect |
 |------|---------|--------|
 | `ignore_voice_session` | `False` | Play even while a voice session holds announcements (see Reminder Voice Retry) |
-| `ignore_dnd` | `False` | Play under Do Not Disturb. Only for the reply to something just asked out loud (voice satellite, D4); proactive announcements never set it |
+| `ignore_dnd` | `False` | Play under Do Not Disturb. Only for the reply to something just asked out loud (voice satellite, D4); proactive announcements never set it. Vacation mode is checked first and ignores it: nothing plays |
 | `style` | `None` | TTS style note instead of the announcement-type default |
 | `allow_fallback` | `True` | `False` = report failure when every target is unavailable instead of falling back to the reminder speakers (like `manual`) |
 | `record_history` | `True` | `False` = metrics only, no `announcement_history` row (`_record_announcement(..., persist=False)`) |

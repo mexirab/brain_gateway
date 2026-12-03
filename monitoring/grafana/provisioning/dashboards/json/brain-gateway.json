@@ -8836,6 +8836,257 @@
       "id": 115
     },
     {
+      "type": "stat",
+      "title": "Vacation Mode",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_vacation_mode",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "off",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ON: speakers silent",
+                  "color": "orange",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "On = Jess makes no announcements on the house speakers and reminders go to the phone only, until the owner switches it off (dashboard Settings, Vacation Mode). Quiet TTS and speaker panels are expected while it's on.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 258
+      },
+      "id": 116
+    },
+    {
+      "type": "timeseries",
+      "title": "Announcements Held Back by Reason (/day)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(bgw_announcement_suppressed_total[1d]))",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Announcements kept off the speakers on purpose: vacation_mode, dnd_active (sleep mode), voice_session_active (the user was talking to Jess). Never failures. Series start on first use, so the first one after a restart doesn't show.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 258
+      },
+      "id": 117
+    },
+    {
+      "type": "timeseries",
+      "title": "Announcements Held Back by Type (/day)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (type) (increase(bgw_announcement_suppressed_total[1d]))",
+          "legendFormat": "{{type}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 258
+      },
+      "id": 118
+    },
+    {
       "type": "row",
       "title": "Reminders + Fast Path",
       "collapsed": false,
@@ -8844,9 +9095,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 258
+        "y": 264
       },
-      "id": 116
+      "id": 119
     },
     {
       "type": "timeseries",
@@ -8929,9 +9180,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 259
+        "y": 265
       },
-      "id": 117
+      "id": 120
     },
     {
       "type": "timeseries",
@@ -9026,9 +9277,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 259
+        "y": 265
       },
-      "id": 118
+      "id": 121
     },
     {
       "type": "timeseries",
@@ -9123,9 +9374,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 259
+        "y": 265
       },
-      "id": 119
+      "id": 122
     },
     {
       "type": "row",
@@ -9136,9 +9387,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 267
+        "y": 273
       },
-      "id": 120
+      "id": 123
     },
     {
       "type": "timeseries",
@@ -9246,9 +9497,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 268
+        "y": 274
       },
-      "id": 121
+      "id": 124
     },
     {
       "type": "stat",
@@ -9313,9 +9564,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 268
+        "y": 274
       },
-      "id": 122
+      "id": 125
     },
     {
       "type": "stat",
@@ -9380,9 +9631,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 268
+        "y": 274
       },
-      "id": 123
+      "id": 126
     },
     {
       "type": "timeseries",
@@ -9477,9 +9728,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 268
+        "y": 274
       },
-      "id": 124
+      "id": 127
     },
     {
       "type": "timeseries",
@@ -9598,9 +9849,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 276
+        "y": 282
       },
-      "id": 125
+      "id": 128
     },
     {
       "type": "timeseries",
@@ -9723,9 +9974,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 276
+        "y": 282
       },
-      "id": 126
+      "id": 129
     },
     {
       "type": "timeseries",
@@ -9821,9 +10072,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 276
+        "y": 282
       },
-      "id": 127
+      "id": 130
     },
     {
       "type": "row",
@@ -9834,9 +10085,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 284
+        "y": 290
       },
-      "id": 128
+      "id": 131
     },
     {
       "type": "stat",
@@ -9902,9 +10153,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 285
+        "y": 291
       },
-      "id": 129
+      "id": 132
     },
     {
       "type": "timeseries",
@@ -9987,9 +10238,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 285
+        "y": 291
       },
-      "id": 130
+      "id": 133
     },
     {
       "type": "timeseries",
@@ -10072,9 +10323,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 285
+        "y": 291
       },
-      "id": 131
+      "id": 134
     },
     {
       "type": "timeseries",
@@ -10157,9 +10408,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 285
+        "y": 291
       },
-      "id": 132
+      "id": 135
     },
     {
       "type": "row",
@@ -10170,9 +10421,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 293
+        "y": 299
       },
-      "id": 133
+      "id": 136
     },
     {
       "type": "timeseries",
@@ -10255,9 +10506,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 294
+        "y": 300
       },
-      "id": 134
+      "id": 137
     },
     {
       "type": "timeseries",
@@ -10353,9 +10604,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 294
+        "y": 300
       },
-      "id": 135
+      "id": 138
     },
     {
       "type": "timeseries",
@@ -10438,9 +10689,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 294
+        "y": 300
       },
-      "id": 136
+      "id": 139
     },
     {
       "type": "row",
@@ -10451,9 +10702,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 302
+        "y": 308
       },
-      "id": 137
+      "id": 140
     },
     {
       "type": "timeseries",
@@ -10537,9 +10788,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 303
+        "y": 309
       },
-      "id": 138
+      "id": 141
     },
     {
       "type": "timeseries",
@@ -10634,9 +10885,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 303
+        "y": 309
       },
-      "id": 139
+      "id": 142
     },
     {
       "type": "timeseries",
@@ -10743,9 +10994,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 303
+        "y": 309
       },
-      "id": 140
+      "id": 143
     },
     {
       "type": "timeseries",
@@ -10828,9 +11079,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 303
+        "y": 309
       },
-      "id": 141
+      "id": 144
     },
     {
       "type": "stat",
@@ -10910,9 +11161,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 303
+        "y": 309
       },
-      "id": 142
+      "id": 145
     },
     {
       "type": "timeseries",
@@ -11008,9 +11259,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 311
+        "y": 317
       },
-      "id": 143
+      "id": 146
     },
     {
       "type": "timeseries",
@@ -11094,9 +11345,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 311
+        "y": 317
       },
-      "id": 144
+      "id": 147
     },
     {
       "type": "stat",
@@ -11162,9 +11413,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 311
+        "y": 317
       },
-      "id": 145
+      "id": 148
     },
     {
       "type": "row",
@@ -11175,9 +11426,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 319
+        "y": 325
       },
-      "id": 146
+      "id": 149
     },
     {
       "type": "timeseries",
@@ -11273,9 +11524,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 320
+        "y": 326
       },
-      "id": 147
+      "id": 150
     },
     {
       "type": "timeseries",
@@ -11358,9 +11609,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 320
+        "y": 326
       },
-      "id": 148
+      "id": 151
     },
     {
       "type": "timeseries",
@@ -11439,14 +11690,14 @@
           "sort": "desc"
         }
       },
-      "description": "duplicate = another device heard the same wake word first and answered; this one stayed quiet.",
+      "description": "duplicate = another device heard the same wake word first and answered; this one stayed quiet. vacation = vacation mode ended the turn silently (no STT, brain or reply).",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 320
+        "y": 326
       },
-      "id": 149
+      "id": 152
     },
     {
       "type": "timeseries",
@@ -11537,14 +11788,14 @@
           "sort": "desc"
         }
       },
-      "description": "A wake followed by nothing said is almost always a false wake. In voice-match rooms a TV or game wake ends as not_recognized (not a known voice) instead \u2014 a guest does too.",
+      "description": "A wake followed by nothing said is almost always a false wake. In voice-match rooms a TV or game wake ends as not_recognized (not a known voice) instead \u2014 a guest does too. In vacation mode turns end before STT, so this ratio means nothing while it's on.",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 328
+        "y": 334
       },
-      "id": 150
+      "id": 153
     },
     {
       "type": "timeseries",
@@ -11628,9 +11879,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 328
+        "y": 334
       },
-      "id": 151
+      "id": 154
     },
     {
       "type": "timeseries",
@@ -11726,9 +11977,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 328
+        "y": 334
       },
-      "id": 152
+      "id": 155
     },
     {
       "type": "timeseries",
@@ -11812,9 +12063,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 336
+        "y": 342
       },
-      "id": 153
+      "id": 156
     },
     {
       "type": "timeseries",
@@ -11898,9 +12149,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 336
+        "y": 342
       },
-      "id": 154
+      "id": 157
     },
     {
       "type": "timeseries",
@@ -11996,9 +12247,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 344
+        "y": 350
       },
-      "id": 155
+      "id": 158
     },
     {
       "type": "timeseries",
@@ -12106,9 +12357,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 344
+        "y": 350
       },
-      "id": 156
+      "id": 159
     },
     {
       "type": "row",
@@ -12119,9 +12370,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 352
+        "y": 358
       },
-      "id": 157
+      "id": 160
     },
     {
       "type": "timeseries",
@@ -12204,9 +12455,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 353
+        "y": 359
       },
-      "id": 158
+      "id": 161
     },
     {
       "type": "timeseries",
@@ -12290,9 +12541,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 353
+        "y": 359
       },
-      "id": 159
+      "id": 162
     },
     {
       "type": "timeseries",
@@ -12376,9 +12627,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 353
+        "y": 359
       },
-      "id": 160
+      "id": 163
     },
     {
       "type": "row",
@@ -12389,9 +12640,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 361
+        "y": 367
       },
-      "id": 161
+      "id": 164
     },
     {
       "type": "stat",
@@ -12457,9 +12708,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 362
+        "y": 368
       },
-      "id": 162
+      "id": 165
     },
     {
       "type": "stat",
@@ -12525,9 +12776,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 362
+        "y": 368
       },
-      "id": 163
+      "id": 166
     },
     {
       "type": "timeseries",
@@ -12611,9 +12862,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 362
+        "y": 368
       },
-      "id": 164
+      "id": 167
     },
     {
       "type": "stat",
@@ -12679,9 +12930,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 362
+        "y": 368
       },
-      "id": 165
+      "id": 168
     },
     {
       "type": "row",
@@ -12692,9 +12943,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 370
+        "y": 376
       },
-      "id": 166
+      "id": 169
     },
     {
       "type": "stat",
@@ -12760,9 +13011,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 371
+        "y": 377
       },
-      "id": 167
+      "id": 170
     },
     {
       "type": "timeseries",
@@ -12846,9 +13097,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 371
+        "y": 377
       },
-      "id": 168
+      "id": 171
     },
     {
       "type": "timeseries",
@@ -12932,9 +13183,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 371
+        "y": 377
       },
-      "id": 169
+      "id": 172
     },
     {
       "type": "row",
@@ -12945,9 +13196,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 379
+        "y": 385
       },
-      "id": 170
+      "id": 173
     },
     {
       "type": "stat",
@@ -13017,9 +13268,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 380
+        "y": 386
       },
-      "id": 171
+      "id": 174
     },
     {
       "type": "timeseries",
@@ -13103,9 +13354,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 380
+        "y": 386
       },
-      "id": 172
+      "id": 175
     },
     {
       "type": "timeseries",
@@ -13189,9 +13440,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 380
+        "y": 386
       },
-      "id": 173
+      "id": 176
     },
     {
       "type": "logs",
@@ -13230,9 +13481,9 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 388
+        "y": 394
       },
-      "id": 174
+      "id": 177
     },
     {
       "type": "row",
@@ -13243,9 +13494,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 396
+        "y": 402
       },
-      "id": 175
+      "id": 178
     },
     {
       "type": "timeseries",
@@ -13329,9 +13580,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 397
+        "y": 403
       },
-      "id": 176
+      "id": 179
     },
     {
       "type": "timeseries",
@@ -13439,9 +13690,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 397
+        "y": 403
       },
-      "id": 177
+      "id": 180
     },
     {
       "type": "timeseries",
@@ -13537,9 +13788,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 397
+        "y": 403
       },
-      "id": 178
+      "id": 181
     },
     {
       "type": "logs",
@@ -13578,9 +13829,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 397
+        "y": 403
       },
-      "id": 179
+      "id": 182
     },
     {
       "type": "timeseries",
@@ -13664,9 +13915,9 @@
         "h": 8,
         "w": 4,
         "x": 16,
-        "y": 397
+        "y": 403
       },
-      "id": 180
+      "id": 183
     },
     {
       "type": "timeseries",
@@ -13750,9 +14001,9 @@
         "h": 8,
         "w": 4,
         "x": 20,
-        "y": 397
+        "y": 403
       },
-      "id": 181
+      "id": 184
     },
     {
       "type": "timeseries",
@@ -13848,9 +14099,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 405
+        "y": 411
       },
-      "id": 182
+      "id": 185
     },
     {
       "type": "timeseries",
@@ -13958,9 +14209,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 405
+        "y": 411
       },
-      "id": 183
+      "id": 186
     },
     {
       "type": "stat",
@@ -14030,9 +14281,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 405
+        "y": 411
       },
-      "id": 184
+      "id": 187
     },
     {
       "type": "row",
@@ -14043,9 +14294,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 413
+        "y": 419
       },
-      "id": 185
+      "id": 188
     },
     {
       "type": "stat",
@@ -14106,9 +14357,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 414
+        "y": 420
       },
-      "id": 186
+      "id": 189
     },
     {
       "type": "timeseries",
@@ -14192,9 +14443,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 414
+        "y": 420
       },
-      "id": 187
+      "id": 190
     },
     {
       "type": "stat",
@@ -14255,9 +14506,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 414
+        "y": 420
       },
-      "id": 188
+      "id": 191
     },
     {
       "type": "timeseries",
@@ -14345,9 +14596,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 422
+        "y": 428
       },
-      "id": 189
+      "id": 192
     },
     {
       "type": "stat",
@@ -14413,9 +14664,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 422
+        "y": 428
       },
-      "id": 190
+      "id": 193
     },
     {
       "type": "stat",
@@ -14481,9 +14732,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 422
+        "y": 428
       },
-      "id": 191
+      "id": 194
     },
     {
       "type": "stat",
@@ -14549,9 +14800,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 430
+        "y": 436
       },
-      "id": 192
+      "id": 195
     },
     {
       "type": "timeseries",
@@ -14635,9 +14886,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 430
+        "y": 436
       },
-      "id": 193
+      "id": 196
     },
     {
       "type": "timeseries",
@@ -14745,9 +14996,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 430
+        "y": 436
       },
-      "id": 194
+      "id": 197
     },
     {
       "type": "stat",
@@ -14809,9 +15060,9 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 438
+        "y": 444
       },
-      "id": 195
+      "id": 198
     },
     {
       "type": "stat",
@@ -14881,9 +15132,9 @@
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 438
+        "y": 444
       },
-      "id": 196
+      "id": 199
     },
     {
       "type": "timeseries",
@@ -14967,9 +15218,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 438
+        "y": 444
       },
-      "id": 197
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -15053,9 +15304,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 438
+        "y": 444
       },
-      "id": 198
+      "id": 201
     },
     {
       "type": "row",
@@ -15066,9 +15317,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 446
+        "y": 452
       },
-      "id": 199
+      "id": 202
     },
     {
       "type": "stat",
@@ -15130,9 +15381,9 @@
         "h": 6,
         "w": 4,
         "x": 0,
-        "y": 447
+        "y": 453
       },
-      "id": 200
+      "id": 203
     },
     {
       "type": "stat",
@@ -15204,9 +15455,9 @@
         "h": 6,
         "w": 4,
         "x": 4,
-        "y": 447
+        "y": 453
       },
-      "id": 201
+      "id": 204
     },
     {
       "type": "stat",
@@ -15282,9 +15533,9 @@
         "h": 6,
         "w": 4,
         "x": 8,
-        "y": 447
+        "y": 453
       },
-      "id": 202
+      "id": 205
     },
     {
       "type": "stat",
@@ -15364,9 +15615,9 @@
         "h": 6,
         "w": 4,
         "x": 12,
-        "y": 447
+        "y": 453
       },
-      "id": 203
+      "id": 206
     },
     {
       "type": "timeseries",
@@ -15450,9 +15701,9 @@
         "h": 6,
         "w": 8,
         "x": 16,
-        "y": 447
+        "y": 453
       },
-      "id": 204
+      "id": 207
     },
     {
       "type": "row",
@@ -15463,9 +15714,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 453
+        "y": 459
       },
-      "id": 205
+      "id": 208
     },
     {
       "type": "logs",
@@ -15504,9 +15755,9 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 454
+        "y": 460
       },
-      "id": 206
+      "id": 209
     },
     {
       "type": "logs",
@@ -15545,9 +15796,9 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 454
+        "y": 460
       },
-      "id": 207
+      "id": 210
     }
   ]
 }

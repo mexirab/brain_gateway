@@ -238,6 +238,8 @@ All metrics defined in `orchestrator/metrics.py`. Source of truth is that file â
 | `bgw_tts_announcements_total` | Counter | type, speaker, success | Announcements delivered |
 | `bgw_tts_latency_seconds` | Histogram | | Synthesis + delivery latency |
 | `bgw_tts_errors_total` | Counter | error_type | TTS failures |
+| `bgw_vacation_mode` | Gauge | | 1 = vacation mode: no announcements on the house speakers, reminders phone-only, until the owner switches it off (Settings). Check it FIRST on any "Jess is silent" report (`vacation_mode.py`) |
+| `bgw_announcement_suppressed_total` | Counter | type, reason | Announcements held back on purpose (`vacation_mode` / `dnd_active` / `voice_session_active`); not failures |
 | `bgw_tts_progressive_total` | Counter | result | Voice-satellite replies streamed while synthesized (`audio_stream.py`), one per stream: `complete`; cut short although the turn was `ok`: `chunk_failed`/`format_mismatch`/`too_long`/`deadline`/`stalled`/`never_read` (alert `VoiceReplyCutShort`); `abandoned`/`superseded`/`not_played`/`cancelled`/`not_wav` |
 | `bgw_tts_progressive_underruns_total` | Counter | | Streamed reply: a chunk arrived with < 0.7 s left to play (speaker paused) |
 

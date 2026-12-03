@@ -4,6 +4,34 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Vacation mode: one switch keeps Jess off the house speakers (2026-12-03)
+
+Branch `feat/vacation-mode`. With the owner away and a house sitter at home, Jess kept speaking: briefings, the 18:00 daily progress recap, nudges, calendar alerts. Settings had no control for most of them, and sleep mode can't cover a trip because the morning briefing lifts it every day.
+
+### What changed
+
+- **New `orchestrator/vacation_mode.py`:** an on/off state saved in `app_state` (`vacation_mode`, value = when it was turned on), restored at startup, cleared only by the switch. Its docstring lists what it silences and what it leaves alone.
+- **`_announce_voice` refuses every announcement first thing** (reason `vacation_mode`), `ignore_dnd` included, so the voice satellite's replies are covered too. Every briefing, recap, nudge, reminder, routine step, alert, greeting and `/api/announce` goes through it.
+- **Reminders go to the phone only** while it's on (`deliver_reminder_job`), so nothing is held back to replay on the speakers later. A voice-only reminder goes to the phone instead.
+- **Skipped while on:** scheduled routines (their steps speak and can fire lights), both wind-down rungs (scene + nudge), focus ambient audio, and voice-satellite turns (ended silently before voice match, Helios, STT and the brain, so a guest's "Hey Jess" never wakes Helios).
+- **Dashboard:** Settings → Vacation Mode, one switch applied at once (`GET/PUT /api/config/vacation`, strict boolean, audited as panel `vacation`). The tab rail shows "ON: Jess is off the speakers" while it's on.
+- **`sleep_mode` "unmute"** now says vacation mode is still on instead of "announcements are back on".
+- **Metrics:** gauge `bgw_vacation_mode`; counter `bgw_announcement_suppressed_total{type,reason}` for every on-purpose hold-back (vacation, sleep mode, voice session; sleep-mode and voice-session hold-backs had no metric before); satellite turn result `vacation`.
+
+### Not covered
+
+Phone channels and the dashboard inbox (on purpose), the dashboard chat's own spoken replies (they play in the browser), music someone asks for in chat, Home Assistant's own automations. Jess's chat context doesn't mention vacation mode yet.
+
+### Upgrade
+
+Nothing to do; off by default. Turn it on from Settings → Vacation Mode.
+
+### Files
+
+`orchestrator/vacation_mode.py` (new), `reminder_manager.py`, `tool_handlers.py`, `jobs_monitoring.py`, `jobs_winddown.py`, `focus_manager.py`, `voice_satellite.py`, `routes_config.py`, `orchestrator.py`, `metrics.py`; `frontend/src/components/settings/VacationPanel.tsx` (new) + test, `frontend/src/app/(private)/settings/page.tsx`, `frontend/src/lib/settings-api.ts`; tests `test_vacation_mode.py` (new), `test_reminder_delivery.py`, `test_wind_down.py`, `test_voice_satellite.py`, `test_routes_config.py`, `conftest.py`; docs.
+
+---
+
 ## [Unreleased] — Jess can read an email's full text: `read_email` (2026-12-01)
 
 Branch `feat/read-email`. Asked to pull up an email, Jess could only give subject, sender and Gmail's preview: `check_email` / `search_email` threw the body away and nothing could open one message.

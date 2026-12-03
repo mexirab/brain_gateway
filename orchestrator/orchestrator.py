@@ -766,6 +766,11 @@ async def _startup_logic():
     if shared.DND_ACTIVE:
         logger.info("[DND] Restored sleep mode from DB — announcements suppressed")
 
+    # Restore vacation mode (house speakers silent until the owner turns it off)
+    from orchestrator import vacation_mode
+
+    vacation_mode.restore()
+
     # Restore phone calendar events from disk — _load_phone_calendar persists
     # events on every sync but wasn't being called on boot, so a fresh
     # orchestrator started with an empty cache and check_calendar fell through
@@ -1161,9 +1166,10 @@ async def _startup_logic():
             await poll_presence()
             # Check for welcome home greeting
             try:
+                from orchestrator import vacation_mode
                 from orchestrator.presence_tracker import check_welcome_home
 
-                if check_welcome_home() and not shared.DND_ACTIVE:
+                if check_welcome_home() and not shared.DND_ACTIVE and not vacation_mode.is_on():
                     from orchestrator.reminder_manager import _announce_voice
 
                     # Build a brief welcome status

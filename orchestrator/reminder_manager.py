@@ -226,6 +226,7 @@ async def _announce_voice(
     ignore_dnd: play even under Do Not Disturb. ONLY for the reply to
     something the user just asked out loud (voice satellite, decision D4 —
     you asked, so you want the answer); proactive announcements never set it.
+    Vacation mode is checked first and ignores it: nothing plays.
 
     style: TTS style note to use instead of the announcement-type default
     (the voice satellite passes the reply style, as the dashboard does).
@@ -266,9 +267,20 @@ async def _announce_voice(
 
     t0 = _time.time()
 
+    # Vacation mode — the owner is away and someone else is in the house:
+    # nothing reaches the speakers, not even a reply the voice satellite was
+    # asked for (ignore_dnd doesn't apply). Rules: vacation_mode.py docstring.
+    from orchestrator import vacation_mode
+
+    if vacation_mode.is_on():
+        logger.info(f"[VACATION] Suppressed announcement ({announcement_type}, {len(text)} chars)")
+        _count_suppressed(announcement_type, "vacation_mode")
+        return {"success": True, "suppressed": True, "reason": "vacation_mode"}
+
     # Do Not Disturb — suppress all announcements when user said goodnight
     if shared.DND_ACTIVE and not ignore_dnd:
         logger.info(f"[DND] Suppressed announcement ({announcement_type}, {len(text)} chars)")
+        _count_suppressed(announcement_type, "dnd_active")
         return {"success": True, "suppressed": True, "reason": "dnd_active"}
 
     # Mid-conversation guard — if the user is in an active voice session with
@@ -284,6 +296,7 @@ async def _announce_voice(
             announcement_type,
             len(text),
         )
+        _count_suppressed(announcement_type, "voice_session_active")
         return {"success": True, "suppressed": True, "reason": "voice_session_active"}
 
     try:
@@ -619,6 +632,15 @@ def seed_announcement_metrics() -> None:
         ANNOUNCE_SPEAKER_UNAVAILABLE_TOTAL.labels(speaker="other")
     except Exception:  # noqa: BLE001
         logger.warning("[ANNOUNCE] Could not seed speaker metrics", exc_info=True)
+
+
+def _count_suppressed(announcement_type: str, reason: str) -> None:
+    try:
+        from orchestrator.metrics import ANNOUNCE_SUPPRESSED_TOTAL
+
+        ANNOUNCE_SUPPRESSED_TOTAL.labels(type=announcement_type, reason=reason).inc()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _count_fallback(announcement_type: str) -> None:
