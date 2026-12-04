@@ -825,21 +825,30 @@ def build() -> dict:
                     "allowed (user asked)",
                 ),
                 (
+                    'sum(increase(bgw_tool_intent_decision_total{result="allowed",via="acknowledged"}[1h])) '
+                    "or vector(0)",
+                    "allowed (ack)",
+                ),
+                (
                     'sum(increase(bgw_tool_intent_decision_total{result="shadow"}[1h])) or vector(0)',
                     "would block (shadow mode)",
                 ),
             ],
             unit="none",
             description="The write-tool gate (tool_intent): after a tool result from outside the trusted list "
-            "(web page, mail, document, sheet, photo, memory, task list...) this turn, or in a reply to an "
-            "announcement that read out outside text (calendar, briefing, a routine step naming an event...), "
-            "a memory / reminder / "
-            "calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios "
+            "(web page, mail, document, sheet, photo, memory, task list...) this turn, in a conversation that "
+            "carries an announcement of outside text (calendar, briefing, a routine step naming an event...), "
+            "answered or not, or in a reply to Jess's reply from a turn that read outside content, a memory / "
+            "reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios "
             "sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs "
             "from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never "
             "ran and the model was told to ask. A burst can mean injected content; 'allowed after a yes' climbing "
             "with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers "
-            'Jess made on her own). Loki: logger="orchestrator.tool_intent" lines name the trigger tool (or photo / announcement). With '
+            "Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, "
+            "selfcare or plain routine announcement logged the selfcare action it names or marked the routine step "
+            "done, on a turn only an earlier calendar / briefing announcement made strict. Loki: "
+            'logger="orchestrator.tool_intent" lines name the trigger tool (or photo / announcement / '
+            "prior_reply / earlier_announcement). With "
             "TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
         ),
         timeseries(

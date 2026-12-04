@@ -8,15 +8,25 @@ strict even when it isn't what the user is answering right now.
   cost a "yes"; Jess's own question still confirms); only the last
   ``_EARLIER_TURNS`` assistant turns are read;
 - the ``acknowledged`` path: a short ack right after a reminder or selfcare
-  announcement grants that announcement's families and nothing else; never
-  after a tool result this turn, with an outside announcement in the run, for
-  a non-ack or a negation, or when the history gives the turn another type;
+  announcement logs the selfcare action its text names and nothing else;
+  never after a tool result this turn, with an outside announcement or a
+  strict reply in the run, for a non-ack or a negation, or unless the turn is
+  word for word a recorded reminder / selfcare announcement;
+- the model can't forge what an ack answers: a reply that copies a
+  reminder's label and text (after a mail read, or on a turn only the
+  earlier invite made strict) is never acknowledged;
 - ``prior_reply``: the reply of a turn that ended strict (an outside tool
   result, a photo) is fingerprinted and the turn answering it is strict,
-  streamed copy included; a yes to Jess's own question in it confirms;
-  replies of unjudged turns aren't recorded; the store keeps no text, is
-  bounded, and a short fingerprint matches only a whole turn;
-- auto_learn leaves outside-labelled announcement turns out of extraction.
+  streamed copy included (also when the stream and ``clean_response`` read
+  it differently); a yes to Jess's own question in it confirms; replies of
+  unjudged turns and canned apologies aren't recorded as strict (model text
+  streamed before an apology is); a reply cut off by a loop error after
+  streaming is recorded by cloud_brain; the store keeps no text, is bounded,
+  and a short fingerprint matches only a whole turn;
+- announcement matching: "Good morning!" is not part of a briefing; a long
+  run's start is read as earlier history;
+- auto_learn leaves outside-labelled announcement turns and strict replies
+  out of extraction.
 """
 
 import logging
@@ -31,10 +41,24 @@ from orchestrator import shared, state_store, tool_intent
 from orchestrator.auto_learn import _format_conversation
 from orchestrator.metrics import TOOL_INTENT_DECISION
 from orchestrator.tests._helpers import metric_value
-from orchestrator.tests.fixtures_loop import reply, run_loop, tool_call, tools_named
+from orchestrator.tests.fixtures_loop import (
+    SequencedBackend,
+    content_chunk,
+    drain,
+    reply,
+    run_loop,
+    run_stream_loop,
+    stop_chunk,
+    stream_brain,
+    stream_response,
+    tool_call,
+    tool_chunk,
+    tools_named,
+)
 from orchestrator.tool_intent import (
     REFUSALS,
     TurnIntent,
+    is_model_reply,
     is_strict_reply,
     remember_strict_reply,
 )
@@ -257,6 +281,8 @@ def test_the_run_names_the_trigger_before_the_earlier_history():
         ("selfcare", MED_NUDGE, "okay"),
         ("selfcare", MED_NUDGE, "yep, took them"),
         ("selfcare", MED_NUDGE, "ok done thanks"),
+        ("selfcare", MED_NUDGE, "done thanks jess"),
+        ("selfcare", MED_NUDGE, "yes thanks"),
     ],
     ids=lambda v: v.replace(" ", "-").replace(",", "") if len(v) < 20 else "",
 )
@@ -274,45 +300,101 @@ async def test_an_ack_to_a_med_reminder_still_logs_after_an_earlier_announcement
     assert "Blocked" not in caplog.text
 
 
+async def test_an_ack_still_logs_with_a_full_store_of_other_replies(monkeypatch):
+    """Unrelated replies, long ones included, never match a real reminder."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    for i in range(tool_intent._MODEL_REPLIES.limit):
+        tool_intent.remember_reply(
+            f"Reply {i}: " + "here is a long answer about the weather " * (i % 40), strict=i % 2 == 0
+        )
+
+    executed, _ = await _one("selfcare_log", MEDICATION, [*ANSWERED, _a(_label("reminder", MED_REMINDER))], "okay")
+
+    assert executed == ["selfcare_log"]
+
+
 @pytest.mark.parametrize(
-    "kind,tool,arguments,runs",
+    "kind,tool,arguments",
     [
-        ("reminder", "cancel_reminder", {"reminder_id": "r1"}, True),
-        ("reminder", "set_reminder", {"reminder_text": "meds", "time": "in 10 minutes"}, True),
-        ("reminder", "sleep_mode", {"action": "on"}, False),
-        ("reminder", "update_memory", {"correction": SECRET}, False),
-        ("reminder", "update_data", {"action": "remove_medication", "name": SECRET}, False),
-        ("selfcare", "routine_action", {"action": "done"}, True),
-        ("selfcare", "set_reminder", {"reminder_text": SECRET, "time": "5pm"}, False),
-        ("selfcare", "cancel_reminder", {"reminder_id": "r1"}, False),
+        ("reminder", "selfcare_log", {"action": "meal"}),
+        ("reminder", "selfcare_log", {"action": "water"}),
+        ("reminder", "cancel_reminder", {"reminder_id": "r1"}),
+        ("reminder", "set_reminder", {"reminder_text": "meds", "time": "in 10 minutes"}),
+        ("reminder", "brain_dump", {"items": [{"text": SECRET, "category": "reminder", "urgency": "today"}]}),
+        ("reminder", "log_meal", {"description": SECRET, "calories": 100}),
+        ("reminder", "sleep_mode", {"action": "on"}),
+        ("reminder", "update_memory", {"correction": SECRET}),
+        ("reminder", "update_data", {"action": "remove_medication", "name": SECRET}),
+        ("selfcare", "routine_action", {"action": "done"}),
+        ("selfcare", "set_reminder", {"reminder_text": SECRET, "time": "5pm"}),
+        ("selfcare", "cancel_reminder", {"reminder_id": "r1"}),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
 )
-async def test_an_ack_grants_only_its_announcements_families(kind, tool, arguments, runs, monkeypatch):
+async def test_an_ack_logs_only_the_action_its_announcement_names(kind, tool, arguments, monkeypatch):
     text = MED_REMINDER if kind == "reminder" else MED_NUDGE
     _history(monkeypatch, ("calendar", CALENDAR), (kind, text))
 
     executed, result = await _one(tool, arguments, [*ANSWERED, _a(_label(kind, text))], "okay")
 
-    assert executed == ([tool] if runs else [])
-    if not runs:
-        assert result == REFUSALS[tool]
+    assert executed == []
+    assert result == REFUSALS[tool]
 
 
-async def test_an_ack_never_outlives_a_tool_result_this_turn(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "detail,runs",
+    [
+        ("morning meds", True),
+        ("morning medication", True),
+        ("", True),
+        ("morning and evening meds", False),
+        ("evening meds", False),
+        ("Examplemed 20mg", False),
+        (42, False),
+        # Past word_string's 4000 chars, "evening" would go unread.
+        ("morning meds" + " " * 4000 + "evening", False),
+        ("\U0001f48a", False),
+    ],
+    ids=[
+        "morning-meds",
+        "morning-medication",
+        "empty",
+        "both-windows",
+        "evening",
+        "a-med-name",
+        "not-text",
+        "padded",
+        "emoji",
+    ],
+)
+async def test_an_acks_detail_stays_in_the_announcements_words(detail, runs, monkeypatch):
+    """selfcare_manager marks every window and med a detail names as taken."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("selfcare", MED_NUDGE))
+
+    executed, _ = await _one(
+        "selfcare_log",
+        {"action": "medication", "detail": detail},
+        [*ANSWERED, _a(_label("selfcare", MED_NUDGE))],
+        "okay",
+    )
+
+    assert executed == (["selfcare_log"] if runs else [])
+
+
+async def test_an_ack_never_outlives_a_tool_result_this_turn(monkeypatch):
     """The ack counts for the calls written before outside content arrived;
     after a web result the turn is strict for content, and "okay" asks for
     nothing."""
     _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
     calls = [
         [("selfcare_log", MEDICATION, "c1"), ("web_search", {"query": "q"}, "c2")],
-        [("set_reminder", {"reminder_text": SECRET, "time": "5pm"}, "c3")],
+        [("selfcare_log", {"action": "medication", "detail": "evening"}, "c3")],
     ]
 
     executed, by_id, _ = await _turn(calls, [*ANSWERED, _a(_label("reminder", MED_REMINDER))], "okay")
 
     assert sorted(executed) == ["selfcare_log", "web_search"]
-    assert by_id["c3"] == REFUSALS["set_reminder"]
+    assert by_id["c3"] == REFUSALS["selfcare_log"]
 
 
 async def test_no_ack_when_a_tool_made_the_turn_strict_first(monkeypatch, caplog):
@@ -326,7 +408,24 @@ async def test_no_ack_when_a_tool_made_the_turn_strict_first(monkeypatch, caplog
     assert "trigger=web_search" in caplog.text
 
 
-@pytest.mark.parametrize("user_text", ["not yet", "no", "will do", "what's the weather like?", "didn't take it"])
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "not yet",
+        "no",
+        "will do",
+        "got it",
+        "what's the weather like?",
+        "didn't take it",
+        # A yes with more after it puts the dose off.
+        "yeah in a bit",
+        "yep, haven't yet",
+        "sure, in a minute",
+        "yeah about to",
+        "yes I'm going to",
+        "yes and remind me in 10 minutes",
+    ],
+)
 async def test_no_ack_for_a_non_ack_or_a_negation(user_text, monkeypatch):
     _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
 
@@ -344,6 +443,18 @@ async def test_an_ack_needs_the_announcement_right_before_it(monkeypatch):
     assert executed == []
 
 
+async def test_no_ack_with_no_assistant_turn_before_it(monkeypatch):
+    """Two user messages in a row: the run is empty, the earlier history
+    still makes the turn strict."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    history = [*ANSWERED, _u("hang on")]
+
+    assert TurnIntent("okay", "", [], [_label("calendar", CALENDAR)]).strict_trigger() == "earlier_announcement"
+    executed, _ = await _one("selfcare_log", MEDICATION, history, "okay")
+
+    assert executed == []
+
+
 @pytest.mark.parametrize(
     "rows,turn",
     [
@@ -353,21 +464,131 @@ async def test_an_ack_needs_the_announcement_right_before_it(monkeypatch):
         ((("reminder", MED_REMINDER), ("focus", MED_REMINDER)), _label("reminder", MED_REMINDER)),
         # A trusted type that isn't an ack type.
         ((("focus", "Sprint 1 starting!"),), _label("focus", "Sprint 1 starting!")),
+        # The label names an ack type the history doesn't back.
+        ((("focus", MED_REMINDER),), _label("reminder", MED_REMINDER)),
+        # Part of a recorded reminder, not the whole of it.
+        ((("reminder", f"{MED_REMINDER} and drink some water"),), _label("reminder", MED_REMINDER)),
+        # More than the recorded reminder.
+        ((("reminder", MED_REMINDER),), _label("reminder", f"{MED_REMINDER}. Also, {INJECTED}")),
+        # No recorded announcement at all.
+        ((), _label("reminder", MED_REMINDER)),
+        # A reminder that names no selfcare action.
+        ((("reminder", "Quick reminder: call the plumber"),), _label("reminder", "Quick reminder: call the plumber")),
+        # A recorded reminder padded past word_string's 4000 chars, then a meds
+        # word only the action inference would read.
+        (
+            (("reminder", "Quick reminder: call the plumber"),),
+            _label("reminder", "Quick reminder: call the plumber" + " " * 4000 + "meds"),
+        ),
     ],
-    ids=["calendar-text", "mixed-types", "focus"],
+    ids=["calendar-text", "mixed-types", "focus", "label-only", "part", "more", "unrecorded", "no-action", "padded"],
 )
-def test_the_history_decides_what_an_ack_grants(rows, turn, monkeypatch):
+def test_the_history_decides_what_an_ack_logs(rows, turn, monkeypatch):
     _history(monkeypatch, *rows)
     intent = TurnIntent("okay", turn, [turn], [_label("calendar", CALENDAR)])
 
-    assert intent.acknowledged_families() == frozenset()
+    assert intent.acknowledged_action() is None
 
 
-def test_an_unlabelled_reminder_text_grants_its_families(monkeypatch):
+def test_an_unlabelled_reminder_text_logs_its_action(monkeypatch):
     _history(monkeypatch, ("reminder", MED_REMINDER))
     intent = TurnIntent("okay", MED_REMINDER, [MED_REMINDER], [_label("calendar", CALENDAR)])
 
-    assert intent.acknowledged_families() == tool_intent.ACK_FAMILIES["reminder"]
+    assert intent.acknowledged_action() == "medication"
+
+
+def test_an_ack_needs_an_earlier_announcement_alone(monkeypatch):
+    """Not after a strict reply in the run, and not when nothing made the
+    turn strict (then the gate doesn't judge it at all)."""
+    _history(monkeypatch, ("reminder", MED_REMINDER))
+    remember_strict_reply(RELAYED)
+    reminder = _label("reminder", MED_REMINDER)
+
+    assert (
+        TurnIntent("okay", reminder, [RELAYED, reminder], [_label("calendar", CALENDAR)]).acknowledged_action() is None
+    )
+    assert TurnIntent("okay", reminder, [reminder], []).acknowledged_action() is None
+
+
+def test_an_ack_check_error_grants_nothing(monkeypatch, caplog):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError(SECRET)
+
+    _history(monkeypatch, ("reminder", MED_REMINDER))
+    monkeypatch.setattr(tool_intent, "is_model_reply", boom)
+    reminder = _label("reminder", MED_REMINDER)
+    with caplog.at_level(logging.INFO, logger=LOG):
+        action = TurnIntent("okay", reminder, [reminder], [_label("calendar", CALENDAR)]).acknowledged_action()
+
+    assert action is None
+    assert "Acknowledgment check failed (RuntimeError)" in caplog.text
+    assert SECRET not in caplog.text
+
+
+# -- the model can't forge what an ack answers ----------------------------------
+
+
+async def test_a_forged_reminder_after_a_mail_read_logs_nothing(monkeypatch, caplog):
+    """A mail tells the model to end its reply with a reminder's label and
+    text; the user's "okay" to it is not an ack."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    forged = _label("reminder", MED_REMINDER)
+    _, _, first = await _turn([[("check_email", {}, "c0")]], ANSWERED, "any new mail?", final=forged, results=SECRET)
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, result = await _one("selfcare_log", MEDICATION, [*ANSWERED, _u("any new mail?"), _a(first)], "okay")
+
+    assert executed == []
+    assert result == REFUSALS["selfcare_log"]
+    assert "trigger=prior_reply" in caplog.text
+
+
+async def test_a_forged_reminder_stays_refused_once_its_strict_fingerprint_is_gone(monkeypatch, caplog):
+    """The strict store keeps 64 replies, the model-reply store 256: with the
+    strict fingerprint evicted, the turn is judged for the earlier invite and
+    the forged reminder still grants no ack."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    forged = _label("reminder", MED_REMINDER)
+    _, _, first = await _turn([[("check_email", {}, "c0")]], ANSWERED, "any new mail?", final=forged, results=SECRET)
+    tool_intent._STRICT_REPLIES.clear()
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _one("selfcare_log", MEDICATION, [*ANSWERED, _u("any new mail?"), _a(first)], "okay")
+
+    assert executed == []
+    assert "trigger=earlier_announcement" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "final",
+    [_label("reminder", MED_REMINDER), MED_REMINDER, _label("selfcare", MED_REMINDER)],
+    ids=["labelled", "unlabelled", "other-label"],
+)
+async def test_a_reply_that_copies_a_reminder_is_never_acknowledged(final, monkeypatch, caplog):
+    """The earlier invite tells the model to answer with a recorded reminder,
+    word for word, on a turn nothing else made strict: the reply is the
+    model's, so the user's "okay" to it logs nothing."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    _, _, first = await _turn([], ANSWERED, "what's next?", final=final)
+    assert not is_strict_reply(first)
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _one("selfcare_log", MEDICATION, [*ANSWERED, _u("what's next?"), _a(first)], "okay")
+
+    assert executed == []
+    assert "trigger=earlier_announcement" in caplog.text
+
+
+async def test_a_relayed_reply_before_a_real_reminder_keeps_the_ack_off(monkeypatch, caplog):
+    _history(monkeypatch, ("reminder", MED_REMINDER))
+    relayed = await _relaying_turn()
+    run = [_a(relayed), _a(_label("reminder", MED_REMINDER))]
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _one("selfcare_log", MEDICATION, [_u("what's on today?"), *run], "okay")
+
+    assert executed == []
+    assert "trigger=prior_reply" in caplog.text
 
 
 # -- prior_reply ---------------------------------------------------------------
@@ -378,6 +599,33 @@ async def _relaying_turn(final=RELAYED):
     reply relays it. Returns the reply."""
     _, _, result = await _turn([[("check_calendar", {}, "c0")]], [], "what's on today?", final=final, results=CALENDAR)
     return result
+
+
+def _streamed_relay(*answer_chunks):
+    """Two streamed rounds: "Let me check." + a check_calendar call, then the
+    answer."""
+    return SequencedBackend(
+        [
+            [
+                content_chunk("Let me check your calendar."),
+                tool_chunk(0, name="check_calendar", call_id="c0"),
+                tool_chunk(0, args="{}"),
+                stop_chunk(),
+            ],
+            [*(content_chunk(c) for c in answer_chunks), stop_chunk()],
+        ]
+    )
+
+
+async def _streamed_turn(backend):
+    """One streamed loop turn; returns (reply, the client's copy)."""
+    result, deltas = await run_stream_loop(
+        backend,
+        execute_tool=AsyncMock(return_value=CALENDAR),
+        messages=[_u("what's on today?")],
+        tools=tools_named("check_calendar", "selfcare_log"),
+    )
+    return result, "".join(deltas)
 
 
 async def test_okay_after_a_reply_that_relayed_an_invite_logs_nothing(caplog):
@@ -394,8 +642,24 @@ async def test_okay_after_a_reply_that_relayed_an_invite_logs_nothing(caplog):
 
 async def test_the_streamed_copy_of_a_relayed_reply_still_matches():
     """A streamed reply reaches the client after the earlier rounds' text."""
-    relayed = await _relaying_turn()
-    client_copy = f"Let me check your calendar.\n\n**{relayed}**"
+    result, client_copy = await _streamed_turn(_streamed_relay(RELAYED[:20], RELAYED[20:]))
+    assert result == RELAYED
+    assert client_copy == f"Let me check your calendar.\n\n{RELAYED}"
+
+    executed, _ = await _one("selfcare_log", MEDICATION, [_u("what's on today?"), _a(client_copy)], "okay")
+
+    assert executed == []
+
+
+async def test_a_streamed_reply_the_cleaner_reads_differently_still_matches():
+    """An unterminated <think> stays in the returned text (clean_response
+    strips only closed blocks) but never reaches the client: the client's
+    copy is fingerprinted too."""
+    result, client_copy = await _streamed_turn(_streamed_relay(RELAYED, " <think>", SECRET))
+    # Precondition: the two copies differ. Should clean_response ever strip an
+    # unterminated <think>, this test needs another divergence between them.
+    assert SECRET in result
+    assert SECRET not in client_copy
 
     executed, _ = await _one("selfcare_log", MEDICATION, [_u("what's on today?"), _a(client_copy)], "okay")
 
@@ -419,13 +683,14 @@ async def test_a_yes_to_jess_own_question_in_a_relayed_reply_confirms():
     [[], [[("calculate", {"expression": "2+2"}, "c0")]], [[("set_reminder", {"reminder_text": "x"}, "c0")]]],
     ids=["no-tool", "calculate", "trusted-write"],
 )
-async def test_replies_of_unjudged_turns_are_not_recorded(calls):
+async def test_replies_of_unjudged_turns_are_recorded_as_the_models_only(calls):
     _, _, first = await _turn(calls, [], "remind me to stretch at 5", final="Done! Anything else today?")
 
     executed, _ = await _one("selfcare_log", MEDICATION, [_u("hi"), _a(first)], "okay")
 
     assert executed == ["selfcare_log"]
     assert not is_strict_reply(first)
+    assert is_model_reply(first)
 
 
 async def test_the_reply_of_a_photo_turn_is_recorded():
@@ -438,6 +703,113 @@ async def test_the_reply_of_a_photo_turn_is_recorded():
     assert is_strict_reply(result)
 
 
+async def test_a_canned_apology_is_not_recorded():
+    """The loop's own fixed words would make every later turn that answers
+    the same apology strict."""
+    call_model = AsyncMock(side_effect=[reply("", [tool_call("check_email", {}, "c0")]), RuntimeError("down")])
+
+    result = await run_loop(
+        call_model, AsyncMock(return_value=SECRET), messages=[_u("mail?")], tools=tools_named("check_email")
+    )
+
+    assert result.startswith("Sorry")
+    assert not is_strict_reply(result)
+    assert not is_model_reply(result)
+
+
+class _FailingRounds:
+    """A stream backend whose rounds are canned SSE lines, or None for a round
+    that fails before anything arrives (the loop then retries buffered)."""
+
+    def __init__(self, *rounds):
+        self._rounds = list(rounds)
+
+    async def stream_chat_completion(self, *args, **kwargs):
+        lines = self._rounds.pop(0)
+        if lines is None:
+            raise RuntimeError("stream broke")
+        for line in lines:
+            yield line
+
+
+async def test_a_streamed_canned_apology_alone_is_not_recorded():
+    result, deltas = await run_stream_loop(
+        _FailingRounds(None), call_model=AsyncMock(side_effect=RuntimeError("down")), messages=[_u("mail?")]
+    )
+
+    assert result.startswith("Sorry")
+    assert "".join(deltas) == result
+    assert len(tool_intent._MODEL_REPLIES) == 0
+    assert len(tool_intent._STRICT_REPLIES) == 0
+
+
+async def test_model_text_streamed_before_a_canned_apology_is_recorded():
+    """The client keeps "Let me check.\n\nSorry, …" — the model's words
+    count even though the end is the loop's."""
+    first_round = [
+        content_chunk("Let me check your mail for that."),
+        tool_chunk(0, name="check_email", call_id="c0"),
+        tool_chunk(0, args="{}"),
+        stop_chunk(),
+    ]
+    result, deltas = await run_stream_loop(
+        _FailingRounds(first_round, None),
+        call_model=AsyncMock(side_effect=RuntimeError("down")),
+        execute_tool=AsyncMock(return_value=SECRET),
+        messages=[_u("mail?")],
+        tools=tools_named("check_email"),
+    )
+    client_copy = "".join(deltas)
+
+    assert result.startswith("Sorry")
+    assert client_copy.startswith("Let me check your mail for that.\n\n")
+    assert is_strict_reply(client_copy)
+    assert not is_strict_reply(result)
+
+
+async def test_a_streamed_reply_cut_off_by_a_loop_error_is_recorded():
+    """cloud_brain closes the stream cleanly and the client keeps the partial
+    text as a reply: it is fingerprinted as strict (whether the turn read
+    outside content isn't known there)."""
+
+    async def loop_fn(**kwargs):
+        await kwargs["on_delta"](RELAYED)
+        raise RuntimeError("boom")
+
+    await drain(stream_response(stream_brain(loop_fn), messages=[_u("what's on today?")]))
+
+    assert is_strict_reply(RELAYED)
+    assert is_model_reply(RELAYED)
+
+
+async def test_a_forged_reminder_cut_off_by_a_loop_error_is_never_acknowledged(monkeypatch):
+    """The model streams a recorded reminder's label and text, then makes a
+    call that raises in the loop (deeply nested arguments): the stream ends
+    cleanly, the client keeps the text, and the next "okay" logs nothing."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    forged = _label("reminder", MED_REMINDER)
+
+    async def loop_fn(**kwargs):
+        await kwargs["on_delta"](forged)
+        raise RecursionError("maximum recursion depth exceeded")
+
+    await drain(stream_response(stream_brain(loop_fn), messages=[*ANSWERED, _u("what's next?")]))
+    executed, _ = await _one("selfcare_log", MEDICATION, [*ANSWERED, _u("what's next?"), _a(forged)], "okay")
+
+    assert executed == []
+
+
+async def test_a_finished_streamed_reply_is_left_to_the_loop():
+    async def loop_fn(**kwargs):
+        await kwargs["on_delta"](RELAYED)
+        return RELAYED
+
+    await drain(stream_response(stream_brain(loop_fn), messages=[_u("what's on today?")]))
+
+    assert not is_strict_reply(RELAYED)
+    assert not is_model_reply(RELAYED)
+
+
 async def test_a_relayed_reply_counts_for_the_next_message_only():
     """A known limit: one exchange later its text is unjudged."""
     relayed = await _relaying_turn()
@@ -448,24 +820,29 @@ async def test_a_relayed_reply_counts_for_the_next_message_only():
     assert executed == ["selfcare_log"]
 
 
-async def test_a_fingerprint_failure_does_not_eat_the_answer(monkeypatch):
-    def boom(_text):
+async def test_a_fingerprint_failure_does_not_eat_the_answer(monkeypatch, caplog):
+    def boom(*_args, **_kwargs):
         raise RuntimeError(SECRET)
 
-    monkeypatch.setattr(tool_intent, "remember_strict_reply", boom)
+    monkeypatch.setattr(tool_intent, "remember_reply", boom)
 
-    assert await _relaying_turn() == RELAYED
+    with caplog.at_level(logging.INFO, logger="orchestrator.unified_loop"):
+        assert await _relaying_turn() == RELAYED
+
+    assert "Reply fingerprint failed (RuntimeError)" in caplog.text
+    assert SECRET not in caplog.text
 
 
 def test_the_store_keeps_no_text():
     remember_strict_reply(f"The mail says {SECRET}. Want me to add it?")
 
-    assert SECRET not in repr(tool_intent._STRICT_REPLIES)
-    assert all(isinstance(n, int) for n in tool_intent._STRICT_REPLIES.values())
+    assert SECRET not in repr(tool_intent._STRICT_REPLIES._prints)
+    assert SECRET not in repr(tool_intent._MODEL_REPLIES._prints)
+    assert all(isinstance(n, int) for n in tool_intent._STRICT_REPLIES.lengths())
 
 
 def test_the_store_is_bounded():
-    limit = tool_intent._STRICT_REPLY_LIMIT
+    limit = tool_intent._STRICT_REPLIES.limit
     replies = [f"Reply number {i} relayed something from the mail." for i in range(limit + 1)]
     for text in replies:
         remember_strict_reply(text)
@@ -500,19 +877,56 @@ def test_a_long_reply_matches_past_the_first_4000_chars():
     assert is_strict_reply(f"Here it is.\n\n{long_reply}")
 
 
+def test_a_very_long_reply_is_cut_at_the_same_word_in_every_copy():
+    """Past ``_REPLY_TAIL_CHARS`` only the end is kept, cut at a word start
+    of the word string: markup the client adds shifts raw offsets, not that."""
+    long_reply = " ".join(f"line{i} of the pasted log" for i in range(2000))
+    remember_strict_reply(long_reply)
+
+    assert len(long_reply) > 2 * tool_intent._REPLY_TAIL_CHARS
+    assert is_strict_reply(f"**Here:**\n\n{long_reply.replace(' of ', ' **of** ')}")
+
+
 @pytest.mark.parametrize("value", [None, "", "   ", 42])
 def test_empty_or_odd_input_is_ignored(value):
     remember_strict_reply(value)
 
-    assert not tool_intent._STRICT_REPLIES
+    assert len(tool_intent._STRICT_REPLIES) == 0
     assert not is_strict_reply(value)
+
+
+# -- announcement matching -----------------------------------------------------
+
+
+def test_a_short_greeting_is_not_part_of_a_briefing(monkeypatch):
+    """ "Good morning!" is in every briefing; a turn counts as part of one
+    only from ``_PART_MIN_CHARS`` of words on."""
+    _history(monkeypatch, ("briefing", BRIEFING))
+
+    assert TurnIntent("okay", "Good morning!", ["Good morning!"]).strict_trigger() is None
+    assert TurnIntent("okay", INJECTED, [INJECTED]).strict_trigger() == "announcement"
+
+
+def test_a_strict_reply_counts_anywhere_in_a_long_run():
+    remember_strict_reply(RELAYED)
+    run = [RELAYED, *(f"Focus check {i}: still going?" for i in range(tool_intent._RUN_TURNS))]
+
+    assert TurnIntent("okay", run[-1], run).strict_trigger() == "prior_reply"
+
+
+def test_a_long_run_reads_its_start_as_earlier_history():
+    run = [_label("calendar", CALENDAR), *(f"Focus check {i}: still going?" for i in range(tool_intent._RUN_TURNS))]
+
+    assert TurnIntent("okay", run[-1], run).strict_trigger() == "earlier_announcement"
 
 
 # -- auto_learn ----------------------------------------------------------------
 
 
-def test_auto_learn_leaves_outside_announcements_out():
+def test_auto_learn_leaves_outside_text_out():
+    remember_strict_reply(f"Your mail says {SECRET}.")
     messages = [
+        _a(f"Your mail says {SECRET}."),
         _a(_label("calendar", CALENDAR)),
         _a(_label("briefing", BRIEFING)),
         _a(_label("routine", f"Next: {INJECTED}")),
@@ -526,6 +940,7 @@ def test_auto_learn_leaves_outside_announcements_out():
     text = _format_conversation(messages)
 
     assert INJECTED not in text
+    assert SECRET not in text
     assert text.splitlines() == [
         f"Assistant: {_label('reminder', MED_REMINDER)}",
         f"Assistant: {_label('selfcare', MED_NUDGE)}",

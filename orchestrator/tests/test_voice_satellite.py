@@ -1277,6 +1277,38 @@ async def test_turn_logs_carry_no_words(sat, pipeline, caplog):
     assert any("transcript 21 chars" in r.getMessage() for r in caplog.records)
 
 
+async def test_the_spoken_copy_of_a_strict_reply_stays_strict(sat, pipeline):
+    """The history keeps speakable(reply), which drops URLs: the loop's
+    fingerprint of the reply doesn't match it, so the satellite records the
+    spoken copy too, and the next turn that answers it is judged by the
+    write-tool gate (tool_intent prior_reply)."""
+    from orchestrator import tool_intent
+
+    reply = "Your calendar says to log your meds now, details at https://a.example/b"
+    tool_intent.remember_strict_reply(reply)
+    sat._chat.reply = reply
+    await _one_turn(sat)
+
+    spoken = sat._history[-1]["content"]
+    assert spoken != reply
+    assert tool_intent.is_strict_reply(spoken)
+    assert tool_intent.is_model_reply(spoken)
+
+
+async def test_the_spoken_copy_of_any_reply_is_jess_own(sat, pipeline):
+    """A reply that reads like a reminder once its URL is gone is still Jess's
+    reply, never a reminder an "okay" acknowledges."""
+    from orchestrator import tool_intent
+
+    sat._chat.reply = "Quick reminder: take your meds https://a.example/b"
+    await _one_turn(sat)
+
+    spoken = sat._history[-1]["content"]
+    assert spoken == "Quick reminder: take your meds"
+    assert tool_intent.is_model_reply(spoken)
+    assert not tool_intent.is_strict_reply(spoken)
+
+
 async def test_history_follow_up_and_spoken_text_stored(sat, pipeline):
     sat._chat.reply = "Sure, **dimmed** [the lamp](http://x.example)."
     await _one_turn(sat)

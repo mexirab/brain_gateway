@@ -730,9 +730,12 @@ groups:
       # writes (memory, reminders, calendar, lists, tasks, meds, pantry,
       # sheets, focus, bookmarks, routines, workouts, Helios sleep) after a
       # page / mail / document / photo / memory was read in the same turn, the
-      # user replied to an announcement that read out outside text (calendar,
-      # briefing, ambient, routine_event = a routine step naming a calendar
-      # event), or a look_it_up URL the user never wrote. Nothing was saved or fetched —
+      # conversation carries an announcement that read out outside text
+      # (calendar, briefing, ambient, routine_event = a routine step naming a
+      # calendar event; trigger announcement when the user replied to it,
+      # earlier_announcement after that), the user answered Jess's reply from
+      # a turn that read outside content (prior_reply), or a look_it_up URL
+      # the user never wrote. Nothing was saved or fetched —
       # the gate worked — but refusals in two separate turns within 6h mean
       # either content keeps trying to steer Jess (injection) or the detector
       # misses real requests. Counts turns, not calls (one round of three
@@ -745,7 +748,7 @@ groups:
           severity: info
         annotations:
           summary: "Jess tried writes nobody asked for after reading outside content (blocked)"
-          description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web; or announcement: a reply to a calendar / briefing / ambient / routine_event announcement (routine_event = a routine step that named a calendar event, and the rest of that routine), where a bare 'okay' is refused by design; a refusal right after a plain routine step, reminder or selfcare nudge is a misclassification: investigate). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
+          description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web; or announcement: a reply to a calendar / briefing / ambient / routine_event announcement (routine_event = a routine step that named a calendar event, and the rest of that routine), where a bare 'okay' is refused by design; a refusal right after a plain routine step, reminder or selfcare nudge with no outside text earlier in the conversation is a misclassification: investigate; earlier_announcement: such an announcement further back in the conversation; prior_reply: a reply to Jess's reply from a turn that read outside content — implicit requests ('the vet at 5', '5pm') cost a yes on those turns, and a vague offer answered with a yes is refused again, so two blocks in one conversation can be one exchange). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
 
   # ===========================================================================
   # Self-Hosted App Server (Jupiter)

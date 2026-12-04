@@ -1030,7 +1030,9 @@ class CloudBrain:
         - Loop failure with NOTHING emitted yet → try the fallback model
           (buffered), exactly like _chat_unified_inner's except branch.
         - Loop failure AFTER emission → the partial text stands; the stream
-          closes cleanly (a retry would double-send).
+          closes cleanly (a retry would double-send). The partial text is
+          fingerprinted for tool_intent as a strict reply (the loop records a
+          finished reply itself).
         - Rounds that fell back to buffered mode emit their text via the
           loop's _finalize, so the client always receives the full answer.
         - Client disconnect cancels the producer (tools mid-flight included);
@@ -1048,9 +1050,27 @@ class CloudBrain:
         # messages, which a different fallback backend can choke on.
         original_messages = list(messages)
 
+        emitted_parts: List[str] = []
+        loop_done = {"v": False}
+
         async def _on_delta(text: str) -> None:
             emitted_flag["v"] = True
+            emitted_parts.append(text)
             await queue.put(("delta", text))
+
+        def _remember_partial() -> None:
+            """The loop died after text reached the client, which keeps it
+            as a reply: fingerprint it for tool_intent the way the loop
+            fingerprints a finished one — as a strict reply too, since
+            whether the turn read outside content isn't known here."""
+            if loop_done["v"] or not emitted_parts:
+                return
+            try:
+                from orchestrator import tool_intent
+
+                tool_intent.remember_reply("".join(emitted_parts), strict=True)
+            except Exception as e:  # noqa: BLE001 — a gate bug must not change the turn's end
+                logger.error("[UNIFIED-STREAM] Reply fingerprint failed (%s)", type(e).__name__)
 
         async def producer():
             try:
@@ -1064,13 +1084,16 @@ class CloudBrain:
                     is_voice=is_voice,
                     on_delta=_on_delta,
                 )
+                loop_done["v"] = True
                 # The loop mutated `messages` in place (assistant/tool/synthetic user
                 # turns); learn from what the client actually sent.
                 self._schedule_auto_learn(original_messages)
                 await queue.put(("final", result))
             except asyncio.CancelledError:
+                _remember_partial()
                 raise
             except Exception as e:
+                _remember_partial()
                 logger.error("[UNIFIED-STREAM] Tool loop failed: %s", e)
                 REQUEST_ERRORS.labels(mode="unified", error_type="tool_loop_failed").inc()
                 if not emitted_flag["v"] and self._fallback_model_url:

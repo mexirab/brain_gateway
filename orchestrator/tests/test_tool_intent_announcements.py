@@ -488,7 +488,7 @@ def test_a_check_error_judges_the_turn(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=LOG):
         assert turn.strict_trigger() == "announcement"
         assert turn.strict_trigger() == "announcement"
-        assert turn.acknowledged_families() == frozenset()
+        assert turn.acknowledged_action() is None
     assert caplog.text.count("RuntimeError") == 1 and SECRET not in caplog.text
 
 
@@ -498,7 +498,7 @@ def test_the_check_runs_once_per_turn(monkeypatch):
     turn = TurnIntent("okay", "Sure.", ["Sure."], ["Hi!", _label("reminder", MED_REMINDER)])
     assert turn.strict_trigger() is None
     assert turn.strict_trigger() is None
-    assert turn.acknowledged_families() == frozenset()
+    assert turn.acknowledged_action() is None
     assert len(reads) == 1
 
 

@@ -871,6 +871,7 @@ class Satellite:
         # Only a reply that started playing goes into the follow-up history.
         # (A progressive reply whose later sentences failed to synthesize
         # stops early but is remembered whole — bgw_tts_progressive_total.)
+        self._fingerprint(reply, spoken)
         self._remember(transcript, spoken)
         return "ok"
 
@@ -1116,6 +1117,19 @@ class Satellite:
             logger.error("[SATELLITE] %s: Jess turn returned %s", self._node, status)
             return ""
         return reply_text(response)
+
+    def _fingerprint(self, reply: str, spoken: str) -> None:
+        """The history keeps the spoken copy (no URLs, capped), which no
+        fingerprint the loop took of the reply matches: record it for the
+        write-tool gate too — as Jess's own reply (never a reminder an ack
+        answers) and, when the reply relayed outside text, as a strict one
+        (the next turn is judged: tool_intent prior_reply)."""
+        try:
+            from orchestrator import tool_intent
+
+            tool_intent.remember_reply(spoken, strict=tool_intent.is_strict_reply(reply))
+        except Exception as e:  # noqa: BLE001 — a gate bug must not end the turn
+            logger.error("[SATELLITE] %s: reply fingerprint failed (%s)", self._node, type(e).__name__)
 
     def _remember(self, transcript: str, spoken: str) -> None:
         self._history.extend([{"role": "user", "content": transcript}, {"role": "assistant", "content": spoken}])

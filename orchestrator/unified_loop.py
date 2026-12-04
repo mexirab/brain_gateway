@@ -717,6 +717,12 @@ async def run_unified_tool_loop(
     # a paragraph break before their first emission so multi-round answers
     # ("let me check… <tools run> …here's the answer") read as one message.
     emitted_total = 0
+    # The same text as the client got it, for the reply fingerprints below
+    # (StreamGate and clean_response differ at the edges).
+    emitted_parts: List[str] = []
+    # tool_intent's strict flag for content this turn (set below, before any
+    # round runs; read by _remember_reply).
+    write_untrusted = False
 
     def _make_emitter():
         state = {"sep": emitted_total > 0}
@@ -726,32 +732,43 @@ async def run_unified_tool_loop(
             if state["sep"]:
                 state["sep"] = False
                 emitted_total += 2
+                emitted_parts.append("\n\n")
                 await on_delta("\n\n")
             emitted_total += len(text)
+            emitted_parts.append(text)
             await on_delta(text)
 
         return _emit
 
-    def _remember_if_strict(text: str) -> str:
-        """A reply written after outside content (a tool result outside
-        tool_intent's trusted list, or a photo) may relay it: fingerprint it,
-        so the turn that answers it is strict too (tool_intent prior_reply)."""
-        if write_untrusted:
-            try:
-                tool_intent.remember_strict_reply(text)
-            except Exception as e:  # noqa: BLE001 — a gate bug must not eat the answer
-                logger.warning("[%s] Strict-reply fingerprint failed (%s)", label, type(e).__name__)
+    def _remember_reply(text: str, *, canned: bool = False) -> str:
+        """Fingerprint the reply as returned and as streamed, for tool_intent:
+        every reply (what the model wrote never counts as a reminder an ack
+        answers), and as a strict reply when the turn read outside content (a
+        tool result outside tool_intent's trusted list, or a photo): it may
+        relay it, so the turn that answers it is strict too (prior_reply). A
+        canned string counts only with model text streamed before it."""
+        shown = "".join(emitted_parts)
+        texts = {shown, "" if canned else text}
+        if canned and shown == text:
+            texts = set()
+        try:
+            for t in texts:
+                if t:
+                    tool_intent.remember_reply(t, strict=write_untrusted)
+        except Exception as e:  # noqa: BLE001 — a gate bug must not eat the answer
+            logger.error("[%s] Reply fingerprint failed (%s)", label, type(e).__name__)
         return text
 
-    async def _finalize(text: str, *, already_streamed: bool) -> str:
+    async def _finalize(text: str, *, already_streamed: bool, canned: bool = False) -> str:
         """Return the final text, emitting it first if it never went through
-        the stream (buffered-fallback rounds, error apologies, max-rounds)."""
+        the stream (buffered-fallback rounds, error apologies, max-rounds).
+        ``canned``: the loop's own fixed words, not the model's."""
         if on_delta is not None and not already_streamed and text:
             try:
                 await _make_emitter()(text)
             except Exception as e:  # noqa: BLE001 — emission must not eat the answer
                 logger.warning("[%s] Final emit failed: %s", label, e)
-        return _remember_if_strict(text)
+        return _remember_reply(text, canned=canned)
 
     async def _forced_final(instruction: str, fallback: str) -> str:
         """One tool-less model call for the closing words: the model only
@@ -779,7 +796,7 @@ async def run_unified_tool_loop(
         except Exception as e:
             LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
             logger.error("[%s] Final response failed: %s", label, e)
-            return await _finalize(fallback, already_streamed=False)
+            return await _finalize(fallback, already_streamed=False, canned=True)
 
     # Voice mode: reduce max_tokens for shorter responses (faster TTS) and
     # disable thinking. Added for Qwen3.6 on vLLM (2026-04), whose default
@@ -885,7 +902,7 @@ async def run_unified_tool_loop(
                 CHAT_STREAM_OUTCOME.labels(outcome="died_mid_emission").inc()
                 TOOL_ROUNDS.observe(round_num + 1)
                 logger.error("[%s] Stream died mid-answer — returning partial (%d chars)", label, sr["emitted"])
-                return _remember_if_strict(clean_response(sr["content"]))
+                return _remember_reply(clean_response(sr["content"]))
             else:
                 # finish_reason is carried through so the TOOL_CALL_SOURCE
                 # classification below can log it — a dropped call shows up as
@@ -942,7 +959,7 @@ async def run_unified_tool_loop(
                 LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
                 logger.error("[%s] Call failed: %s", label, e)
                 return await _finalize(
-                    "Sorry, I couldn't complete that action. Please try again.", already_streamed=False
+                    "Sorry, I couldn't complete that action. Please try again.", already_streamed=False, canned=True
                 )
 
             choice = llm_resp.get("choices", [{}])[0]
@@ -1199,7 +1216,8 @@ async def run_unified_tool_loop(
                 # someone else's text (a calendar title in the briefing) —
                 # answered or not — or Jess's reply that relayed what a tool
                 # read; worked out on the turn's first gated call. Then a
-                # short ack to a med reminder still counts (ack_grant).
+                # short ack right after a reminder or selfcare announcement
+                # may still log the selfcare action it names (ack_grant).
                 if (
                     not write_untrusted
                     and earlier_trigger is None
@@ -1329,4 +1347,5 @@ async def run_unified_tool_loop(
     return await _finalize(
         "I tried to complete that but ran into some complexity. Please try a simpler request.",
         already_streamed=False,
+        canned=True,
     )

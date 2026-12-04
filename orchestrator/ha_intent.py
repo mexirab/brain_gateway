@@ -512,11 +512,12 @@ def _is_announcement(text: str) -> bool:
     return bool(matching_announcement_types(text, announcement_index(rows)))
 
 
-def _said_in_announcement(said: str, announced: str) -> bool:
+def _said_in_announcement(said: str, announced: str, min_part_chars: int = _ANNOUNCEMENT_MIN_CHARS) -> bool:
     """``said`` holds the announcement, or is part of it (both word strings);
-    texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match."""
+    texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match, and ``said``
+    counts as a part only from ``min_part_chars`` on."""
     return len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
-        announced in said or (len(said) >= _ANNOUNCEMENT_MIN_CHARS and said in announced)
+        announced in said or (len(said) >= max(min_part_chars, _ANNOUNCEMENT_MIN_CHARS) and said in announced)
     )
 
 
@@ -545,14 +546,17 @@ def announcement_index(rows: List[dict]) -> List[Tuple[str, str]]:
     return [(_words(str(row.get("text") or "")), str(row.get("announcement_type") or "")) for row in rows]
 
 
-def matching_announcement_types(text: str, index: List[Tuple[str, str]]) -> Set[str]:
+def matching_announcement_types(
+    text: str, index: List[Tuple[str, str]], min_part_chars: int = _ANNOUNCEMENT_MIN_CHARS
+) -> Set[str]:
     """The recorded type of every announcement in ``index`` that ``text``
-    matches (the matching ``closing_sentences`` uses). Text whose words are
-    exactly an announcement's (after the dashboard's label) takes only the
-    newest identical row's type: the same words said again carry nothing new
-    (a routine step spoken in a later session, after an earlier session typed
-    the same words ``routine_event``), and the newest is the one being replied
-    to. Text that holds an announcement among other words, or is part of one,
+    matches (the matching ``closing_sentences`` uses; ``min_part_chars``:
+    see ``_said_in_announcement``). Text whose words are exactly an
+    announcement's (after the dashboard's label) takes only the newest
+    identical row's type: the same words said again carry nothing new (a
+    routine step spoken in a later session, after an earlier session typed the
+    same words ``routine_event``), and the newest is the one being replied to.
+    Text that holds an announcement among other words, or is part of one,
     takes every such row's type, so a row never hides one with other words."""
     said = _words(text)
     label = _ANNOUNCEMENT_LABEL_RE.match(text or "")
@@ -564,9 +568,19 @@ def matching_announcement_types(text: str, index: List[Tuple[str, str]]) -> Set[
             if not identical_seen and len(announced) >= _ANNOUNCEMENT_MIN_CHARS:
                 kinds.add(kind)
             identical_seen = True
-        elif _said_in_announcement(said, announced):
+        elif _said_in_announcement(said, announced, min_part_chars):
             kinds.add(kind)
     return kinds
+
+
+def strip_announcement_label(text: str) -> str:
+    """The text after the dashboard's announcement label ("[Jess announced -
+    reminder]: Take your meds" → "Take your meds"); the text unchanged when it
+    carries none."""
+    m = _ANNOUNCEMENT_LABEL_RE.match(text or "")
+    if not m:
+        return text or ""
+    return re.sub(r"^\s*:\s*", "", text[m.end() :])
 
 
 def closing_sentences(assistant_text: str) -> List[str]:

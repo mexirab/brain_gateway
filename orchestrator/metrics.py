@@ -1991,10 +1991,14 @@ for _r in ("blocked", "shadow"):
 # allowed | blocked | shadow (TOOL_INTENT_GATE=shadow: would block, executed
 # anyway). via (allowed): request (the user's own words ask for that kind of
 # change) | confirmed (a yes to Jess's own question about it, on a judged
-# turn) | confirmed_next_turn (the same yes on a turn the gate didn't judge —
-# how a refusal usually ends; also counts offers Jess made on her own) |
-# acknowledged (a short "okay" / "took it" to a reminder or selfcare
-# announcement on a turn only earlier text made strict) |
+# turn — how a refusal usually ends, since the turn answering a refusal's
+# reply is judged: prior_reply, or the earlier announcement that made the
+# refusal's turn strict) | confirmed_next_turn (the same yes on a turn the gate
+# didn't judge: offers Jess made on her own) |
+# acknowledged (a short "okay" / "took it" right after a recorded reminder,
+# selfcare or plain routine announcement logged the selfcare action it names,
+# or marked the routine step done, on a turn only an earlier outside
+# announcement made strict) |
 # user_url (every look_it_up URL is in the user's message); via
 # (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
 # blocks = the gate cost the user a question. The tool tuple must match
@@ -2032,10 +2036,14 @@ TOOL_INTENT_DECISION = Counter(
     ["tool", "result", "via"],
 )
 for _t in TOOL_INTENT_TOOLS:
-    for _v in ("request", "confirmed", "confirmed_next_turn", "acknowledged"):
+    for _v in ("request", "confirmed", "confirmed_next_turn"):
         TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via=_v)
     for _r in ("blocked", "shadow"):
         TOOL_INTENT_DECISION.labels(tool=_t, result=_r, via="untrusted_content")
+# An ack only ever logs selfcare or marks a routine step done
+# (tool_intent.TurnIntent.acknowledges).
+for _t in ("selfcare_log", "routine_action"):
+    TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via="acknowledged")
 TOOL_INTENT_DECISION.labels(tool="look_it_up", result="allowed", via="user_url")
 for _r in ("blocked", "shadow"):
     TOOL_INTENT_DECISION.labels(tool="look_it_up", result=_r, via="foreign_url")
