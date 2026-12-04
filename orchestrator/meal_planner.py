@@ -42,6 +42,7 @@ from rapidfuzz import fuzz
 from orchestrator import diet_profiles, shared, state_store
 from orchestrator import pantry_manager as pm
 from orchestrator.grocery_amounts import combine_amounts
+from orchestrator.llm_backend import thinking_off_kwargs
 from orchestrator.metrics import (
     ACTIVE_REQUESTS,
     LLM_CALL_COUNT,
@@ -490,7 +491,7 @@ async def _ask(
         await _wait_for_idle_chat()
     extra: Dict[str, Any] = {"max_tokens": max_tokens, "temperature": 0.7}
     if not thinking:
-        extra["chat_template_kwargs"] = {"enable_thinking": False}
+        extra["chat_template_kwargs"] = thinking_off_kwargs()
     t0 = time.monotonic()
     LLM_CALL_COUNT.labels(model="primary", purpose=purpose).inc()
     try:

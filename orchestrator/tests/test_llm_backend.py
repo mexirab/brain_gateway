@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import pathlib
+import re
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -33,6 +35,7 @@ from orchestrator.llm_backend import (
     LLMConfig,
     OpenAIBackend,
     OpenAICompatibleBackend,
+    thinking_off_kwargs,
 )
 
 _MESSAGES = [{"role": "user", "content": "hello"}]
@@ -47,8 +50,8 @@ _TOOLS = [
     }
 ]
 # Mirrors unified_loop.py's voice_extra with VOICE_THINKING_ENABLED off (the
-# default) — the exact payload that hit the missing-kwarg TypeError in production.
-_VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False}}
+# default) — the shape that once hit the missing-kwarg TypeError in production.
+_VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"}}
 # voice_extra with VOICE_THINKING_ENABLED on: thinking left to the server default.
 _VOICE_EXTRA_THINKING = {"max_tokens": 2048}
 
@@ -129,7 +132,7 @@ async def test_openai_compatible_passes_extra_body_through():
 
     payload = json.loads(route.calls[0].request.content)
     # vLLM extensions forwarded verbatim on the local path
-    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "off"}
     assert payload["max_tokens"] == 1024
     assert payload["messages"][0] == {"role": "system", "content": "You are Jess."}
     assert resp["choices"][0]["message"]["content"] == "hi"
@@ -325,7 +328,7 @@ async def _direct_request(backend, *, stream: bool, extra_body) -> None:
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streaming"])
-async def test_voice_switch_off_wire_body_byte_identical_to_old_literal(monkeypatch, stream):
+async def test_voice_switch_off_wire_body_sends_thinking_off_kwargs(monkeypatch, stream):
     from orchestrator import shared
 
     monkeypatch.setattr(shared, "VOICE_THINKING_ENABLED", False)
@@ -342,7 +345,7 @@ async def test_voice_switch_off_wire_body_byte_identical_to_old_literal(monkeypa
     assert loop_body == reference_body
     payload = json.loads(loop_body)
     assert payload["max_tokens"] == 1024
-    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "off"}
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streaming"])
@@ -386,3 +389,25 @@ async def test_non_voice_wire_body_ignores_voice_switch(monkeypatch, stream):
     payload = json.loads(loop_body)
     assert payload["max_tokens"] == 4096
     assert "chat_template_kwargs" not in payload
+
+
+# ---------------------------------------------------------------------------
+# thinking_off_kwargs: one definition for every thinking-off call
+# ---------------------------------------------------------------------------
+def test_thinking_off_kwargs_has_both_keys_and_is_a_fresh_dict():
+    """enable_thinking alone is merged over the server's reasoning_effort=low,
+    which Qwen4's template rejects with an HTTP 500."""
+    first = thinking_off_kwargs()
+    assert first == {"enable_thinking": False, "reasoning_effort": "off"}
+    first["extra"] = 1
+    assert thinking_off_kwargs() == {"enable_thinking": False, "reasoning_effort": "off"}
+
+
+def test_no_module_hand_builds_thinking_off_kwargs():
+    """A new thinking-off call must use thinking_off_kwargs(), not its own literal."""
+    pkg = pathlib.Path(__file__).resolve().parent.parent
+    pattern = re.compile(r"\benable_thinking\b")  # any form: literal, subscript, kwarg, comment
+    offenders = sorted(
+        p.name for p in pkg.glob("*.py") if p.name != "llm_backend.py" and pattern.search(p.read_text(encoding="utf-8"))
+    )
+    assert offenders == []

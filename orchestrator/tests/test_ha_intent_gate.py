@@ -891,7 +891,7 @@ def test_only_the_chat_loop_imports_the_gate():
 # Edges: loop turn readers, forced final, untrusted ordering, check_call, detector internals
 # ===========================================================================
 
-VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False}}
+VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"}}
 REPEATS_INSTRUCTION = (
     "You already have the results above. Do NOT call any tools again. "
     "Summarize the information in a brief, natural response."

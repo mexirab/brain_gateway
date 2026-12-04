@@ -14,6 +14,7 @@ from typing import Optional
 import httpx
 
 from orchestrator import brain_slot, shared
+from orchestrator.llm_backend import thinking_off_kwargs
 from orchestrator.metrics import (
     TOOL_RESULT_MARKUP_NEUTRALIZED,
     VISION_IMAGE_SIZE,
@@ -314,7 +315,7 @@ async def analyze_image(
         "temperature": 0.3,
     }
     if not thinking:
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload["chat_template_kwargs"] = thinking_off_kwargs()
 
     t0 = time.time()
     try:

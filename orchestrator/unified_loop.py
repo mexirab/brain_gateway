@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from orchestrator import shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
+from orchestrator.llm_backend import thinking_off_kwargs
 from orchestrator.log_config import content_shape
 from orchestrator.metrics import (
     CHAT_STREAM_OUTCOME,
@@ -758,7 +759,7 @@ async def run_unified_tool_loop(
         voice_max_tokens = 2048 if voice_thinking else 1024
         voice_extra = {"max_tokens": voice_max_tokens}
         if not voice_thinking:
-            voice_extra["chat_template_kwargs"] = {"enable_thinking": False}
+            voice_extra["chat_template_kwargs"] = thinking_off_kwargs()
         logger.info(
             "[%s] Voice mode: max_tokens=%d, thinking=%s", label, voice_max_tokens, "on" if voice_thinking else "off"
         )

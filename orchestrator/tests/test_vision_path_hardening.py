@@ -302,3 +302,20 @@ def test_strip_photo_content_list_with_framed_text_part():
     out = _strip_photo_content(m)
     assert out["content"] == "check this"
     assert "1234" not in out["content"]
+
+
+# ----- thinking-off kwargs (Qwen4's template 500s on enable_thinking alone) -----
+
+
+@pytest.mark.parametrize("thinking", [False, True], ids=["thinking_off", "thinking_on"])
+async def test_thinking_switch_on_the_wire(loop_vision_on, thinking):
+    resp = MagicMock()
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = {"choices": [{"message": {"content": "a red square"}}]}
+    client = _client(resp)
+    await analyze_image("data:image/jpeg;base64,/9j/4AAQ", "describe", http_client=client, thinking=thinking)
+    payload = client.post.await_args.kwargs["json"]
+    if thinking:
+        assert "chat_template_kwargs" not in payload
+    else:
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "off"}
