@@ -86,7 +86,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, List, Optional, Set
+from typing import Any, List, Optional, Set, Tuple
 
 from orchestrator.ha_guard import HA_ALLOWED_SERVICES, HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.metrics import HA_INTENT_DECISION, HA_UNREQUESTED_BLOCKED
@@ -504,21 +504,17 @@ def _is_announcement(text: str) -> bool:
     (no yes-path) if the history can't be read."""
     if _ANNOUNCEMENT_LABEL_RE.match(text):
         return True
-    from orchestrator import state_store
-
     try:
-        rows = state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+        rows = recent_announcements()
     except Exception:  # noqa: BLE001
         logger.warning("[HA-INTENT] Announcement history unreadable — not treating the reply as a yes")
         return True
-    said = _words(text)
-    return any(_said_in_announcement(said, str(row.get("text") or "")) for row in rows)
+    return bool(matching_announcement_types(text, announcement_index(rows)))
 
 
-def _said_in_announcement(said: str, announced_text: str) -> bool:
-    """``said`` (a word string) holds that announcement's text, or is part of
-    it; texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match."""
-    announced = _words(announced_text)
+def _said_in_announcement(said: str, announced: str) -> bool:
+    """``said`` holds the announcement, or is part of it (both word strings);
+    texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match."""
     return len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
         announced in said or (len(said) >= _ANNOUNCEMENT_MIN_CHARS and said in announced)
     )
@@ -534,24 +530,25 @@ def announcement_label_type(text: str) -> Optional[str]:
     return m.group(1).lower() if m else ""
 
 
-def matching_announcement_types(text: str, rows: List[dict]) -> Set[str]:
-    """The recorded ``announcement_type`` of every announcement history row
-    ``text`` matches (the matching ``closing_sentences`` uses); "" for a row
-    without one."""
-    said = _words(text)
-    return {
-        str(row.get("announcement_type") or "")
-        for row in rows
-        if _said_in_announcement(said, str(row.get("text") or ""))
-    }
-
-
 def recent_announcements() -> List[dict]:
-    """The announcement history rows the matching reads. Raises when the
-    history can't be read."""
+    """The announcement history rows both gates match against (the last
+    ``_ANNOUNCEMENT_HISTORY_ROWS``). Raises when the history can't be read."""
     from orchestrator import state_store
 
     return state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+
+
+def announcement_index(rows: List[dict]) -> List[Tuple[str, str]]:
+    """History rows as (word string of the text, recorded type — "" when
+    missing), worked out once for matching several turns."""
+    return [(_words(str(row.get("text") or "")), str(row.get("announcement_type") or "")) for row in rows]
+
+
+def matching_announcement_types(text: str, index: List[Tuple[str, str]]) -> Set[str]:
+    """The recorded type of every announcement in ``index`` that ``text``
+    matches (the matching ``closing_sentences`` uses)."""
+    said = _words(text)
+    return {kind for announced, kind in index if _said_in_announcement(said, announced)}
 
 
 def closing_sentences(assistant_text: str) -> List[str]:

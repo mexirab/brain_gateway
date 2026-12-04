@@ -831,13 +831,14 @@ def build() -> dict:
             ],
             unit="none",
             description="The write-tool gate (tool_intent): after a tool result from outside the trusted list "
-            "(web page, mail, document, sheet, photo, memory, task list...) this turn, a memory / reminder / "
+            "(web page, mail, document, sheet, photo, memory, task list...) this turn, or in a reply to an "
+            "announcement that read out outside text (calendar, briefing, routine...), a memory / reminder / "
             "calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios "
             "sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs "
             "from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never "
             "ran and the model was told to ask. A burst can mean injected content; 'allowed after a yes' climbing "
             "with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers "
-            'Jess made on her own). Loki: logger="orchestrator.tool_intent" lines name the trigger tool. With '
+            'Jess made on her own). Loki: logger="orchestrator.tool_intent" lines name the trigger tool (or photo / announcement). With '
             "TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
         ),
         timeseries(

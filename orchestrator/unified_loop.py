@@ -602,7 +602,8 @@ def _last_user_turn_has_photo(messages: list) -> bool:
 
 def _assistant_text_before_last_user(messages: list) -> str:
     """Text of the assistant message right before the last user message, or
-    "" — what a bare "yes" is answering."""
+    "" — what a bare "yes" is answering (the last item of
+    ``_assistant_texts_before_last_user``)."""
     run = _assistant_texts_before_last_user(messages)
     return run[-1] if run else ""
 
@@ -613,12 +614,17 @@ def _assistant_texts_before_last_user(messages: list) -> List[str]:
     resends announcements as assistant turns, several in a row when the user
     didn't answer in between."""
     i = _last_user_index(messages)
+    if not i:
+        return []
     run: List[str] = []
-    j = (i or 0) - 1
-    while i and j >= 0 and messages[j].get("role") == "assistant":
-        content = messages[j].get("content")
-        run.append(_text_parts(content) if isinstance(content, list) else content if isinstance(content, str) else "")
-        j -= 1
+    for msg in reversed(messages[:i]):
+        if msg.get("role") != "assistant":
+            break
+        content = msg.get("content")
+        if isinstance(content, list):
+            run.append(_text_parts(content))
+        else:
+            run.append(content if isinstance(content, str) else "")
     run.reverse()
     return run
 
@@ -787,7 +793,7 @@ async def run_unified_tool_loop(
     # judged against them (ha_intent — "did the user actually ask?").
     turn_user_text = _last_user_text(messages)
     turn_assistant_run = _assistant_texts_before_last_user(messages)
-    turn_assistant_before = turn_assistant_run[-1] if turn_assistant_run else ""
+    turn_assistant_before = _assistant_text_before_last_user(messages)
     ha_assessment: Optional[Assessment] = None  # assessed on the turn's first home_assistant call
     # Someone else's text is already in play: a tool returning it ran this
     # turn, or the user's message carries a photo (its analysis is untrusted).
@@ -1161,6 +1167,7 @@ async def run_unified_tool_loop(
                 if (
                     not write_untrusted
                     and tool_name in tool_intent.GATED_TOOLS
+                    and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off"
                     and tool_turn.after_outside_announcement()
                 ):
                     write_untrusted, write_trigger = True, "announcement"
