@@ -382,11 +382,11 @@ groups:
           summary: "Disk >90% full on {{ $labels.node }} {{ $labels.mountpoint }}"
           description: "{{ $labels.mountpoint }} on {{ $labels.node }} is {{ $value | humanizePercentage }} full. Find the space with `sudo du -xh --max-depth=2 {{ $labels.mountpoint }} | sort -h | tail -20` and `docker system df`. On /mnt/logging, Prometheus (30d) and Loki (720h) are time-retained only, with no size cap — if `du` points at loki/, find the noisy source in Grafana Explore with `topk(10, sum by (service_name, container, host) (bytes_over_time({service_name=~\".+\"}[24h])))`. Free space before it hits 100 %: a full /mnt/logging stops Prometheus and Loki writing, which can take all alerting down with them."
 
-      # Both Helios GPUs carry the brain since 2026-10-24 (Qwen3.8-Flash-Next split
-      # across the 5090 + PRO 5000 by llama-server-primary.service). Since the TTS
-      # moved to Jupiter, the brain alone, at 262K context: GPU0 2.3 GiB and GPU1 4.1 GiB
-      # free after a 200K-token prompt (measured 2026-11-11). Before that, at 64K
-      # with voxcpm-tts on GPU1, GPU1 sat at 1.0–2.4 GiB free. That is real allocation
+      # Both Helios GPUs carry the brain (split across the 5090 + PRO 5000 by
+      # llama-server-primary.service). Qwen4 (since 2026-12-04) at 262K: GPU0 13.0 GiB
+      # and GPU1 21.6 GiB free, unchanged after a 255K-token prompt. The Flash-Next
+      # rollback leaves 2.3 / 4.1 GiB free after a 200K prompt (2026-11-11); before the
+      # TTS moved to Jupiter, at 64K with voxcpm-tts on GPU1, GPU1 sat at 1.0–2.4 GiB free. That is real allocation
       # (weights, KV, MTP head, compute buffers, ggml's CUDA pool, which grows with the
       # largest prompt seen), not a vLLM pre-allocation, so creep is a real signal.
       # Absolute free memory, not a ratio: the old `> 0.95` sat 11 MiB from
@@ -585,6 +585,29 @@ groups:
         annotations:
           summary: "Jess answered with nothing — even after the empty-reply retry"
           description: "{{ $value | humanize }} turn(s) in the last hour returned a blank reply. The brain ended its turn immediately (look for 1-token completions in `journalctl -u llama-server-primary` on Helios and '[UNIFIED] Empty reply after retry' in Loki). If it persists, the voice-mode enable_thinking=false path is the first suspect (or, with VOICE_THINKING_ENABLED=true, reasoning eating the voice max_tokens budget — finish_reason=length)."
+
+      # Photo analysis failing on the brain side. analyze_image returns failures
+      # as text, so neither the tool-error nor the chat-error alerts see them;
+      # bgw_vision_requests_total is the only signal. http_error = the brain
+      # answered 4xx/5xx (a chat-template error after a brain swap shows up
+      # here first: Qwen4's template 500s on conflicting thinking settings,
+      # enable_thinking=false with a reasoning_effort other than "off");
+      # empty = it answered with no text; error = no HTTP client / unexpected.
+      # connect_error / skipped_unreachable are left out (Helios asleep: the
+      # power-tiering alerts cover a Helios that should be up), and so is
+      # timeout (a busy single slot; HighRequestLatency is Grafana-only, so a
+      # brain that hangs on images alerts nobody — known gap). 2+ in an hour
+      # (> 1.5: increase() extrapolates); one photo re-analyzed on every turn
+      # of a chat can reach that on its own. Labels pre-created in metrics.py,
+      # so the first failure after a restart counts.
+      - alert: VisionRequestsFailing
+        expr: sum(increase(bgw_vision_requests_total{status=~"http_error|empty|error"}[1h])) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Photo analysis failing on the brain"
+          description: "{{ $value | humanize }} photo analyses failed in the last hour (chat photos, the analyze_image tool, pantry / receipt scans, document name suggestions). Split by status in Grafana (Vision Requests by Status). http_error: `docker logs brain-orchestrator | grep 'VISION] HTTP error'` shows the status; a 500 right after a brain change is the chat template rejecting Jess's kwargs (check `llm_backend.thinking_off_kwargs()` is deployed, `journalctl -u llama-server-primary` on Helios). empty: the brain returned no text (reasoning ate max_tokens, or a broken mmproj)."
 
       # web_search failures come back to the model as text, so the tool-error
       # counters never see them; bgw_web_search_total{result} is the only
@@ -1268,8 +1291,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Model tool calls are being silently dropped (Qwen3.8-Flash-Next on llama.cpp)"
-          description: "A <tool_call> marker was present but no call parsed, so the loop ended the turn early and the user saw the assistant give up mid-task. Current stack (since 2026-10-24): Qwen3.8-Flash-Next UD-Q3_K_XL GGUF on llama.cpp (llama-server-primary.service on Helios, split across GPU0 + GPU1), --jinja tool/reasoning parsing, MTP speculative decoding (--spec-type draft-mtp); the trial saw no drops. On any thinking-on turn (all text turns, and voice turns with VOICE_THINKING_ENABLED=true) a `<tool_call` written only inside the reasoning also counts as dropped. Run `docker logs brain-orchestrator | grep 'SILENTLY DROPPED'` for the finish_reason, then `journalctl -u llama-server-primary` on Helios. If output also looks garbled, first lever is `--spec-type none` in the unit (disables MTP, ~25-40% slower: ~105 tok/s measured). Rollback to the 27B brain: see the header of tts/llama-server-primary-27b-q6k.service."
+          summary: "Model tool calls are being silently dropped (llama.cpp brain on Helios)"
+          description: "A <tool_call> marker was present but no call parsed, so the loop ended the turn early and the user saw the assistant give up mid-task. Current stack (since 2026-12-04): Qwen4-35B-A3B uncensored Q8_0 GGUF on llama.cpp v1.1.1 (llama-server-primary.service on Helios, split across GPU0 + GPU1), --jinja tool/reasoning parsing, MTP speculative decoding with the GGUF's own MTP layer (--spec-type draft-mtp); the A/B saw no drops. On any thinking-on turn (all text turns, and voice turns with VOICE_THINKING_ENABLED=true) a `<tool_call` written only inside the reasoning also counts as dropped. Run `docker logs brain-orchestrator | grep 'SILENTLY DROPPED'` for the finish_reason, then `journalctl -u llama-server-primary` on Helios. If output also looks garbled, first lever is `--spec-type none` in the unit (disables MTP; slower decode). Rollback to the Flash-Next brain: see the header of tts/llama-server-primary-flash-next.service."
   # Prometheus watching itself. A rule that errors at evaluation time (many-to-
   # many matching after a label change, a function the upgraded Prometheus
   # rejects, a query timeout) silently never fires; the rest of its group keeps
@@ -1343,16 +1366,19 @@ groups:
           summary: "The orchestrator can't query Loki for the Helios log check"
           description: "bgw_helios_log_check_total{result=\"error\"} keeps rising, so HeliosLogsSilent can't see anything and the next self-audit will likely report Loki unreachable. Check `docker ps --filter name=loki`, `docker logs loki --tail 50`, and that SELF_AUDIT_LOKI_URL (http://loki:3100) resolves from brain-orchestrator."
 
-      # Jess's brain is generating, but at CPU speed. Normal decode (Flash-Next on
-      # the 5090 + PRO 5000 since 2026-10-24) is ~135-180 tok/s (it dropped to ~30-85 while
-      # the TTS shared GPU1, before the move to Jupiter); CPU fallback measured ~6 tok/s on 2026-10-15 (driver
-      # swap under a loaded module). Ratio of the two llama.cpp counters = mean
+      # Jess's brain is generating, but at CPU speed. Normal decode (Qwen4 on the
+      # 5090 + PRO 5000 since 2026-12-04) is ~190-220 tok/s on short prompts and 114 at
+      # 255K depth (Flash-Next before it: ~135-180; ~30-85 while the TTS shared GPU1);
+      # Flash-Next's CPU fallback measured ~6 tok/s on 2026-10-15 (driver swap under a
+      # loaded module). Qwen4's CPU speed is unmeasured: fewer active parameters, so
+      # faster, but expected well under 30. Ratio of the two llama.cpp counters = mean
       # decode speed over the window. An idle brain gives 0/0 = NaN, and
       # NaN < 30 is false, so no traffic floor is needed — a floor hid the
       # 10-15 incident, where a CPU-bound brain produced only 7 tokens in 10 min
       # before chat timed out. Backtest 2026-10-03..17 (27B on GPU0 alone): the only
       # 10-min windows under 60 tok/s were that incident (6.8) and its restart (58).
-      # The `unless` clause: a brain really on GPU holds >=90 % of both cards, so a slow
+      # The `unless` clause: a brain really on GPU holds > 50 % of both cards (Qwen4 at
+      # 262K: 55-59 %; Flash-Next ~90 %: a thin margin now), so a slow
       # window while either Helios GPU is >50 % full is contention (the TTS on GPU1 until
       # it moved to Jupiter, or a very deep context), not CPU fallback.
       # When the driver is broken the nvidia_smi series are absent, the `unless` matches
@@ -1372,7 +1398,7 @@ groups:
           node: helios
         annotations:
           summary: "Jess's brain is generating at {{ $value | printf \"%.0f\" }} tok/s — likely on CPU"
-          description: "Mean decode speed over 15 min is far below the ~135+ tok/s the brain does on Helios's two GPUs, and neither GPU holds the model. Check `nvidia-smi` and `journalctl -u llama-server-primary -b | grep -i cuda` on Helios; a driver/library mismatch is fixed by a reboot."
+          description: "Mean decode speed over 15 min is far below the ~190+ tok/s the brain does on Helios's two GPUs, and neither GPU holds the model. Check `nvidia-smi` and `journalctl -u llama-server-primary -b | grep -i cuda` on Helios; a driver/library mismatch is fixed by a reboot."
 
       # llama-server runs with --api-key-file (2026-10-27). A key mismatch looks
       # exactly like "Helios asleep" to every probe, so it needs its own signals.

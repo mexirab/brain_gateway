@@ -137,6 +137,34 @@ Nothing required. The first text and first voice turn after deploy re-prefill th
 
 ---
 
+## [Unreleased] — Brain: Qwen4-35B-A3B uncensored Q8_0 replaces Flash-Next (2026-12-04)
+
+Branch `feat/qwen4-uncensored-brain`. Records the live cutover on Helios; the orchestrator change it needed (`thinking_off_kwargs()`, the entry below) shipped first.
+
+### Why
+
+A Jess-level A/B (her real prompt and tool schemas, canned tool results) put Qwen4-35B-A3B level with Flash-Next on tool use and restraint (66/66, 0/80 unrequested actions) with turns about twice as fast (median 0.75 s vs 1.48 s). The owner chose the uncensored (abliterated) build. Detail: `docs/internal/QWEN4_TRIAL.md`.
+
+### What
+
+- `tts/llama-server-primary.service` now runs the uncensored Qwen4-35B-A3B Q8_0 GGUF (converted on Helios from pinned official + abliterated shards; sha256 in the header) on llama.cpp v1.1.1 (`~/llama.cpp-qwen4`). Same split (`-ts 40,60`), context (262K), API key, sandbox and rules; MTP is the GGUF's own layer, so no `-md`.
+- The Flash-Next unit is kept as `tts/llama-server-primary-flash-next.service` (Helios: `llama-server-primary.service.flash-next.bak`), with the rollback steps in its header.
+- New quiet alert `VisionRequestsFailing`: ≥ 2 photo analyses in an hour answered with an HTTP error, an empty reply or an unexpected error. These come back to the model as text, so nothing alerted on them before; a template that rejects Jess's thinking kwargs after a brain change shows up here first. The vision status labels are pre-created.
+- Jupiter `.env`: `MODEL_NAME`, `FALLBACK_MODEL_NAME`, `VISION_MODEL_NAME` = `qwen4-35b-a3b-uncensored-q8`. llama-server ignores the request's model name, but the name labels the `bgw_llm_*` metrics.
+- A test ties `VisionRequestsFailing` to the code: every status it matches must be one `vision_handler` emits and one `metrics.py` pre-creates.
+- Alert and Grafana text that served as runbooks (`BrainFailedToStart`, `ToolCallsSilentlyDropped`, `BrainOnCPU`, `HighVRAMUsage`, the brain speed panels) now describe Qwen4 and point rollbacks at Flash-Next. The architecture page names the new brain.
+- Measured on the installed unit: GPU0 18.8 / GPU1 26.1 GiB at 262K; decode 190–220 tok/s; a full 255K-token prompt prefills in 41 s (under the loop's 120 s round timeout; Flash-Next needed ~140 s at 200K); every path but `/health` needs the key; a canary prompt never reached the journal; all `llamacpp:*` metrics unchanged. Jess A/B on the live brain: 65/66, 0/80 unrequested actions.
+
+### Upgrade
+
+Owner steps, done 2026-12-04 on the maintainer deployment: `#202` live first; on Helios back up the Flash-Next unit as `llama-server-primary.service.flash-next.bak`, install the new unit, restart; set the three `.env` names and `docker compose up -d --force-recreate orchestrator`. Keep `VOICE_THINKING_ENABLED=true` (thinking-off voice was not tested on Qwen4). Rollback: header of `tts/llama-server-primary-flash-next.service` (never the pre-API-key `.bak` files on Helios).
+
+### Files
+
+`tts/llama-server-primary.service`, `tts/llama-server-primary-flash-next.service` (new); `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/loki/rules/fake/helios.yml`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ rebuilt `brain-gateway.json`), `orchestrator/metrics.py`, `orchestrator/tests/test_vision_handler.py`; `frontend/src/lib/constants.ts`, `frontend/src/components/architecture/SystemDiagram{,.test}.tsx`; `CLAUDE.md`, `ROADMAP.md`, `COMMANDS.md`, `TECHNICAL_REFERENCE.md`, `.env.example`, `docs/{ENV_VARS,VOICE_AND_TTS,WORKOUTS_AND_MEALS,JESS_SELF_KNOWLEDGE,HARDWARE}.md`, `monitoring/README.md`, `docs/internal/{QWEN4_TRIAL (new),FLASH_NEXT_TRIAL,HISTORY,HELIOS_INFRASTRUCTURE,README}.md`, `.claude/agents/{prod-support,model-scout,hacker}.md`, `.claude/skills/docs-updater/SKILL.md`.
+
+---
+
 ## [Unreleased] — Thinking-off calls send `reasoning_effort: "off"` too (Qwen4 prep) (2026-12-04)
 
 Branch `fix/qwen4-thinking-off-kwargs`. First step toward a Qwen4-35B-A3B brain; changes nothing on the live Flash-Next brain.
