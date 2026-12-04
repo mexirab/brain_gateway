@@ -7,14 +7,16 @@ text makes the turn's writes strict from the start, like a photo.
   the user's "okay" — ``selfcare_log`` and the other writes are refused, the
   refusal log names ``trigger=announcement``;
 - what still works: "okay" / "took it" after a med reminder or a selfcare
-  nudge, the user's own words after a calendar announcement, "done" after a
-  routine step;
+  nudge, the user's own words after a calendar announcement, a step answer
+  after a routine step (a bare "okay" there costs a "yes", pinned);
 - the classification: label type, history match (which overrides a trusted
   label), several announcements in a row, a label without a type, unreadable
   history, a check error — all towards strict; Jess's own replies never;
 - the history is read only on a turn with a gated call and an assistant turn
   before it;
-- every ``announcement_type`` the code passes is classified exactly once.
+- every ``announcement_type`` literal in the code is classified exactly once;
+- the loop: a batch of writes is judged call by call, a tool trigger already
+  set is kept, shadow mode logs and executes, off mode skips the check.
 """
 
 import logging
@@ -185,14 +187,29 @@ async def test_the_users_own_words_still_log_after_a_calendar_announcement():
     assert executed == ["selfcare_log"]
 
 
-async def test_done_after_a_routine_step_still_advances_it():
-    """Routine step announcements read out the next calendar title, so they
-    are outside text — a step answer is still the user's own request."""
-    turns = [_label("routine", "Step 2: stretch. Coming up: <invite title>")]
+ROUTINE_STEP = "Got it. Next: take your meds. About 20 minutes before <invite title>."
 
-    executed, _ = await _turn("routine_action", {"action": "done"}, turns, "done")
+
+@pytest.mark.parametrize("user_text", ["done", "next", "got it", "finished", "ok done", "i'm done"])
+async def test_a_step_answer_after_a_routine_step_still_advances_it(user_text):
+    """Routine step announcements can name the next calendar event, so they
+    are outside text — a step answer is still the user's own request."""
+    executed, _ = await _turn("routine_action", {"action": "done"}, [_label("routine", ROUTINE_STEP)], user_text)
 
     assert executed == ["routine_action"]
+
+
+@pytest.mark.parametrize("user_text", ["okay", "yep", "took it", "already did"])
+@pytest.mark.parametrize(
+    "tool,arguments", [("routine_action", {"action": "done"}), ("selfcare_log", {"action": "medication"})]
+)
+async def test_a_bare_ack_after_a_routine_step_costs_a_yes(tool, arguments, user_text):
+    """The known cost: the model is refused and asks; a "yes" to its
+    question runs it on the next turn."""
+    executed, result = await _turn(tool, arguments, [_label("routine", ROUTINE_STEP)], user_text)
+
+    assert executed == []
+    assert result == REFUSALS[tool]
 
 
 async def test_an_answered_announcement_no_longer_makes_turns_strict():
@@ -300,6 +317,70 @@ def test_the_check_runs_once_per_turn(monkeypatch):
     assert len(reads) == 1
 
 
+# -- the loop ----------------------------------------------------------------
+
+
+async def test_every_gated_call_in_a_batch_is_judged_and_reads_run():
+    calls = [
+        tool_call("web_search", {"query": "q"}, "c1"),
+        tool_call("document_vault", {"action": "search", "query": "q"}, "c2"),
+        tool_call("selfcare_log", {"action": "medication"}, "c3"),
+        tool_call("set_reminder", {"reminder_text": SECRET, "time": "5pm"}, "c4"),
+    ]
+    call_model = AsyncMock(side_effect=[reply("", calls), reply("ok")])
+    execute_tool = AsyncMock(return_value="ok")
+    messages = [{"role": "assistant", "content": _label("briefing", BRIEFING)}, {"role": "user", "content": "okay"}]
+    tools = tools_named("web_search", "document_vault", "selfcare_log", "set_reminder")
+
+    await run_loop(call_model, execute_tool, messages=messages, tools=tools)
+
+    assert sorted(_executed(execute_tool)) == ["document_vault", "web_search"]
+    refused = {m["tool_call_id"]: m["content"] for m in messages if m.get("tool_call_id") in ("c3", "c4")}
+    assert refused == {"c3": REFUSALS["selfcare_log"], "c4": REFUSALS["set_reminder"]}
+
+
+async def test_a_tool_trigger_already_set_is_kept(monkeypatch, caplog):
+    """A turn already strict from a tool result names that tool, and the
+    announcement history isn't read."""
+    reads = _history(monkeypatch)
+    call_model = AsyncMock(
+        side_effect=[
+            reply("", [tool_call("check_calendar", {}, "c1")]),
+            reply("", [tool_call("selfcare_log", {"action": "medication"}, "c2")]),
+            reply("ok"),
+        ]
+    )
+    messages = [{"role": "assistant", "content": _label("calendar", CALENDAR)}, {"role": "user", "content": "okay"}]
+    with caplog.at_level(logging.INFO, logger=LOG):
+        await run_loop(
+            call_model,
+            AsyncMock(return_value="events"),
+            messages=messages,
+            tools=tools_named("check_calendar", "selfcare_log"),
+        )
+
+    assert "trigger=check_calendar" in caplog.text and "trigger=announcement" not in caplog.text
+    assert reads == []
+
+
+async def test_shadow_mode_logs_the_announcement_trigger_and_executes(monkeypatch, caplog):
+    monkeypatch.setattr(shared, "TOOL_INTENT_GATE", "shadow")
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _turn("selfcare_log", {"action": "medication"}, [_label("calendar", CALENDAR)], "okay")
+
+    assert executed == ["selfcare_log"]
+    assert "Would block unrequested selfcare_log call" in caplog.text and "trigger=announcement" in caplog.text
+
+
+async def test_off_mode_skips_the_check(monkeypatch):
+    monkeypatch.setattr(shared, "TOOL_INTENT_GATE", "off")
+    reads = _history(monkeypatch)
+
+    executed, _ = await _turn("selfcare_log", {"action": "medication"}, ["Sure, anything else?"], "okay")
+
+    assert executed == ["selfcare_log"] and reads == []
+
+
 # -- cost: the history is read only when it can matter -----------------------
 
 
@@ -376,7 +457,11 @@ def _types_in_code():
     return found
 
 
-def test_every_announcement_type_is_classified_once():
+def test_every_announcement_type_literal_is_classified_once():
+    """Each ``announcement_type="…"`` literal in the code and each type the
+    Settings page lists is in exactly one set. A type passed in a variable, or
+    ``_announce_voice``'s default "unknown", isn't seen here: it counts as
+    outside text (an allow-list)."""
     from orchestrator.voice_style import ANNOUNCEMENT_TYPES
 
     assert not TRUSTED_ANNOUNCEMENT_TYPES & UNTRUSTED_ANNOUNCEMENT_TYPES

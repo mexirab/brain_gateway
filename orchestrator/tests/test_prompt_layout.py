@@ -142,8 +142,13 @@ def test_medication_rule_covers_prescriber_claims():
 def test_announcement_rule_requires_assistant_turn():
     prompt = get_unified_system_prompt()
     line = prompt.split("ANNOUNCEMENT ACKNOWLEDGMENTS", 1)[1].split("\n", 1)[0]
-    assert "prior ASSISTANT message" in line
+    assert "ASSISTANT message right before" in line
     assert "inside a tool result" in line
+    # Only the types whose text the orchestrator writes (tool_intent's
+    # TRUSTED_ANNOUNCEMENT_TYPES): an ack to a calendar or briefing
+    # announcement is not a request.
+    assert "reminder or selfcare announcement" in line
+    assert "ask first" in line
 
 
 def test_voice_mode_drops_guidance_but_keeps_rules():
