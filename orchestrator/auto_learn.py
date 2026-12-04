@@ -284,8 +284,22 @@ _EXTRACTION_MAX_WINDOWS = 4
 _CHAT_IDLE_WAIT_S = 60  # how long a window waits for interactive chat to finish
 
 
+def _outside_announcement_turn(content: str) -> bool:
+    """An assistant turn the dashboard labels as an announcement whose type
+    may read out someone else's text ("[Jess announced - calendar]: …" — an
+    invite title anyone can write): not a fact source. Reminder and selfcare
+    announcements (the orchestrator's text from the user's own data) stay."""
+    # Lazy: tool_intent → research_helper → shared, and mempalace imports
+    # this module at load time.
+    from orchestrator.tool_intent import outside_label
+
+    return outside_label(content)
+
+
 def _conversation_lines(messages: List[Dict], assistant_max_chars: Optional[int] = None) -> List[str]:
-    """One "User: …" / "Assistant: …" entry per message, for extraction."""
+    """One "User: …" / "Assistant: …" entry per message, for extraction.
+    Announcement turns that may read out someone else's text are left out
+    (``_outside_announcement_turn``)."""
     lines = []
     for msg in messages:
         role = msg.get("role", "")
@@ -299,6 +313,8 @@ def _conversation_lines(messages: List[Dict], assistant_max_chars: Optional[int]
         if not isinstance(content, str) or not content.strip():
             continue
         content = content.strip()
+        if role == "assistant" and _outside_announcement_turn(content):
+            continue
         if role == "assistant" and assistant_max_chars and len(content) > assistant_max_chars:
             content = content[:assistant_max_chars] + " [...]"
         label = "User" if role == "user" else "Assistant"

@@ -178,6 +178,24 @@ def _reset_announcement_routes_cache():
 
 
 @pytest.fixture(autouse=True)
+def _reset_strict_replies():
+    """tool_intent fingerprints the reply of every loop turn that ended strict
+    (``_STRICT_REPLIES``, a module global), and a later turn answering one is
+    strict: a mock reply like "Done." from one test must never make another
+    test's turn strict. Cleared only once the module is loaded (importing it
+    loads the embedding model)."""
+    import sys
+
+    module = sys.modules.get("orchestrator.tool_intent")
+    if module is not None:
+        module._STRICT_REPLIES.clear()
+    yield
+    module = sys.modules.get("orchestrator.tool_intent")
+    if module is not None:
+        module._STRICT_REPLIES.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_vacation_mode():
     """vacation_mode keeps its state in a module global that silences every
     announcement: a test that switches it on must never leak that into the

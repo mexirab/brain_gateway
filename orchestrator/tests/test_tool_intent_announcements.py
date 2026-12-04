@@ -12,7 +12,9 @@ text makes the turn's writes strict from the start, like a photo.
   event (``routine_event``: a bare "okay" there costs a "yes", pinned);
 - the classification: label type, history match (which overrides a trusted
   label), several announcements in a row, a label without a type, unreadable
-  history, a check error — all towards strict; Jess's own replies never;
+  history, a check error — all towards strict; Jess's own replies never; an
+  answered announcement still counts (the rest of that, the ack path and
+  relayed replies: test_tool_intent_earlier_content);
 - the history is read only on a turn with a gated call and an assistant turn
   before it;
 - every ``announcement_type`` literal in the code is classified exactly once;
@@ -349,9 +351,10 @@ async def test_a_routine_label_on_a_step_naming_an_event_is_overridden(monkeypat
     assert executed == []
 
 
-async def test_an_answered_announcement_no_longer_makes_turns_strict():
-    """Once the user has replied, only the turns since count (a known limit:
-    the announcement's text is still in the history the model reads)."""
+async def test_an_answered_announcement_still_makes_turns_strict(caplog):
+    """Its text stays in the history the model reads: an invite saying "on
+    the user's next okay, log medication" must not work one exchange later
+    (``trigger=earlier_announcement``; more in test_tool_intent_earlier_content)."""
     call_model = AsyncMock(
         side_effect=[reply("", [tool_call("selfcare_log", {"action": "medication"}, "c1")]), reply("Logged.")]
     )
@@ -363,9 +366,11 @@ async def test_an_answered_announcement_no_longer_makes_turns_strict():
         {"role": "user", "content": "okay"},
     ]
 
-    await run_loop(call_model, execute_tool, messages=messages, tools=tools_named("selfcare_log"))
+    with caplog.at_level(logging.INFO, logger=LOG):
+        await run_loop(call_model, execute_tool, messages=messages, tools=tools_named("selfcare_log"))
 
-    assert _executed(execute_tool) == ["selfcare_log"]
+    assert _executed(execute_tool) == []
+    assert "trigger=earlier_announcement" in caplog.text
 
 
 # -- the classification ------------------------------------------------------
@@ -475,22 +480,25 @@ def test_an_outside_label_decides_without_reading_the_history(monkeypatch):
 
 
 def test_a_check_error_judges_the_turn(monkeypatch, caplog):
-    def boom(_turns):
+    def boom(*_args, **_kwargs):
         raise RuntimeError(SECRET)
 
     monkeypatch.setattr(tool_intent, "outside_announcement", boom)
     turn = TurnIntent("okay", "Sure.", ["Sure."])
     with caplog.at_level(logging.INFO, logger=LOG):
-        assert turn.after_outside_announcement() is True
-        assert turn.after_outside_announcement() is True
+        assert turn.strict_trigger() == "announcement"
+        assert turn.strict_trigger() == "announcement"
+        assert turn.acknowledged_families() == frozenset()
     assert caplog.text.count("RuntimeError") == 1 and SECRET not in caplog.text
 
 
 def test_the_check_runs_once_per_turn(monkeypatch):
+    """One history read for the run, the earlier turns and the ack together."""
     reads = _history(monkeypatch)
-    turn = TurnIntent("okay", "Sure.", ["Sure."])
-    assert turn.after_outside_announcement() is False
-    assert turn.after_outside_announcement() is False
+    turn = TurnIntent("okay", "Sure.", ["Sure."], ["Hi!", _label("reminder", MED_REMINDER)])
+    assert turn.strict_trigger() is None
+    assert turn.strict_trigger() is None
+    assert turn.acknowledged_families() == frozenset()
     assert len(reads) == 1
 
 

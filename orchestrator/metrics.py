@@ -1993,6 +1993,8 @@ for _r in ("blocked", "shadow"):
 # change) | confirmed (a yes to Jess's own question about it, on a judged
 # turn) | confirmed_next_turn (the same yes on a turn the gate didn't judge —
 # how a refusal usually ends; also counts offers Jess made on her own) |
+# acknowledged (a short "okay" / "took it" to a reminder or selfcare
+# announcement on a turn only earlier text made strict) |
 # user_url (every look_it_up URL is in the user's message); via
 # (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
 # blocks = the gate cost the user a question. The tool tuple must match
@@ -2030,7 +2032,7 @@ TOOL_INTENT_DECISION = Counter(
     ["tool", "result", "via"],
 )
 for _t in TOOL_INTENT_TOOLS:
-    for _v in ("request", "confirmed", "confirmed_next_turn"):
+    for _v in ("request", "confirmed", "confirmed_next_turn", "acknowledged"):
         TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via=_v)
     for _r in ("blocked", "shadow"):
         TOOL_INTENT_DECISION.labels(tool=_t, result=_r, via="untrusted_content")

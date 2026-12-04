@@ -620,13 +620,29 @@ def _assistant_texts_before_last_user(messages: list) -> List[str]:
     for msg in reversed(messages[:i]):
         if msg.get("role") != "assistant":
             break
-        content = msg.get("content")
-        if isinstance(content, list):
-            run.append(_text_parts(content))
-        else:
-            run.append(content if isinstance(content, str) else "")
+        run.append(_assistant_text(msg))
     run.reverse()
     return run
+
+
+def _assistant_text(msg: dict) -> str:
+    content = msg.get("content")
+    if isinstance(content, list):
+        return _text_parts(content)
+    return content if isinstance(content, str) else ""
+
+
+def _assistant_texts_before_run(messages: list) -> List[str]:
+    """Texts of the assistant messages before the run
+    ``_assistant_texts_before_last_user`` returns, oldest first: the earlier
+    history the model still reads."""
+    i = _last_user_index(messages)
+    if not i:
+        return []
+    j = i
+    while j > 0 and messages[j - 1].get("role") == "assistant":
+        j -= 1
+    return [_assistant_text(m) for m in messages[:j] if m.get("role") == "assistant"]
 
 
 def _detect_selfcare_action(text: str) -> dict | None:
@@ -716,6 +732,17 @@ async def run_unified_tool_loop(
 
         return _emit
 
+    def _remember_if_strict(text: str) -> str:
+        """A reply written after outside content (a tool result outside
+        tool_intent's trusted list, or a photo) may relay it: fingerprint it,
+        so the turn that answers it is strict too (tool_intent prior_reply)."""
+        if write_untrusted:
+            try:
+                tool_intent.remember_strict_reply(text)
+            except Exception as e:  # noqa: BLE001 — a gate bug must not eat the answer
+                logger.warning("[%s] Strict-reply fingerprint failed (%s)", label, type(e).__name__)
+        return text
+
     async def _finalize(text: str, *, already_streamed: bool) -> str:
         """Return the final text, emitting it first if it never went through
         the stream (buffered-fallback rounds, error apologies, max-rounds)."""
@@ -724,7 +751,7 @@ async def run_unified_tool_loop(
                 await _make_emitter()(text)
             except Exception as e:  # noqa: BLE001 — emission must not eat the answer
                 logger.warning("[%s] Final emit failed: %s", label, e)
-        return text
+        return _remember_if_strict(text)
 
     async def _forced_final(instruction: str, fallback: str) -> str:
         """One tool-less model call for the closing words: the model only
@@ -801,10 +828,16 @@ async def run_unified_tool_loop(
     ha_blocks = 0
     # Other write tools after untrusted content, and look_it_up URLs
     # (tool_intent): judged against the same user words, worked out lazily.
-    # Its own strict flag (a slightly longer trusted list) and the tool that
-    # set it (or "photo", or "announcement"), named in its refusal log.
-    tool_turn = tool_intent.TurnIntent(turn_user_text, turn_assistant_before, turn_assistant_run)
+    # Its own strict flag for content this turn (a photo, or a tool outside
+    # its slightly longer trusted list), the earlier text that makes the turn
+    # strict (an announcement, a reply that relayed outside text — worked out
+    # on the turn's first gated call: None = not yet, "" = none), and the
+    # first of these causes, named in its refusal log.
+    tool_turn = tool_intent.TurnIntent(
+        turn_user_text, turn_assistant_before, turn_assistant_run, _assistant_texts_before_run(messages)
+    )
     write_untrusted = untrusted_seen
+    earlier_trigger: Optional[str] = None
     write_trigger = "photo" if untrusted_seen else "-"
     tool_blocks = 0
     blocked_rounds = 0
@@ -852,7 +885,7 @@ async def run_unified_tool_loop(
                 CHAT_STREAM_OUTCOME.labels(outcome="died_mid_emission").inc()
                 TOOL_ROUNDS.observe(round_num + 1)
                 logger.error("[%s] Stream died mid-answer — returning partial (%d chars)", label, sr["emitted"])
-                return clean_response(sr["content"])
+                return _remember_if_strict(clean_response(sr["content"]))
             else:
                 # finish_reason is carried through so the TOOL_CALL_SOURCE
                 # classification below can log it — a dropped call shows up as
@@ -1161,24 +1194,30 @@ async def run_unified_tool_loop(
             else:
                 # A write after someone else's text was read this turn runs only
                 # if the user asked for that kind of change (tool_intent).
-                # Replying to an announcement that read out someone else's text
-                # (a calendar title in the briefing) makes the whole turn strict,
-                # like a photo; worked out on the turn's first gated call.
+                # Earlier outside text the model still reads makes the whole
+                # turn strict too, like a photo: an announcement that read out
+                # someone else's text (a calendar title in the briefing) —
+                # answered or not — or Jess's reply that relayed what a tool
+                # read; worked out on the turn's first gated call. Then a
+                # short ack to a med reminder still counts (ack_grant).
                 if (
                     not write_untrusted
+                    and earlier_trigger is None
                     and tool_name in tool_intent.GATED_TOOLS
                     and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off"
-                    and tool_turn.after_outside_announcement()
                 ):
-                    write_untrusted, write_trigger = True, "announcement"
+                    earlier_trigger = tool_turn.strict_trigger() or ""
+                    if earlier_trigger:
+                        write_trigger = earlier_trigger
                 refusal = tool_intent.check_call(
                     tool_turn,
                     tool_name,
                     arguments,
                     label,
-                    after_untrusted=write_untrusted,
+                    after_untrusted=write_untrusted or bool(earlier_trigger),
                     first_block=tool_blocks == 0,
                     trigger=write_trigger,
+                    ack_grant=bool(earlier_trigger) and not write_untrusted,
                 )
                 if refusal is not None:
                     tool_blocks += 1
@@ -1214,7 +1253,9 @@ async def run_unified_tool_loop(
         if not write_untrusted:
             for pc in parsed_calls:
                 if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
-                    write_untrusted, write_trigger = True, pc[1]
+                    write_untrusted = True
+                    if not earlier_trigger:
+                        write_trigger = pc[1]
                     break
 
         # Add tool results to conversation
