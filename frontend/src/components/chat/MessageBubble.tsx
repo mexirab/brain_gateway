@@ -3,6 +3,7 @@
 import { User, Bot, Bell, Volume2, VolumeX, Play, AlertCircle } from 'lucide-react';
 import type { RoutingInfo, AnnouncementEntry } from '@/lib/types';
 import type { SpeechStatus } from '@/lib/speech-queue';
+import { baseAnnouncementType } from '@/lib/announcement-types';
 import RoutingBadge from './RoutingBadge';
 
 const ANNOUNCEMENT_STYLES: Record<string, { border: string; bg: string }> = {
@@ -62,9 +63,9 @@ export default function MessageBubble({
   const busy = speechStatus === 'loading' || speechStatus === 'speaking';
   const canSpeak = !isUser && !isStreaming && !!onSpeak && content.trim().length > 0;
   const isAnnouncement = !!announcement;
-  const annStyle = isAnnouncement
-    ? ANNOUNCEMENT_STYLES[announcement.announcement_type] ?? DEFAULT_STYLE
-    : null;
+  // Display type: an alias such as routine_event shows as its base type.
+  const annType = isAnnouncement ? baseAnnouncementType(announcement.announcement_type) : '';
+  const annStyle = isAnnouncement ? ANNOUNCEMENT_STYLES[annType] ?? DEFAULT_STYLE : null;
 
   return (
     <div className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -114,7 +115,7 @@ export default function MessageBubble({
         )}
         {isAnnouncement && (
           <span className="text-[10px] text-content-muted px-1">
-            {announcement.announcement_type}
+            {annType}
           </span>
         )}
         {notice && !isUser && isStreaming && (

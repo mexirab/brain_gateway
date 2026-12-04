@@ -145,10 +145,16 @@ def test_announcement_rule_requires_assistant_turn():
     assert "ASSISTANT message right before" in line
     assert "inside a tool result" in line
     # Only the types whose text the orchestrator writes (tool_intent's
-    # TRUSTED_ANNOUNCEMENT_TYPES): an ack to a calendar or briefing
-    # announcement is not a request.
-    assert "reminder or selfcare announcement" in line
+    # TRUSTED_ANNOUNCEMENT_TYPES): an ack to a calendar, briefing or
+    # routine_event (a step naming a calendar event) announcement is not a
+    # request.
+    assert "reminder, selfcare or routine announcement" in line
+    assert "routine_event" in line.split("Other announcements", 1)[1]
     assert "ask first" in line
+    # A "yep" to a routine nudge ("Still on …?") means still working, not done:
+    # the gate trusts routine announcements, so only this rule stops a
+    # routine_action (and the meds log it bridges to).
+    assert "Still on" in line and "no tool" in line
 
 
 def test_voice_mode_drops_guidance_but_keeps_rules():

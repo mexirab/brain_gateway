@@ -2,6 +2,7 @@
 
 import { Volume2, CheckCircle, XCircle } from 'lucide-react';
 import { Card, ErrorState, Skeleton } from '@/components/ui';
+import { baseAnnouncementType } from '@/lib/announcement-types';
 import { useAnnouncementsCard } from '@/lib/hooks';
 
 const TYPE_COLORS: Record<string, string> = {
@@ -103,10 +104,10 @@ export default function AnnouncementHistoryCard() {
                 </span>
                 <span
                   className={`shrink-0 w-16 truncate ${
-                    TYPE_COLORS[a.announcement_type] || 'text-content-muted'
+                    TYPE_COLORS[baseAnnouncementType(a.announcement_type)] || 'text-content-muted'
                   }`}
                 >
-                  {a.announcement_type}
+                  {baseAnnouncementType(a.announcement_type)}
                 </span>
                 <span className="truncate flex-1" title={a.text}>
                   {a.text.length > 80 ? a.text.slice(0, 80) + '...' : a.text}

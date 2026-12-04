@@ -540,15 +540,33 @@ def recent_announcements() -> List[dict]:
 
 def announcement_index(rows: List[dict]) -> List[Tuple[str, str]]:
     """History rows as (word string of the text, recorded type — "" when
-    missing), worked out once for matching several turns."""
+    missing), worked out once for matching several turns. Keeps the rows'
+    order: newest first, as ``recent_announcements`` returns them."""
     return [(_words(str(row.get("text") or "")), str(row.get("announcement_type") or "")) for row in rows]
 
 
 def matching_announcement_types(text: str, index: List[Tuple[str, str]]) -> Set[str]:
     """The recorded type of every announcement in ``index`` that ``text``
-    matches (the matching ``closing_sentences`` uses)."""
+    matches (the matching ``closing_sentences`` uses). Text whose words are
+    exactly an announcement's (after the dashboard's label) takes only the
+    newest identical row's type: the same words said again carry nothing new
+    (a routine step spoken in a later session, after an earlier session typed
+    the same words ``routine_event``), and the newest is the one being replied
+    to. Text that holds an announcement among other words, or is part of one,
+    takes every such row's type, so a row never hides one with other words."""
     said = _words(text)
-    return {kind for announced, kind in index if _said_in_announcement(said, announced)}
+    label = _ANNOUNCEMENT_LABEL_RE.match(text or "")
+    whole = _words(text[label.end() :]) if label else said
+    kinds: Set[str] = set()
+    identical_seen = False
+    for announced, kind in index:
+        if announced == whole:
+            if not identical_seen and len(announced) >= _ANNOUNCEMENT_MIN_CHARS:
+                kinds.add(kind)
+            identical_seen = True
+        elif _said_in_announcement(said, announced):
+            kinds.add(kind)
+    return kinds
 
 
 def closing_sentences(assistant_text: str) -> List[str]:

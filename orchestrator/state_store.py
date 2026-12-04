@@ -1057,16 +1057,18 @@ def record_announcement(
 
 
 def get_announcement_history(limit: int = 50, announcement_type: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Get recent announcement history."""
+    """Get recent announcement history, newest first (insertion order breaks a
+    timestamp tie or a clock step back: the write-tool gate reads the newest
+    identical row)."""
     with get_db() as conn:
         if announcement_type:
             rows = conn.execute(
-                "SELECT * FROM announcement_history WHERE announcement_type = ? ORDER BY timestamp DESC LIMIT ?",
+                "SELECT * FROM announcement_history WHERE announcement_type = ? ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (announcement_type, limit),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM announcement_history ORDER BY timestamp DESC LIMIT ?",
+                "SELECT * FROM announcement_history ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
     return [dict(r) for r in rows]
