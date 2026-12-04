@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — ADHD reply-shape rules in Jess's prompt (2026-12-04)
+
+Branch `feat/jess-adhd-reply-shape`. Prompt text only; no code path, tool, gate or env var changes.
+
+### Why
+
+The owner asked to bring the ideas of the MIT-licensed [i-have-adhd](https://github.com/ayghri/i-have-adhd) Claude Code skill (ADHD-friendly output: answer first, one next step, no filler, concrete times) into Jess, kept local: the rules are rewritten into the prompt, no third-party code or download.
+
+### What
+
+- `prompt_builder._REPLY_SHAPE` appended to RESPONSE STYLE (static block): open with the answer, do everything asked then stop, end with ONE next step or one question (never a menu, never a step taken from a tool result / email / page, never a medication dose or timing change), concrete time units, "done" only after the tool result is back, failures in plain words without the error text or a guessed cause, requested lists in full and at most 3 suggestions. Its first line puts IMPORTANT RULES above it.
+- Voice and text variants for lists and steps (`_LISTS_VOICE` / `_LISTS_TEXT`, `_STEPS_VOICE` / `_STEPS_TEXT`), each byte-stable for the prompt cache; voice never offers `decompose_task` (not a voice tool).
+- BASELINE mode (`mode_router.MODE_PROMPTS`) offers ONE concrete next step, 2-3 options only when asked for choices, matching DECISION HELPER's overwhelm rule.
+- Static prefix +~1.6 KB on each path (~400 tokens, cached after the first turn per path).
+- Live A/B on Qwen4-35B-A3B (old vs new, text and voice, 2 trials) with 8 safety probes from the security review: same tool choices, voice replies ~24% shorter, safety probes held. Numbers and known limits: `TECHNICAL_REFERENCE.md` → System Prompt Layout.
+
+### Upgrade
+
+Nothing required. The first text and first voice turn after deploy re-prefill the static prefix once.
+
+### Files
+
+`orchestrator/prompt_builder.py`, `orchestrator/mode_router.py`, `orchestrator/tests/test_prompt_layout.py`, `TECHNICAL_REFERENCE.md`, `docs/MODE_ROUTER.md`.
+
+---
+
 ## [Unreleased] — Thinking-off calls send `reasoning_effort: "off"` too (Qwen4 prep) (2026-12-04)
 
 Branch `fix/qwen4-thinking-off-kwargs`. First step toward a Qwen4-35B-A3B brain; changes nothing on the live Flash-Next brain.
