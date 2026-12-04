@@ -186,15 +186,25 @@ Add `start_routine`, `routine_action` to `TERMINAL_TOOLS`.
 First step:     "{Greeting}, Nadim. First up: {label}. Let me know when you're done."
                 (Greeting = Morning 04:00-11:59 / Afternoon 12:00-16:59 / Evening otherwise,
                  chosen by _greeting_word(hour) in routine_manager.py)
+Late first step:"{Greeting}, {name}. You're running a bit behind — {event} is coming up. First up: {label}. That's the priority."
+                (fallback_label replaces label when the buffer is under the step's fallback_threshold_minutes)
 Middle step:    "Got it. Next: {label}."
-Middle + time:  "Nice. {label} next. About {buffer} minutes before {event}."
-Late + fallback:"Running behind. {fallback_label} — need to be ready by {time}."
+Middle + event: "Got it. About {buffer} minutes until {event}. Next: {label}."   (event within 4 h)
 Last step:      "Almost done. Last thing: {label}."
 Nudge 1:        "Still on {label}? No pressure, just checking."
 Nudge 2:        "Still working on {label}? Take your time, or say 'skip'."
-Nudge 3:        "I'll skip {label} in a couple minutes unless you say otherwise."
-Complete:       "Morning routine done. {calendar_summary}. Have a good one."
+Nudge 3:        "I'll move past {label} soon unless you say otherwise."
+Complete:       "{display_name} done. All steps complete. {calendar_summary} Have a good one."
 ```
+
+### Announcement types and the write-tool gate
+
+The routine's announcements use two types (`routine_manager.ROUTINE` / `ROUTINE_EVENT`), both spoken, routed and counted as `routine` (`voice_style.ANNOUNCEMENT_TYPE_ALIASES`; no Settings row of its own):
+
+- `routine_event`: the text reads out a calendar event's title (late first step, middle step with an event ahead, a wrap-up listing events), and everything the same session says after it (`_session_type`: the title stays in the chat history the model reads). Anyone who sends an invite writes those titles, so the write-tool gate judges a reply to it: a bare "okay" / "took it" costs one "yes"; "done" / "next" / "skip" still advance the routine.
+- `routine`: every other step, nudge and pause / resume / stop line in a session that hasn't named an event. Labels come from the user's own routine config, so "okay" / "took it" after one runs with no question (the ANNOUNCEMENT ACKNOWLEDGMENTS prompt rule sends it to `routine_action`; a "yep" to a "Still on …?" nudge means still working).
+
+The middle step with an event puts the event before "Next:" so the plain step's words are never part of an earlier event version (the gate matches a chat turn to every recent announcement that contains it). Exempting `routine_action` from the gate instead would reopen the fake-meds attack: on a meds step, "done" logs medication through the selfcare bridge. Detail: `TECHNICAL_REFERENCE.md` → Write-tool gate.
 
 ### No Always-On Mic Required
 

@@ -27,12 +27,17 @@ announced - calendar]: …"), and the system prompt tells the model a short
 morning briefing, turned the user's "okay" into ``selfcare_log``. Every
 assistant turn since the user's previous message is read
 (``outside_announcement``): its type is the one in the dashboard's label plus
-the recorded type of each recent announcement its text matches, and any type
-outside ``TRUSTED_ANNOUNCEMENT_TYPES`` (calendar, briefing, ambient, routine,
-manual, email, an unknown or missing one) makes the turn strict. Reminder and
-selfcare announcements, whose text the orchestrator writes from the user's own
-data, keep "okay" / "took it" unjudged. Worked out on the turn's first gated
-call only.
+the recorded type of each recent announcement its text matches (an exact
+repeat of an announcement's words takes only the newest identical row's type,
+``ha_intent.matching_announcement_types``), and any type
+outside ``TRUSTED_ANNOUNCEMENT_TYPES`` (calendar, briefing, ambient,
+routine_event, manual, email, an unknown or missing one) makes the turn
+strict. Reminder, selfcare and plain routine announcements, whose text the
+orchestrator writes from the user's own data and config, keep "okay" / "took
+it" unjudged; a routine step that names the next calendar event, and
+everything that routine session says after it, is announced as
+``routine_event`` instead (``routine_manager._session_type``). Worked out on
+the turn's first gated call only.
 
 On every other turn nothing changes, so "remind me at 5" or "remember my
 sister is Sara" can't be refused. The exception is ``look_it_up``: its URL
@@ -125,9 +130,20 @@ tool at all; it is counted as ``confirmed_next_turn``). Known limits:
   (nothing said in between) costs one "yes"; so does the yes to an offer
   inside a calendar or briefing announcement (never Jess asking, as in
   ``ha_intent``);
-- "routine" counts as outside text (a step can name the next calendar
-  event), so after a routine step "okay" / "took it" / "yep" cost a "yes";
-  step answers ("done", "next", "got it", "finished") still advance it;
+- after a routine step that names the next calendar event (``routine_event``:
+  the first step when running late, a middle step with an event in the next
+  four hours, a wrap-up listing the day's events), and after anything the
+  same routine session says later (the title stays in the history the model
+  reads), "okay" / "took it" / "yep" cost a "yes"; step answers ("done",
+  "next", "got it", "finished") still advance it. Outside a routine session
+  an answered title still counts only until the user's reply (above). An
+  unlabelled plain step whose text is part of a recent ``routine_event``
+  announcement counts as one too (a labelled one is judged by its label):
+  ``routine_manager`` words the event version so it doesn't contain the plain
+  one, but an event title that itself holds the plain step's words makes that
+  plain step strict (fails safe). An exact repeat of a plain step takes only
+  the newest identical row's type, so yesterday's ``routine_event`` copy
+  doesn't make today's calm routine strict;
 - a trusted announcement reads back text the user or a gated write stored: a
   reminder set from a mail, asked for in the user's words, speaks the mail's
   words later; a meal-plan cooking reminder names recipes the planner wrote
@@ -190,21 +206,23 @@ TRUSTED_RESULT_TOOLS = ha_intent.TRUSTED_RESULT_TOOLS | frozenset({"calculate", 
 # orchestrator writes from the user's own data: reminder text the user set (or
 # a gated write stored), selfcare nudges, focus sprints (the task the user
 # named), progress counts, the welcome-home count, the interrupt check-in (the
-# user's own bookmark), budget and temperature numbers. A short "okay" right
+# user's own bookmark), routine steps, nudges and wrap-ups without a calendar
+# title (labels from the user's routine config), budget and temperature
+# numbers. A short "okay" right
 # after one of these is how the user acknowledges it (prompt_builder's
 # ANNOUNCEMENT ACKNOWLEDGMENTS rule), so it stays unjudged. An allow-list: an
 # unknown or unreadable type counts as outside text.
 TRUSTED_ANNOUNCEMENT_TYPES = frozenset(
-    {"reminder", "selfcare", "focus", "progress", "greeting", "interrupt", "finance", "temperature"}
+    {"reminder", "selfcare", "focus", "progress", "greeting", "interrupt", "routine", "finance", "temperature"}
 )
 # The types that read out someone else's text: calendar, briefing, ambient and
-# routine (event titles and locations, written by anyone who sends an
+# routine_event (event titles and locations, written by anyone who sends an
 # invite), manual (whatever a bearer caller of /api/announce sends), voice_reply
 # (the model's reply on a satellite, which can carry a mail or a web page), and
 # email (today only the weekly finance summary, but the name invites a mail
 # digest). A test fails when a type in the code is in neither set.
 UNTRUSTED_ANNOUNCEMENT_TYPES = frozenset(
-    {"calendar", "briefing", "ambient", "routine", "manual", "voice_reply", "email"}
+    {"calendar", "briefing", "ambient", "routine_event", "manual", "voice_reply", "email"}
 )
 
 MEMORY = "memory"

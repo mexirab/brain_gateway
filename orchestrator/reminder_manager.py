@@ -20,7 +20,7 @@ import httpx
 from orchestrator import state_store
 from orchestrator.bearer_auth import is_public_segment
 from orchestrator.user_profile import get_profile
-from orchestrator.voice_style import style_for_announcement
+from orchestrator.voice_style import base_announcement_type, style_for_announcement
 
 logger = logging.getLogger(__name__)
 
@@ -638,7 +638,7 @@ def _count_suppressed(announcement_type: str, reason: str) -> None:
     try:
         from orchestrator.metrics import ANNOUNCE_SUPPRESSED_TOTAL
 
-        ANNOUNCE_SUPPRESSED_TOTAL.labels(type=announcement_type, reason=reason).inc()
+        ANNOUNCE_SUPPRESSED_TOTAL.labels(type=base_announcement_type(announcement_type), reason=reason).inc()
     except Exception:  # noqa: BLE001
         pass
 
@@ -647,7 +647,7 @@ def _count_fallback(announcement_type: str) -> None:
     try:
         from orchestrator.metrics import ANNOUNCE_FALLBACK_TOTAL
 
-        ANNOUNCE_FALLBACK_TOTAL.labels(type=announcement_type).inc()
+        ANNOUNCE_FALLBACK_TOTAL.labels(type=base_announcement_type(announcement_type)).inc()
     except Exception:  # noqa: BLE001
         pass
 
@@ -662,7 +662,9 @@ def _record_announcement(
     *,
     persist: bool = True,
 ) -> None:
-    """Record announcement to DB (unless persist=False) and metrics (fire-and-forget)."""
+    """Record announcement to DB (unless persist=False) and metrics (fire-and-forget).
+    The DB row keeps the exact type (the write-tool gate reads it); the metric
+    counts an alias type as its base ("routine_event" → "routine")."""
     try:
         if persist:
             state_store.record_announcement(
@@ -682,7 +684,7 @@ def _record_announcement(
         # Sanitize speaker label to prevent Prometheus cardinality explosion from untrusted input
         safe_speaker = re.sub(r"[^a-zA-Z0-9_:.\-]", "_", speaker or "none")[:50]
         TTS_ANNOUNCEMENTS_TOTAL.labels(
-            type=announcement_type,
+            type=base_announcement_type(announcement_type),
             speaker=safe_speaker,
             success="true" if success else "false",
         ).inc()
