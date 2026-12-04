@@ -125,7 +125,7 @@ The files you'll touch most often, with the rule to know before editing each. Ev
 | `orchestrator/background_jobs.py` | Re-export facade; job code lives in `jobs_<domain>.py` |
 | `orchestrator/calendar_sources.py` | THE calendar read/write path (CalDAV + Exchange push + Google, reports `failed_sources`). `docs/CALENDAR.md` |
 | `orchestrator/ha_guard.py` | THE guard for every user/model-steerable HA call (chat tool, NLP/fast path, `/api/ha/command`). Internal callers bypass it |
-| `orchestrator/ha_intent.py` | "Did the user ask?" gate on the chat model's `home_assistant` calls only. Module docstring = rules + known limits |
+| `orchestrator/ha_intent.py` + `tool_intent.py` | "Did the user ask?" gates: every `home_assistant` call; other writes after untrusted content in the turn, and `look_it_up` URLs. A new tool must be classified in `tool_intent` (CI test). Docstrings = rules + known limits |
 | `orchestrator/brain_slot.py` | Who gets the single brain slot (`--parallel 1`): chat always first; background idle-waits also treat a coder request as busy (`coder_busy()`) |
 | `orchestrator/actual_client.py` + `finance_manager.py` | Read-only Actual Budget sync → `finance.db`. `actual_client` docstring defines spending + the SQL confinement: read it before changing either or bumping `actualpy`. Mass-delete guard: comments above `MASS_DELETE_MIN_ROWS` |
 | `orchestrator/research_helper.py` | `look_it_up` helper. Module docstring is the authoritative security story |

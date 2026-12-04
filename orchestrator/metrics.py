@@ -1968,6 +1968,66 @@ for _r in ("blocked", "shadow"):
     for _v in ("none", "untrusted_content"):
         HA_INTENT_DECISION.labels(result=_r, via=_v)
 
+# Write-tool gate (tool_intent): decisions on gated write calls made after
+# someone else's text (web page, mail, document, sheet, photo, memory) was read
+# this turn, plus look_it_up questions carrying a URL (every turn). result:
+# allowed | blocked | shadow (TOOL_INTENT_GATE=shadow: would block, executed
+# anyway). via (allowed): request (the user's own words ask for that kind of
+# change) | confirmed (a yes to Jess's own question about it, on a judged
+# turn) | confirmed_next_turn (the same yes on a turn the gate didn't judge —
+# how a refusal usually ends; also counts offers Jess made on her own) |
+# user_url (every look_it_up URL is in the user's message); via
+# (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
+# blocks = the gate cost the user a question. The tool tuple must match
+# tool_intent.GATED_TOOLS (test).
+TOOL_INTENT_TOOLS = (
+    "update_memory",
+    "document_vault",
+    "brain_dump",
+    "update_data",
+    "decompose_task",
+    "bookmark_context",
+    "start_focus",
+    "set_reminder",
+    "cancel_reminder",
+    "create_calendar_event",
+    "sleep_mode",
+    "selfcare_log",
+    "log_meal",
+    "routine_action",
+    "helios_power",
+    "shopping_list",
+    "add_task",
+    "complete_task",
+    "drop_task",
+    "pantry",
+    "meal_plan",
+    "spreadsheet",
+    "workout_setup",
+    "modify_workout",
+    "log_set",
+)
+TOOL_INTENT_DECISION = Counter(
+    "bgw_tool_intent_decision_total",
+    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs)",
+    ["tool", "result", "via"],
+)
+for _t in TOOL_INTENT_TOOLS:
+    for _v in ("request", "confirmed", "confirmed_next_turn"):
+        TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via=_v)
+    for _r in ("blocked", "shadow"):
+        TOOL_INTENT_DECISION.labels(tool=_t, result=_r, via="untrusted_content")
+TOOL_INTENT_DECISION.labels(tool="look_it_up", result="allowed", via="user_url")
+for _r in ("blocked", "shadow"):
+    TOOL_INTENT_DECISION.labels(tool="look_it_up", result=_r, via="foreign_url")
+# Chat turns in which the write-tool gate refused at least one call (enforce
+# only). The ToolIntentBlocked alert counts these, not calls: one round of
+# three refused calls is one event.
+TOOL_INTENT_BLOCKED_TURNS = Counter(
+    "bgw_tool_intent_blocked_turns_total",
+    "Chat turns in which the write-tool gate refused at least one call",
+)
+
 # ---------------------------------------------------------------------------
 # Document vault — photo name suggestion (routes_documents)
 # ---------------------------------------------------------------------------

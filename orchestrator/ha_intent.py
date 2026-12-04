@@ -463,6 +463,36 @@ def _is_affirmative(text: str) -> bool:
     return bool(words) and not _NEGATION_RE.search(words) and bool(_AFFIRMATIVE_RE.match(words))
 
 
+# Public text helpers, shared with the write-tool gate (``tool_intent``). That
+# module only reads text with them; it never calls Home Assistant.
+
+
+def lower_text(text: str) -> str:
+    """NFKC-normalised, lowercased, straight apostrophes, first ``_MAX_CHARS``."""
+    return _lower(text)
+
+
+def strip_howto(lowered: str) -> str:
+    """Drop how-to clauses ("how do I …", "tips for …") from lowered text."""
+    return _HOWTO_CLAUSE_RE.sub(" ", lowered)
+
+
+def word_string(text: str) -> str:
+    """Lowercase alphanumeric words joined by single spaces ("don't" → "don t")."""
+    return _words(text)
+
+
+def is_affirmative(text: str) -> bool:
+    """The whole message is a yes ("yes", "ok", "go ahead") with no negation."""
+    return _is_affirmative(text)
+
+
+def has_negation(text: str) -> bool:
+    """A no, not, don't, wait, cancel, later … anywhere in the text. Read on
+    the lowered text too: the word string turns "don't" into "don t"."""
+    return bool(_NEGATION_RE.search(_words(text)) or _NEGATION_RE.search(_lower(text)))
+
+
 def _is_announcement(text: str) -> bool:
     """An announcement resent as an assistant turn: labelled by the
     dashboard, or matching a recent spoken announcement. Fails towards True
@@ -486,14 +516,13 @@ def _is_announcement(text: str) -> bool:
     return False
 
 
-def _asks_about_device(assistant_text: str) -> bool:
-    """The assistant's message ENDS with its own question or offer about a
-    device: a control verb ("want me to turn it off?"), an action verb
-    governing a device word or name ("want me to resume playback?"), or a
-    device word with on/off ("want the lights off?"). Read from the end, with
-    quoted spans, readout lines and how-to clauses removed."""
+def closing_sentences(assistant_text: str) -> List[str]:
+    """The assistant message's own sentences, lowercased, when it ENDS with
+    its own question or offer (the last item); [] otherwise. Read from the
+    end, with quoted spans, readout lines and how-to clauses removed, closing
+    pleasantries skipped; a spoken announcement is never Jess asking."""
     if not assistant_text or not assistant_text.strip() or _is_announcement(assistant_text):
-        return False
+        return []
     text = _lower(assistant_text[-_MAX_CHARS:])
     text = _LIST_LINE_RE.sub(" ", text)
     for quoted in _QUOTED_RES:
@@ -504,10 +533,22 @@ def _asks_about_device(assistant_text: str) -> bool:
     while sentences and (not re.search(r"[a-z]", sentences[-1]) or _PLEASANTRY_RE.match(sentences[-1])):
         sentences.pop()
     if not sentences:
-        return False
+        return []
     ask = sentences[-1]
     if not (ask.rstrip("\"')]*_ ").endswith("?") or _OFFER_RE.search(ask)):
+        return []
+    return sentences
+
+
+def _asks_about_device(assistant_text: str) -> bool:
+    """The assistant's message ENDS with its own question or offer about a
+    device: a control verb ("want me to turn it off?"), an action verb
+    governing a device word or name ("want me to resume playback?"), or a
+    device word with on/off ("want the lights off?")."""
+    sentences = closing_sentences(assistant_text)
+    if not sentences:
         return False
+    ask = sentences[-1]
     if any(r.search(ask) for r in _VERB_RES) or _NOUN_ONOFF_RE.search(ask):
         return True
     words = _words(ask)

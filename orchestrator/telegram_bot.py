@@ -25,6 +25,9 @@ Security posture:
 - Replies are sent as plain text (no parse_mode): Telegram's Markdown parser
   rejects unbalanced entities, and LLM output regularly contains them; plain
   text can neither fail to send nor smuggle formatting-based spoofs.
+- Link previews are off on every reply and edit: otherwise Telegram's servers fetch
+  any URL in the text (including one the model copied out of a web page or
+  mail, carrying details in its query) and render the page's card.
 
 Conversation history is RAM-only by design (like task_decomposition): a
 rolling window per chat, cleared with /new. Durable memory lives in the
@@ -202,7 +205,13 @@ async def _send_text(
     chunks = _chunk_text(text) if text else [""]
     t0 = time.time()
     for i, chunk in enumerate(chunks):
-        payload: Dict[str, Any] = {"chat_id": chat_id, "text": chunk or "…"}
+        # No link previews: Telegram's servers would fetch any URL in a reply
+        # (one the model copied out of a page or mail) and show its card.
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": chunk or "…",
+            "link_preview_options": {"is_disabled": True},
+        }
         # Buttons only on the final chunk.
         if reply_markup and i == len(chunks) - 1:
             payload["reply_markup"] = reply_markup
@@ -842,7 +851,12 @@ async def _strip_buttons(client: httpx.AsyncClient, cb: Dict[str, Any], suffix: 
     await _tg_call(
         client,
         "editMessageText",
-        {"chat_id": chat_id, "message_id": message_id, "text": f"{original}\n\n{suffix}"},
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": f"{original}\n\n{suffix}",
+            "link_preview_options": {"is_disabled": True},
+        },
     )
 
 

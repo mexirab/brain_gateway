@@ -194,6 +194,13 @@ route:
         - alertname="WebSearchFailing"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # ToolIntentBlocked (write-tool gate) stays active until the refused
+    # turns age out of its 6h window: one burst would otherwise re-notify 4h
+    # later. Nothing was written when it fires — once a day is enough.
+    - matchers:
+        - alertname="ToolIntentBlocked"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
     # Helios unreachable with stale/unknown plug reads: the outage detector is
     # blind, a config or HA fix — once a day is enough.
     - matchers:

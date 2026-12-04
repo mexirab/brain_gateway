@@ -703,6 +703,25 @@ groups:
           summary: "Jess tried device changes nobody asked for (blocked)"
           description: "{{ $value | humanize }} home_assistant call(s) refused in 6h because the user's message showed no device intent. Nothing was changed. Check Loki for 'Blocked unrequested home_assistant call' (domain/entity only) and bgw_ha_intent_decision_total: blocked{via=none} rising after a brain change = the model acts unasked (check voice thinking); allowed{via=confirmed} rising alongside = real requests being refused, the user had to say yes (ha_intent detector miss). HA_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
 
+      # The write-tool gate (orchestrator/tool_intent.py) refused chat-model
+      # writes (memory, reminders, calendar, lists, tasks, meds, pantry,
+      # sheets, focus, bookmarks, routines, workouts, Helios sleep) after a
+      # page / mail / document / photo / memory was read in the same turn, or
+      # a look_it_up URL the user never wrote. Nothing was saved or fetched —
+      # the gate worked — but refusals in two separate turns within 6h mean
+      # either content keeps trying to steer Jess (injection) or the detector
+      # misses real requests. Counts turns, not calls (one round of three
+      # refused calls is one event). Quiet tier with a 24h repeat, not the
+      # self-investigator: the log lines carry no user text.
+      - alert: ToolIntentBlocked
+        expr: sum(increase(bgw_tool_intent_blocked_turns_total[6h])) >= 2
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "Jess tried writes nobody asked for after reading outside content (blocked)"
+          description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
+
   # ===========================================================================
   # Self-Hosted App Server (Jupiter)
   # ===========================================================================

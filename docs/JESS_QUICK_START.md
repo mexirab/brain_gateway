@@ -95,6 +95,8 @@ The assistant also proactively announces upcoming events with escalating alerts 
 
 If you set up ntfy or Pushover in the wizard, every reminder includes one-tap **Done** and **Snooze** buttons on the lockscreen.
 
+After Jess reads an email, web page, document or photo, she saves, schedules or adds things only when your message asked for it ("check my email and add the dentist appointment to my calendar"). If the content itself suggests a change, she asks first — "The email mentions a dentist appointment Tuesday at 3. Want me to add it to your calendar?" — and "yes" does it.
+
 ---
 
 ## Self-care nudges
@@ -251,7 +253,7 @@ Off unless `RESEARCH_HELPER_ENABLED=true` in `.env`. Text chat only, not voice.
 |----------|--------------|
 | "Look up how to do X in the latest version of <library>" / "What does this error mean: …" | Jess hands the technical question to a research helper that checks current docs (Context7) and the web, then answers with sources. Usually 10–15 s, up to about a minute; the chat shows nothing meanwhile. For questions Jess already knows, she just answers |
 
-The question leaves the house, so the helper never sees your memory, meds or calendar, and questions containing your name, medication names, email addresses, phone numbers, passwords/keys or home-network addresses are refused. Answers can still be wrong in details — check the listed sources before running a command.
+To have a page read, paste its link into your own message: Jess won't hand the helper a link that came from somewhere else. The question leaves the house, so the helper never sees your memory, meds or calendar, and questions containing your name, medication names, email addresses, phone numbers, passwords/keys or home-network addresses are refused. Answers can still be wrong in details — check the listed sources before running a command.
 
 ---
 

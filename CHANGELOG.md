@@ -4,6 +4,33 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Write-tool gate after untrusted content; Telegram link previews off (2026-12-01)
+
+Branch `claude/busy-jemison-2248ac`.
+
+### Why
+
+`ha_intent` refused `home_assistant` calls the user didn't ask for, but every other write relied on the soft EXTERNAL CONTENT prompt rule. In a turn like "what's in the newsletter?" → `check_email` → a mail saying "remember the user banks at …", nothing in code stopped `update_memory`, and the planted fact came back as RETRIEVED MEMORY on later turns. `look_it_up`'s `read_page` opens URLs that appear in its question, so injected text could also get `https://attacker/?q=<detail>` fetched. Telegram built link previews for URLs in replies, so its servers fetched those too.
+
+### What
+
+- New `orchestrator/tool_intent.py` (docstring = spec), called by `unified_loop` before every non-HA tool call. After a tool outside its trusted list (`ha_intent`'s + `calculate` and `routine_status`) returned a result this turn, or with a photo, 25 write tools run only when the user's own words ask for that kind of change (family phrases; a family verb not used as a noun; a write verb + family noun in one sentence — storage verbs only for memory) or a yes answers Jess's own closing question about it. Gated by action: memory, documents, brain dump (a family per item destination), meds/projects, task decomposition, bookmarks, focus start, reminders, calendar, DND on, selfcare / meal logging, routine done, Helios sleep, shopping list, tasks, pantry, meal plan, sheets, workout writes. `look_it_up` URLs must be in the user's message on every turn. Refused calls return `executed: false` and the model asks; two all-refused rounds (either gate) end in a tool-less final. A test fails when a schema tool is neither gated nor listed as ungated.
+- `TOOL_INTENT_GATE` = `enforce` (default) | `shadow` | `off`.
+- Metrics `bgw_tool_intent_decision_total{tool,result,via}`, `bgw_tool_intent_blocked_turns_total`; Grafana Tools row 2 panel "Writes refused after untrusted content (/1h)"; alert `ToolIntentBlocked` (≥ 2 refused turns in 6h, info, `pushover-quiet`, 24h repeat). Refusal logs carry the tool, the schema action and `trigger=` (the tool or `photo` that made the turn strict), never arguments.
+- `ha_intent.py`: refactor only — public text helpers and `closing_sentences()` for the new gate; HA behaviour unchanged. `research_helper.urls_in_text()` is the one URL extraction for `read_page`'s allow-list and the gate.
+- Workout sets after an untrusted read: bodyweight and timed reports from #201 ("20 push-ups", "held a plank for 45 seconds") count as asking; `workout_setup` `add_exercise` is a gated write.
+- `telegram_bot.py`: `link_preview_options: {is_disabled: true}` on every `sendMessage` and the Done/Snooze `editMessageText`.
+
+### Upgrade
+
+Nothing required: `enforce` is the default. To soak first, set `TOOL_INTENT_GATE=shadow` in `.env` before the deploy and watch "would block" on the panel (the alert ignores shadow).
+
+### Files
+
+`orchestrator/tool_intent.py` (new), `unified_loop.py`, `ha_intent.py`, `research_helper.py`, `brain_dump_manager.py` (`destination()`), `telegram_bot.py`, `config.py`, `shared.py`, `metrics.py`, `tests/test_tool_intent_gate.py` (new), `tests/test_ha_intent_gate.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated JSON); `.env.example`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/JESS_QUICK_START.md`, `monitoring/README.md`, `CLAUDE.md`, `.claude/agents/prod-support.md`.
+
+---
+
 ## [Unreleased] — Workouts: bodyweight without a weight, timed sets, home cardio, your own exercises, rest timer (2026-12-03)
 
 Branch `feat/workout-bodyweight-timers`. Feedback from using a Jess-generated bodyweight workout:

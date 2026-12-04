@@ -12,7 +12,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from orchestrator import shared
+from orchestrator import shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
 from orchestrator.log_config import content_shape
 from orchestrator.metrics import (
@@ -780,7 +780,15 @@ async def run_unified_tool_loop(
     # turn, or the user's message carries a photo (its analysis is untrusted).
     untrusted_seen = _last_user_turn_has_photo(messages)
     ha_blocks = 0
-    ha_blocked_rounds = 0
+    # Other write tools after untrusted content, and look_it_up URLs
+    # (tool_intent): judged against the same user words, worked out lazily.
+    # Its own strict flag (a slightly longer trusted list) and the tool that
+    # set it (or "photo"), named in its refusal log.
+    tool_turn = tool_intent.TurnIntent(turn_user_text, turn_assistant_before)
+    write_untrusted = untrusted_seen
+    write_trigger = "photo" if untrusted_seen else "-"
+    tool_blocks = 0
+    blocked_rounds = 0
 
     # Iteration budget, separate from max_rounds: the empty-reply retry adds a
     # round instead of consuming one (an empty LAST round must not fall into
@@ -1093,8 +1101,10 @@ async def run_unified_tool_loop(
         # tool keeps the original strict sequential order.
         has_terminal = False
         # (call_id, tool_name, arguments, preset_result) — a preset result
-        # (unknown tool, unrequested device call) is returned without executing.
+        # (unknown tool, unrequested device call or write) is returned
+        # without executing.
         parsed_calls: List[Tuple[str, str, Any, Optional[str]]] = []
+        blocked_this_round = 0
         for tool_call in new_tool_calls:
             function = tool_call.get("function", {})
             tool_name = function.get("name", "")
@@ -1126,7 +1136,25 @@ async def run_unified_tool_loop(
                     ha_assessment, arguments, label, after_untrusted=untrusted_seen, first_block=ha_blocks == 0
                 ):
                     ha_blocks += 1
+                    blocked_this_round += 1
                     parsed_calls.append((call_id, tool_name, arguments, UNREQUESTED_RESULT))
+                    continue
+            else:
+                # A write after someone else's text was read this turn runs only
+                # if the user asked for that kind of change (tool_intent).
+                refusal = tool_intent.check_call(
+                    tool_turn,
+                    tool_name,
+                    arguments,
+                    label,
+                    after_untrusted=write_untrusted,
+                    first_block=tool_blocks == 0,
+                    trigger=write_trigger,
+                )
+                if refusal is not None:
+                    tool_blocks += 1
+                    blocked_this_round += 1
+                    parsed_calls.append((call_id, tool_name, arguments, refusal))
                     continue
 
             parsed_calls.append((call_id, tool_name, arguments, None))
@@ -1154,7 +1182,11 @@ async def run_unified_tool_loop(
             tool_results = [await _run_one(*pc) for pc in parsed_calls]
         if any(pc[3] is None and pc[1] not in TRUSTED_RESULT_TOOLS for pc in parsed_calls):
             untrusted_seen = True
-        blocked_this_round = sum(1 for pc in parsed_calls if pc[3] == UNREQUESTED_RESULT)
+        if not write_untrusted:
+            for pc in parsed_calls:
+                if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
+                    write_untrusted, write_trigger = True, pc[1]
+                    break
 
         # Add tool results to conversation
         # Use proper tool role messages if the model sent native tool_calls
@@ -1183,19 +1215,25 @@ async def run_unified_tool_loop(
                 }
             )
 
-        # Every call this round was a refused device call, and not for the
-        # first time: the model keeps trying instead of asking. End the turn
-        # with words (without tools) rather than burning rounds into the
-        # "ran into some complexity" apology.
+        # Every call this round was refused (a device call or a write nobody
+        # asked for), and not for the first time: the model keeps trying
+        # instead of asking. End the turn with words (without tools) rather
+        # than burning rounds into the "ran into some complexity" apology.
         if blocked_this_round and blocked_this_round == len(parsed_calls):
-            ha_blocked_rounds += 1
-            if ha_blocked_rounds >= 2:
-                logger.info("[%s] Device calls refused in %d rounds, forcing final response", label, ha_blocked_rounds)
-                return await _forced_final(
-                    "Nothing was changed on any device: the user didn't ask for that. Do NOT call any tools. "
-                    "Reply to the user's message; if a device change would help, ask first and name the device.",
-                    "Sorry, I couldn't finish that. Please try again.",
-                )
+            blocked_rounds += 1
+            if blocked_rounds >= 2:
+                logger.info("[%s] Calls refused in %d rounds, forcing final response", label, blocked_rounds)
+                if tool_blocks == 0:
+                    instruction = (
+                        "Nothing was changed on any device: the user didn't ask for that. Do NOT call any tools. "
+                        "Reply to the user's message; if a device change would help, ask first and name the device."
+                    )
+                else:
+                    instruction = (
+                        "Nothing was saved or changed: the user didn't ask for that. Do NOT call any tools. "
+                        "Reply to the user's message; if a change would help, ask first and name it."
+                    )
+                return await _forced_final(instruction, "Sorry, I couldn't finish that. Please try again.")
 
         # For terminal tools, allow one final round for natural language response
         # but prevent further tool calls

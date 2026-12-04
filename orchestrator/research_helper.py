@@ -18,7 +18,9 @@ The isolation is the point:
   prompt, and Jess's own tool list gains exactly one stable schema.
 - `read_page` may only open URLs this lookup's own search / docs results (or
   the question) produced — a hijacked helper can't be sent to an attacker's
-  URL to hand over the question. It only reaches public IPv4 addresses: every
+  URL to hand over the question. The chat loop's write-tool gate
+  (`tool_intent`) only lets a question through whose URLs the user wrote
+  (`urls_in_text`). It only reaches public IPv4 addresses: every
   hop's DNS answer must be globally routable and the connection is pinned to
   the checked IP, so a page can't redirect it onto the LAN / tailnet /
   loopback. Bodies are read raw with at most one gzip/deflate layer decoded
@@ -251,6 +253,23 @@ def _allow(state: _Lookup, url: str) -> None:
 
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+_TRAILING_URL_PUNCT = ".,;:!?"
+
+
+def urls_in_text(text: str, *, strip_trailing_punct: bool = False) -> Set[str]:
+    """Normalised http(s) URLs written in ``text``: what a question lets
+    ``read_page`` open (``_run``), and what the write-tool gate
+    (``tool_intent``) compares against the user's own message. Both pass
+    ``strip_trailing_punct`` ("see …/docs." → "…/docs"), so read_page opens
+    exactly what the gate approved."""
+    found: Set[str] = set()
+    # "Https://…" (phone auto-capitalisation) is the same URL.
+    text = re.sub(r"(?i)\bhttps?://", lambda m: m.group(0).lower(), text or "")
+    for raw in _URL_IN_TEXT_RE.findall(text):
+        norm = _norm_url(raw.rstrip(_TRAILING_URL_PUNCT) if strip_trailing_punct else raw)
+        if norm:
+            found.add(norm)
+    return found
 
 
 # ------------------------------------------------------------------ framing
@@ -842,8 +861,9 @@ async def _run(question: str, topic: Topic, stats: _RunStats) -> str:
     tool_names = _available_tools(topic)
     tools = [SOURCE_SCHEMAS[name] for name in tool_names]
     state = _Lookup()
-    for url in _URL_IN_TEXT_RE.findall(question):
-        _allow(state, url)
+    # The same reading the write-tool gate approved: read_page opens exactly
+    # the URLs the user wrote, trailing punctuation dropped.
+    state.allowed.update(urls_in_text(question, strip_trailing_punct=True))
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{topic.guidance}"},
         {"role": "user", "content": f"Question: {question}"},
