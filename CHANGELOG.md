@@ -4,6 +4,29 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pin opentelemetry below 1.46 (2026-12-04)
+
+Branch `fix/deploy-health-window`, shipped with the 90 s deploy health check below so the rebuild it triggers gets the wider window.
+
+### Why
+
+opentelemetry-api/-sdk 1.46.0, released 2026-12-04, moved the logs API to the public `opentelemetry.logs` (with `ProxyLoggerProvider` now under `opentelemetry.logs._internal`) and made `get_logger()` keyword-only after the name. FastAPI 0.165 decides whether telemetry is configured by comparing the provider against `opentelemetry._logs._internal.ProxyLoggerProvider`; after the move it takes the default, unconfigured provider for a real one, turns on per-request log telemetry, and calls `get_logger("fastapi", __version__, provider, …)` positionally. So with 1.46.0 every route raised `TypeError`: 1131 CI tests failed on a PR that changed no Python. The same fresh install with opentelemetry held at 1.45.x passes. The live image (fastapi 0.165.0, opentelemetry 1.45.2) was not affected, but any rebuild that re-resolved dependencies would have broken every route.
+
+### What
+
+- `orchestrator/requirements.txt`: `opentelemetry-api>=1.45.3,<1.46` and `opentelemetry-sdk>=1.45.3,<1.46` (transitive: the api through fastapi, anthropic and chromadb, the sdk through chromadb; our code does not import opentelemetry). The sdk and chromadb's OTLP exporter pin the api exactly, so the two lines hold the whole opentelemetry family. The floor skips GHSA-xcq7-p3pf-p88h (fixed in 1.45.1) and GHSA-mf5v-w3w3-f6cg (fixed in 1.45.2); neither parser runs here, since no tracer provider is configured.
+- Lift the cap together with the first fastapi release that supports 1.46. Once fastapi requires `>=1.46`, this cap quietly keeps fastapi on 0.165.x. Check by installing both in a throwaway container and running the route tests.
+
+### Upgrade
+
+The deploy rebuilds the orchestrator image (requirements changed), so every ranged dependency re-resolves to its newest allowed release, as in CI.
+
+### Files
+
+`orchestrator/requirements.txt`.
+
+---
+
 ## [Unreleased] — Deploy health check waits up to 90 s (2026-12-04)
 
 Branch `fix/deploy-health-window`. CI only.

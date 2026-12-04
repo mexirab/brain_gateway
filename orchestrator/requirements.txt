@@ -8,6 +8,19 @@ python-dotenv>=1.2,<2.0
 pydantic>=2.12,<3.0
 python-multipart>=0.0.18,<1.0
 pydantic-settings>=2.13,<3.0
+# Not imported by us: the api comes in through fastapi, anthropic and chromadb,
+# the sdk through chromadb. The sdk and chromadb's OTLP exporter pin the api
+# exactly, so this cap holds the whole family. 1.46.0 (2026-12-04) moved the
+# logs API to opentelemetry.logs: FastAPI 0.165 then mistakes the default
+# (unconfigured) logger provider for a real one and calls get_logger()
+# positionally on every request, which 1.46 rejects, so every route raised
+# TypeError (1131 CI tests failed). Floor 1.45.3: earlier releases have
+# GHSA-xcq7-p3pf-p88h and GHSA-mf5v-w3w3-f6cg. Lift the cap together with the
+# first fastapi release that supports 1.46 (once fastapi needs >=1.46 this cap
+# silently holds fastapi back); check by installing both in a throwaway
+# container and running the route tests.
+opentelemetry-api>=1.45.3,<1.46
+opentelemetry-sdk>=1.45.3,<1.46
 
 # AI/ML
 chromadb>=1.5,<2.0
