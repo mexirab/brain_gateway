@@ -60,6 +60,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from orchestrator import shared
+from orchestrator.json_depth import loads_bounded
 from orchestrator.metrics import (
     BACKGROUND_LLM_ERRORS,
     LLM_CALL_COUNT,
@@ -97,6 +98,8 @@ SOURCE_WALL_S = 15.0
 SOURCE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MAX_PAGE_BYTES = 300_000
 MAX_DOCS_BYTES = 1_000_000
+# Context7 replies and tool arguments nest ~5 deep; checked before json.loads (json_depth).
+MAX_JSON_DEPTH = 64
 MAX_REDIRECTS = 3
 _USER_AGENT = "Mozilla/5.0 (compatible; JessResearchHelper/1.0)"
 _TEXT_TYPES = ("text/html", "text/plain", "text/markdown", "application/xhtml+xml", "application/json")
@@ -572,6 +575,12 @@ def _format_context7(data: Any, state: _Lookup) -> str:
     return "\n\n".join(out)
 
 
+async def _parse_docs_json(body: bytes) -> Any:
+    """A Context7 body (≤ 1 MB, third-party), parsed in a worker thread: the
+    depth check is a Python loop that would otherwise hold the event loop."""
+    return await asyncio.to_thread(loads_bounded, body.decode("utf-8", errors="replace"), MAX_JSON_DEPTH)
+
+
 async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
     query = str(args.get("query") or "").strip()[:300]
     library = str(args.get("library") or "").strip()[:60]
@@ -603,7 +612,7 @@ async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
         # "nothing matched" vs "the endpoint is gone" (a retired API must not
         # look like "no docs" forever).
         try:
-            error = json.loads(body.decode("utf-8", errors="replace")).get("error")
+            error = (await _parse_docs_json(body)).get("error")
         except (ValueError, RecursionError, AttributeError):
             error = None
         if error in ("no_documentation_found", "library_not_found"):
@@ -618,7 +627,7 @@ async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
         _count_source("library_docs", "error")
         return _source_result(f"The docs search answered HTTP {status}.")
     try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
+        data = await _parse_docs_json(body)
     except (ValueError, RecursionError):
         _count_source("library_docs", "error")
         return _source_result("The docs search returned something unreadable.")
@@ -760,7 +769,7 @@ def _parse_args(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, str):
         return None
     try:
-        val = json.loads(raw or "{}")
+        val = loads_bounded(raw or "{}", MAX_JSON_DEPTH)
     except (ValueError, RecursionError):
         return None
     return val if isinstance(val, dict) else None

@@ -28,6 +28,7 @@ import respx
 
 from orchestrator import voice_match as vm
 from orchestrator.config import settings
+from orchestrator.tests._helpers import spy_json_loads
 
 RATE = vm.SAMPLE_RATE
 
@@ -475,12 +476,14 @@ def test_voiceprint_values_must_be_plain_numbers(tmp_path, values):
     assert e.value.reason == "voiceprints_invalid"
 
 
-def test_deeply_nested_voiceprint_file_is_invalid_not_a_crash(tmp_path):
+def test_deeply_nested_voiceprint_file_is_invalid_not_a_crash(tmp_path, monkeypatch):
+    spy = spy_json_loads(monkeypatch)
     path = tmp_path / "voiceprints.json"
     path.write_text("[" * 50_000 + "]" * 50_000)
     with pytest.raises(vm.VoiceMatchUnavailable) as e:
         vm.load_voiceprints(str(path))
     assert e.value.reason == "voiceprints_invalid"
+    assert not spy.saw("[" * 1000)  # refused before json.loads ran (json_depth)
 
 
 def test_nan_model_output_is_its_own_reason(tmp_path, monkeypatch):

@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient
 
 from orchestrator import brain_slot, coder_gate, shared, state_store, vision_handler
 from orchestrator.config import settings
+from orchestrator.tests._helpers import spy_json_loads
 
 GATE = "10.213.250.2"
 BOX = "10.213.250.140"
@@ -413,21 +414,25 @@ class TestSanitize:
         assert up["messages"][3]["tool_call_id"] == "c1"
 
     @pytest.mark.parametrize(
-        "arguments,expect",
+        "arguments,expect,parsed",
         [
-            ('{"path": "a.py", "content": "x"}', '{"path": "a.py", "content": "x"}'),
-            ("", "{}"),
-            ("[1, 2]", "{}"),
-            ("not json", "{}"),
-            ('{"a": ' * 40 + "1" + "}" * 40, "{}"),
-            ("[" * 100000 + "]" * 100000, "{}"),
+            ('{"path": "a.py", "content": "x"}', '{"path": "a.py", "content": "x"}', True),
+            ("", "{}", False),
+            ("[1, 2]", "{}", True),
+            ("not json", "{}", True),
+            ('{"a": ' * 40 + "1" + "}" * 40, "{}", False),
+            ("[" * 100000 + "]" * 100000, "{}", False),
         ],
         ids=["object", "empty", "list", "invalid", "deep", "bracket-bomb"],
     )
-    def test_tool_call_arguments_bounded(self, arguments, expect):
+    def test_tool_call_arguments_bounded(self, arguments, expect, parsed, monkeypatch):
+        spy = spy_json_loads(monkeypatch)
         call = {"id": "c", "type": "function", "function": {"name": "write_file", "arguments": arguments}}
         msgs = [{"role": "user", "content": "x"}, {"role": "assistant", "content": None, "tool_calls": [call]}]
         up, dropped = coder_gate.sanitize_request({"messages": msgs}, 4096)
+        # Too deep never reaches json.loads (json_depth), so the outcome
+        # doesn't hang on GC timing inside a deep parse (Python 3.11).
+        assert (arguments in spy.inputs) is parsed
         assert json.loads(up["messages"][1]["tool_calls"][0]["function"]["arguments"]) == json.loads(expect)
         assert ("bad_tool_arguments" in dropped) == (expect == "{}" and arguments != "")
 
@@ -1989,10 +1994,25 @@ class TestChatRoute:
         "content",
         [pytest.param(b"{not json", id="bad-json"), pytest.param(b"[" * 60000, id="deeply-nested")],
     )
-    def test_unparseable_body(self, app, content):
+    def test_unparseable_body(self, app, content, monkeypatch):
+        spy = spy_json_loads(monkeypatch)
         headers = {**_auth(_session_token()), "Content-Type": "application/json"}
         r = _box(app).post(coder_gate.GATE_CHAT_PATH, headers=headers, content=content)
         assert r.status_code == 400
+        # The deep body is refused before json.loads runs (json_depth); the bad one is parsed and fails.
+        assert spy.saw(content[:1000].decode()) is (content == b"{not json")
+
+    @pytest.mark.parametrize(("encoding", "depth"), [("utf-16-le", 30000), ("utf-32-le", 15000)])
+    def test_utf16_32_body_never_parsed_as_such(self, app, monkeypatch, encoding, depth):
+        # json.loads(bytes) would detect UTF-16/32 and nest `depth` deep. The
+        # route decodes as UTF-8 first: the NUL-laced text it parses fails at
+        # char 1, so the real guard here is "the raw bytes never reached the parser".
+        spy = spy_json_loads(monkeypatch)
+        body = ('["\u2241",' + "[" * depth).encode(encoding)
+        assert len(body) <= coder_gate.MAX_BODY_BYTES
+        headers = {**_auth(_session_token()), "Content-Type": "application/json"}
+        assert _box(app).post(coder_gate.GATE_CHAT_PATH, headers=headers, content=body).status_code == 400
+        assert not spy.saw("[" * 1000) and not spy.saw(("[" * 1000).encode(encoding))
 
     def test_empty_body_is_bad_json(self, app):
         r = _box(app).post(coder_gate.GATE_CHAT_PATH, headers=_auth(_session_token()), content=b"")
@@ -2180,6 +2200,11 @@ class TestSessions:
             "/api/coder/sessions", headers={**_auth(API_TOKEN), "Content-Type": "application/json"}, content=raw
         )
         assert r.status_code == 400
+
+    def test_deep_body_refused_unparsed(self, app, monkeypatch):
+        spy = spy_json_loads(monkeypatch)
+        assert _lan_post(app, raw=b"[" * 60000).status_code == 400
+        assert not spy.saw("[" * 1000)
 
     def test_needs_api_token(self, app):
         assert _lan(app).post("/api/coder/sessions", json={}).status_code == 401
