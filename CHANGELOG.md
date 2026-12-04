@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Deploy health check waits up to 90 s (2026-12-04)
+
+Branch `fix/deploy-health-window`. CI only.
+
+### Why
+
+The deploy of 5e9d5fe went red although it worked: the orchestrator took ~36 s to start (normally 13-21 s) because a blocking Google token refresh at startup stalled 14 s on Docker DNS forward timeouts to the router. The old check's last try, at ~35.6 s, missed it by half a second. The deploy of 2d4c32f (2026-11-23) went red the same way, from a ~160 s DNS stall on Hugging Face Hub calls at startup; no reasonable window covers that one, so the real fix is a startup with no internet calls (open PR #183 for the embedding load; the Google refresh is a follow-up).
+
+### What
+
+- `.github/workflows/ci.yml` → deploy job → Health check: 18 tries × 5 s (was 8), so each of the orchestrator and frontend gets ~90 s (longer if a port accepts and hangs). A service that stays down still fails the run, just later. On failure the step prints the container's state (status, restart count, start time; no logs, the run log is public). The `timeout-minutes` comment counts the health checks too.
+
+### Upgrade
+
+Nothing. This commit changes `ci.yml`, so an older run never catches it up: if its own deploy run shows as cancelled, re-run it (`docs/DEV.md` → CI and auto-deploy).
+
+### Files
+
+`.github/workflows/ci.yml`, `docs/DEV.md`, `docs/FRONTEND.md`.
+
+---
+
 ## [Unreleased] — ADHD reply-shape rules in Jess's prompt (2026-12-04)
 
 Branch `feat/jess-adhd-reply-shape`. Prompt text only; no code path, tool, gate or env var changes.

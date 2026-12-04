@@ -215,7 +215,8 @@ jobs:
       actions: read
     # Usually under 3 min; a requirements.txt change rebuilds the orchestrator's
     # pip layer and a frontend change runs a full Next.js build, plus up to
-    # ~4 min of SearXNG/Grist/Loki health waits. A hung step otherwise holds
+    # ~4 min of SearXNG/Grist/Loki health waits and ~3 min of final health
+    # checks (~6 min if both services hang). A hung step otherwise holds
     # the deploy-jupiter group, and every deploy pending behind it, for
     # GitHub's 360-min default. A timed-out deploy writes no marker, so a
     # re-run (or the next push's deploy) rebuilds the same changes; until then
@@ -564,21 +565,31 @@ jobs:
       - name: Health check
         run: |
           set -eu
-          # Retry each service briefly (a just-recreated container can take a
-          # few seconds to listen) and fail the deploy if either stays down.
+          # Retry each service (a just-recreated container takes a while to
+          # listen) and fail the deploy if either stays down. 18 tries, 5 s
+          # apart: ~90 s while the port refuses connections, longer if it
+          # accepts and hangs (each try also waits up to 5 s). Orchestrator
+          # startup is normally 13-21 s, but it makes internet calls that stall
+          # when Docker's DNS forwards time out: on 2026-12-04 a 14 s stall on
+          # the Google token refresh made it ~36 s, and the old 8-try window's
+          # last try missed it by half a second. (A ~160 s Hugging Face stall
+          # on 2026-11-23 is past any sane window: that fix is a startup with
+          # no internet calls.) On failure, print the container's state only
+          # (this log is public): still starting vs crash-looping.
           # 127.0.0.1, not localhost: ports may be published on IPv4 loopback
           # only, and localhost can resolve to ::1.
           wait_for() {
-            for _ in 1 2 3 4 5 6 7 8; do
+            for _ in $(seq 1 18); do
               if curl -sSf -m 5 -o /dev/null "$2"; then echo "$1 reachable"; return 0; fi
               sleep 5
             done
-            echo "::error::$1 not reachable at $2 after 40 s"
+            echo "::error::$1 not reachable at $2 after 18 tries (~90 s)"
+            docker inspect -f "$3: {{.State.Status}} restarts={{.RestartCount}} started={{.State.StartedAt}}" "$3" || true
             return 1
           }
           failed=0
-          wait_for orchestrator http://127.0.0.1:8888/health || failed=1
-          wait_for frontend http://127.0.0.1:3001 || failed=1
+          wait_for orchestrator http://127.0.0.1:8888/health brain-orchestrator || failed=1
+          wait_for frontend http://127.0.0.1:3001 brain-frontend || failed=1
           exit "$failed"
 
       # Coder box (docs/CODER.md), only while CODER_ENABLED is on (the launcher
