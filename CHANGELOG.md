@@ -4,6 +4,12 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Dead-man's switch: refuse deeply nested heartbeat bodies before parsing (2026-12-04)
+
+`monitoring/deadman/jupiter_deadman.py` now refuses a `/heartbeat` body nested more than 32 deep (`MAX_JSON_DEPTH`) before `json.loads` runs; it gets the same 400 / `bad_request` as other bad JSON. Catching `RecursionError` after the parse wasn't enough on Python 3.10/3.11: a garbage collection that starts deep inside the parser runs finalizers with no recursion headroom, so they fail as "Exception ignored" errors. That made `test_deeply_nested_body_is_a_bad_request` flake on CI (Python 3.11). The body is now decoded as UTF-8 before both the check and the parse (a UTF-16/32 body could hide its brackets from a byte-level check), so a non-UTF-8 body is a 400; Alertmanager sends UTF-8. A real Watchdog webhook nests 4 deep. Nothing to install: the switch is not on Saturn yet. Files: `monitoring/deadman/jupiter_deadman.py`, `orchestrator/tests/test_jupiter_deadman.py`.
+
+---
+
 ## [Unreleased] — Write-tool gate: plain routine steps are trusted again (2026-12-04)
 
 Branch `claude/routine-step-trusted`, built on the entry below (#204) and meant to ship with it or right after.

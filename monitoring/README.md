@@ -270,7 +270,7 @@ Every alert above is evaluated and delivered **on Jupiter**, so a whole-box or w
    3. `docker logs alertmanager --tail 100 2>&1 | grep -iE 'deadman|pushover'` (Alertmanager logs to stderr)
    4. `curl -s localhost:9093/metrics | grep 'notifications_failed_total{integration="pushover"'`
 
-   On Saturn, `journalctl -u jupiter-deadman -n 50` shows `rejected heartbeat (unauthorized|forbidden|not_watchdog)` when the token, the source address or the route is wrong.
+   On Saturn, `journalctl -u jupiter-deadman -n 50` shows `rejected heartbeat (unauthorized|forbidden|not_watchdog)` when the token, the source address or the route is wrong; `bad_request` (not UTF-8 JSON, no Content-Length, or nested more than 32 deep) and `too_large` (over 64 KiB) mean something other than Alertmanager is posting.
 
 **Planned downtime.** Stop the switch on Saturn first (`sudo systemctl stop jupiter-deadman`) and start it afterwards. Never silence `Watchdog` in Alertmanager: that stops the heartbeat and pages you, by design.
 
