@@ -322,9 +322,10 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 4. Check TTS is reachable from a container (it admits Docker networks only; a host-side curl times out): `docker exec brain-orchestrator python -c "import urllib.request as u; print(u.urlopen('http://host.docker.internal:8004/health', timeout=5).read())"` (VoxCPM2 on Jupiter, live). On Jupiter: `journalctl -u voxcpm-tts`, and `nvidia-smi --query-compute-apps=gpu_bus_id,pid,process_name,used_memory --format=csv` (only voxcpm on the voice card)
 
 ### "Calendar not working"
-1. Check Google auth token: health endpoint → `calendar.configured`
-2. Check token expiry: look for `[GOOGLE_AUTH] Token refreshed` in logs
-3. Manual test: `curl -s http://localhost:8888/api/calendar/today`
+1. Sources: health endpoint → `calendar.caldav|google|phone_sync` (`configured` + `last`); Google is read only while `CALENDAR_GOOGLE_ENABLED=true` (off live)
+2. Read failures: `bgw_calendar_source_fetch_total{source,result}`, alert `CalendarSourceFailing`
+3. Google token: `jess_google_token_refresh_success_timestamp_seconds` (weekly host cron, alert `GoogleTokenRefreshStale`); Loki WARNING `[GOOGLE_AUTH] Token refresh failed|timed out`. `[GOOGLE_AUTH] Token refreshed` appears at the first Google call after expiry, not at startup; its absence is normal
+4. Manual test: `curl -s http://localhost:8888/api/calendar/today`
 
 ### "Server closet is hot"
 1. Check `curl -s http://localhost:8888/api/temperatures`

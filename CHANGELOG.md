@@ -4,6 +4,34 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Google token refresh off the event loop (2026-12-04)
+
+Branch `fix/google-refresh-off-loop`. The real fix for the Google half of the slow startup that turned the 5e9d5fe deploy red (PR #208 only widens the deploy health check).
+
+### Why
+
+Google OAuth token refreshes ran synchronously on the orchestrator's asyncio event loop. Startup's `calendar_sources.get_calendar()` built the Google Calendar client even with `CALENDAR_GOOGLE_ENABLED=false` (the live setting), and building it called `google_auth.get_credentials()`, which did a blocking `creds.refresh()` (google-auth's HTTP timeout is 120 s, and the DNS lookup isn't covered by it). On 2026-12-04 a slow DNS answer for `oauth2.googleapis.com` froze startup for 14 s (startup ~36 s instead of 13-21 s). Gmail's async `_get` and the lazy `get_gmail_client()` constructor refreshed on the loop the same way, so an expired token could freeze every chat for as long as DNS hung.
+
+### What
+
+- `google_auth.load_credentials()` (was `get_credentials()`) reads the saved token from disk only. An expired token that carries a refresh token is returned as is; building a Calendar or Gmail client never touches the network.
+- New `google_auth.GoogleAuth` (one per client): `await headers()` refreshes an expired token in a worker thread (`asyncio.to_thread`) and waits at most `REFRESH_TIMEOUT_SECONDS` (15 s); google-auth's own per-request HTTP timeout is capped at 15 s too (`_BoundedRequest`). One refresh in flight per client: a caller that arrives while one runs (including one a timed-out caller left behind) joins it instead of starting another thread. A done callback reads every refresh's outcome, so a refresh that fails after all callers gave up is never logged by asyncio as "Task exception was never retrieved" (with Google's response text).
+- A timeout or a failed refresh raises `GoogleTokenError` (fixed text, exception type only, never Google's response body), which each caller already reports as a failure: `calendar_sources` marks the `google` source failed and still merges the others, Gmail tools and `read_email` reply "Gmail error: [google] token refresh …", `create_event` returns a failed `CalendarResponse`. Nothing raises out of startup. If the token can't be renewed mid-list, `list_messages` stops, counts the remaining emails as failed and replies with the token error, instead of waiting up to 15 s per email.
+- `calendar_sources.get_calendar()` builds the Google client only while `CALENDAR_GOOGLE_ENABLED` is on. With it off (live), nothing at startup reads or refreshes the Google token.
+- The token file is rewritten only when Google hands back a different refresh token (it normally doesn't), atomically (0600 temp file + `os.replace`), and never recreated after the operator removed it. Before, every startup refresh truncated and rewrote it in place.
+- Behavior change: a token that can't be renewed (revoked grant) used to make the client "not configured", so Google silently dropped out of the merged calendar and Gmail tools said "not configured". Now each request fails and is reported: "I couldn't reach your Google calendar", "Gmail error: [google] token refresh refused by Google (RefreshError); run google_setup.py if this keeps happening".
+- Logs: `[GOOGLE_AUTH] Token refreshed successfully in <s>` now appears at the first Google call after the token expires, not at startup. WARNINGs `[GOOGLE_AUTH] Token refresh failed after <s>: <Type>` (once per refresh, however many callers wait) and `Token refresh timed out after 15s` (per caller that gave up).
+
+### Upgrade
+
+Nothing required.
+
+### Files
+
+`orchestrator/google_auth.py`, `orchestrator/google_calendar.py`, `orchestrator/google_gmail.py`, `orchestrator/calendar_sources.py`, `orchestrator/tests/test_google_auth.py` (new), `orchestrator/tests/test_calendar_sources.py`, `orchestrator/tests/test_google_gmail.py`, `docs/GOOGLE_INTEGRATIONS.md`, `TECHNICAL_REFERENCE.md`, `.claude/agents/prod-support.md`.
+
+---
+
 ## [Unreleased] — Deep JSON refused before parsing, not caught after (2026-12-04)
 
 Branch `claude/vibrant-kilby-960978`. Test reliability; no change for well-formed input.
