@@ -2030,6 +2030,7 @@ TOOL_INTENT_TOOLS = (
     "workout_setup",
     "modify_workout",
     "log_set",
+    "make_media",
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
@@ -2100,6 +2101,50 @@ for _k in ("reminder", "selfcare"):
 INBOX_ITEMS_TOTAL.labels(kind="message")
 INBOX_RESOLVED_TOTAL.labels(kind="message", resolution="dismissed", via="dashboard")
 INBOX_RESOLVED_TOTAL.labels(kind="message", resolution="superseded", via="renewed")
+# kind="media" (make_media results) is dismiss-only too.
+INBOX_ITEMS_TOTAL.labels(kind="media")
+INBOX_RESOLVED_TOTAL.labels(kind="media", resolution="dismissed", via="dashboard")
+
+# -- Pictures + videos (media_maker.py, `make_media`) -------------------------
+# kind: picture | video
+# outcome: started | done | timeout (past its deadline on the ComfyUI box) |
+#   lost (ComfyUI forgot it: restarted) | error (ComfyUI reported an error) |
+#   bad_file (no / oversized / wrong-type output) | unreachable (couldn't queue) |
+#   rejected (ComfyUI refused the graph, e.g. a model file named in .env is missing)
+MEDIA_JOBS_TOTAL = Counter(
+    "bgw_media_jobs_total",
+    "make_media jobs by outcome",
+    # kind: picture | video (unknown: a bad kind argument)
+    # outcome: started | done                      (a job)
+    #          timeout | lost | error | bad_file    (a started job that failed)
+    #          unreachable | rejected | rejected_models   (ComfyUI didn't take it)
+    #          busy | no_photo | unsafe | invalid | off   (refused before asking ComfyUI)
+    ["kind", "outcome"],
+)
+for _k in ("picture", "video"):
+    for _o in (
+        "started",
+        "done",
+        "timeout",
+        "lost",
+        "error",
+        "bad_file",
+        "unreachable",
+        "rejected",
+        "rejected_models",
+        "busy",
+        "no_photo",
+        "unsafe",
+        "invalid",
+        "off",
+    ):
+        MEDIA_JOBS_TOTAL.labels(kind=_k, outcome=_o)
+MEDIA_JOB_SECONDS = Histogram(
+    "bgw_media_job_duration_seconds",
+    "make_media job time from queueing to the file being in Jess's store (includes ComfyUI queue wait)",
+    ["kind"],
+    buckets=(30, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
+)
 
 # Web Push (orchestrator/webpush_manager.py).
 # result: ok | gone (404/410, row deleted) | auth (401/403 — VAPID key changed) |

@@ -10841,7 +10841,7 @@
     },
     {
       "type": "row",
-      "title": "Coder Box (jess-coder)",
+      "title": "Pictures + Videos (make_media)",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -10851,6 +10851,203 @@
         "y": 308
       },
       "id": 141
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs by Kind / Outcome (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, outcome) (increase(bgw_media_jobs_total[24h])) > 0",
+          "legendFormat": "{{kind}} {{outcome}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "started/done = jobs; timeout/lost/error/bad_file = a started job that failed; unreachable/rejected/rejected_models = ComfyUI didn't take it (rejected_models: a model file named in .env is missing on the box); busy/no_photo/unsafe/invalid/off = refused before the box. No data = COMFYUI_ENABLED is off or nothing was asked for.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 309
+      },
+      "id": 142
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue \u2192 Stored p50 / p95 (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "{{kind}} p50",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "{{kind}} p95",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Measured on the 3090 with an idle queue: picture ~1 min, video 1 s ~2 min, 5 s ~11 min. Deadlines: picture 20 min, video 60 min (then outcome=timeout).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 309
+      },
+      "id": 143
+    },
+    {
+      "type": "row",
+      "title": "Coder Box (jess-coder)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 317
+      },
+      "id": 144
     },
     {
       "type": "timeseries",
@@ -10934,9 +11131,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 309
+        "y": 318
       },
-      "id": 142
+      "id": 145
     },
     {
       "type": "timeseries",
@@ -11031,9 +11228,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 309
+        "y": 318
       },
-      "id": 143
+      "id": 146
     },
     {
       "type": "timeseries",
@@ -11140,9 +11337,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 309
+        "y": 318
       },
-      "id": 144
+      "id": 147
     },
     {
       "type": "timeseries",
@@ -11225,9 +11422,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 309
+        "y": 318
       },
-      "id": 145
+      "id": 148
     },
     {
       "type": "stat",
@@ -11307,9 +11504,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 309
+        "y": 318
       },
-      "id": 146
+      "id": 149
     },
     {
       "type": "timeseries",
@@ -11405,9 +11602,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 317
+        "y": 326
       },
-      "id": 147
+      "id": 150
     },
     {
       "type": "timeseries",
@@ -11491,9 +11688,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 317
+        "y": 326
       },
-      "id": 148
+      "id": 151
     },
     {
       "type": "stat",
@@ -11559,9 +11756,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 317
+        "y": 326
       },
-      "id": 149
+      "id": 152
     },
     {
       "type": "row",
@@ -11572,9 +11769,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 325
+        "y": 334
       },
-      "id": 150
+      "id": 153
     },
     {
       "type": "timeseries",
@@ -11670,9 +11867,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 326
+        "y": 335
       },
-      "id": 151
+      "id": 154
     },
     {
       "type": "timeseries",
@@ -11755,9 +11952,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 326
+        "y": 335
       },
-      "id": 152
+      "id": 155
     },
     {
       "type": "timeseries",
@@ -11841,9 +12038,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 326
+        "y": 335
       },
-      "id": 153
+      "id": 156
     },
     {
       "type": "timeseries",
@@ -11939,9 +12136,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 334
+        "y": 343
       },
-      "id": 154
+      "id": 157
     },
     {
       "type": "timeseries",
@@ -12025,9 +12222,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 334
+        "y": 343
       },
-      "id": 155
+      "id": 158
     },
     {
       "type": "timeseries",
@@ -12123,9 +12320,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 334
+        "y": 343
       },
-      "id": 156
+      "id": 159
     },
     {
       "type": "timeseries",
@@ -12209,9 +12406,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 342
+        "y": 351
       },
-      "id": 157
+      "id": 160
     },
     {
       "type": "timeseries",
@@ -12295,9 +12492,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 342
+        "y": 351
       },
-      "id": 158
+      "id": 161
     },
     {
       "type": "timeseries",
@@ -12393,9 +12590,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 350
+        "y": 359
       },
-      "id": 159
+      "id": 162
     },
     {
       "type": "timeseries",
@@ -12503,9 +12700,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 350
+        "y": 359
       },
-      "id": 160
+      "id": 163
     },
     {
       "type": "row",
@@ -12516,9 +12713,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 358
+        "y": 367
       },
-      "id": 161
+      "id": 164
     },
     {
       "type": "timeseries",
@@ -12601,9 +12798,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 359
+        "y": 368
       },
-      "id": 162
+      "id": 165
     },
     {
       "type": "timeseries",
@@ -12687,9 +12884,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 359
+        "y": 368
       },
-      "id": 163
+      "id": 166
     },
     {
       "type": "timeseries",
@@ -12773,9 +12970,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 359
+        "y": 368
       },
-      "id": 164
+      "id": 167
     },
     {
       "type": "row",
@@ -12786,9 +12983,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 367
+        "y": 376
       },
-      "id": 165
+      "id": 168
     },
     {
       "type": "stat",
@@ -12854,9 +13051,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 368
+        "y": 377
       },
-      "id": 166
+      "id": 169
     },
     {
       "type": "stat",
@@ -12922,9 +13119,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 368
+        "y": 377
       },
-      "id": 167
+      "id": 170
     },
     {
       "type": "timeseries",
@@ -13008,9 +13205,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 368
+        "y": 377
       },
-      "id": 168
+      "id": 171
     },
     {
       "type": "stat",
@@ -13076,9 +13273,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 368
+        "y": 377
       },
-      "id": 169
+      "id": 172
     },
     {
       "type": "row",
@@ -13089,9 +13286,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 376
+        "y": 385
       },
-      "id": 170
+      "id": 173
     },
     {
       "type": "stat",
@@ -13157,9 +13354,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 377
+        "y": 386
       },
-      "id": 171
+      "id": 174
     },
     {
       "type": "timeseries",
@@ -13243,9 +13440,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 377
+        "y": 386
       },
-      "id": 172
+      "id": 175
     },
     {
       "type": "timeseries",
@@ -13329,9 +13526,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 377
+        "y": 386
       },
-      "id": 173
+      "id": 176
     },
     {
       "type": "row",
@@ -13342,9 +13539,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 385
+        "y": 394
       },
-      "id": 174
+      "id": 177
     },
     {
       "type": "stat",
@@ -13414,9 +13611,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 386
+        "y": 395
       },
-      "id": 175
+      "id": 178
     },
     {
       "type": "timeseries",
@@ -13500,9 +13697,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 386
+        "y": 395
       },
-      "id": 176
+      "id": 179
     },
     {
       "type": "timeseries",
@@ -13586,9 +13783,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 386
+        "y": 395
       },
-      "id": 177
+      "id": 180
     },
     {
       "type": "logs",
@@ -13627,9 +13824,9 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 394
+        "y": 403
       },
-      "id": 178
+      "id": 181
     },
     {
       "type": "row",
@@ -13640,9 +13837,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 402
+        "y": 411
       },
-      "id": 179
+      "id": 182
     },
     {
       "type": "timeseries",
@@ -13726,9 +13923,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 403
+        "y": 412
       },
-      "id": 180
+      "id": 183
     },
     {
       "type": "timeseries",
@@ -13836,9 +14033,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 403
+        "y": 412
       },
-      "id": 181
+      "id": 184
     },
     {
       "type": "timeseries",
@@ -13934,9 +14131,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 403
+        "y": 412
       },
-      "id": 182
+      "id": 185
     },
     {
       "type": "logs",
@@ -13975,9 +14172,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 403
+        "y": 412
       },
-      "id": 183
+      "id": 186
     },
     {
       "type": "timeseries",
@@ -14061,9 +14258,9 @@
         "h": 8,
         "w": 4,
         "x": 16,
-        "y": 403
+        "y": 412
       },
-      "id": 184
+      "id": 187
     },
     {
       "type": "timeseries",
@@ -14147,9 +14344,9 @@
         "h": 8,
         "w": 4,
         "x": 20,
-        "y": 403
+        "y": 412
       },
-      "id": 185
+      "id": 188
     },
     {
       "type": "timeseries",
@@ -14245,9 +14442,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 411
+        "y": 420
       },
-      "id": 186
+      "id": 189
     },
     {
       "type": "timeseries",
@@ -14355,9 +14552,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 411
+        "y": 420
       },
-      "id": 187
+      "id": 190
     },
     {
       "type": "stat",
@@ -14427,9 +14624,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 411
+        "y": 420
       },
-      "id": 188
+      "id": 191
     },
     {
       "type": "row",
@@ -14440,9 +14637,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 419
+        "y": 428
       },
-      "id": 189
+      "id": 192
     },
     {
       "type": "stat",
@@ -14503,9 +14700,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 420
+        "y": 429
       },
-      "id": 190
+      "id": 193
     },
     {
       "type": "timeseries",
@@ -14589,9 +14786,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 420
+        "y": 429
       },
-      "id": 191
+      "id": 194
     },
     {
       "type": "stat",
@@ -14652,9 +14849,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 420
+        "y": 429
       },
-      "id": 192
+      "id": 195
     },
     {
       "type": "timeseries",
@@ -14742,9 +14939,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 428
+        "y": 437
       },
-      "id": 193
+      "id": 196
     },
     {
       "type": "stat",
@@ -14810,9 +15007,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 428
+        "y": 437
       },
-      "id": 194
+      "id": 197
     },
     {
       "type": "stat",
@@ -14878,9 +15075,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 428
+        "y": 437
       },
-      "id": 195
+      "id": 198
     },
     {
       "type": "stat",
@@ -14946,9 +15143,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 436
+        "y": 445
       },
-      "id": 196
+      "id": 199
     },
     {
       "type": "timeseries",
@@ -15032,9 +15229,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 436
+        "y": 445
       },
-      "id": 197
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -15142,9 +15339,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 436
+        "y": 445
       },
-      "id": 198
+      "id": 201
     },
     {
       "type": "stat",
@@ -15206,9 +15403,9 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 444
+        "y": 453
       },
-      "id": 199
+      "id": 202
     },
     {
       "type": "stat",
@@ -15278,9 +15475,9 @@
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 444
+        "y": 453
       },
-      "id": 200
+      "id": 203
     },
     {
       "type": "timeseries",
@@ -15364,9 +15561,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 444
+        "y": 453
       },
-      "id": 201
+      "id": 204
     },
     {
       "type": "timeseries",
@@ -15450,9 +15647,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 444
+        "y": 453
       },
-      "id": 202
+      "id": 205
     },
     {
       "type": "row",
@@ -15463,9 +15660,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 452
+        "y": 461
       },
-      "id": 203
+      "id": 206
     },
     {
       "type": "stat",
@@ -15527,9 +15724,9 @@
         "h": 6,
         "w": 4,
         "x": 0,
-        "y": 453
+        "y": 462
       },
-      "id": 204
+      "id": 207
     },
     {
       "type": "stat",
@@ -15601,9 +15798,9 @@
         "h": 6,
         "w": 4,
         "x": 4,
-        "y": 453
+        "y": 462
       },
-      "id": 205
+      "id": 208
     },
     {
       "type": "stat",
@@ -15679,9 +15876,9 @@
         "h": 6,
         "w": 4,
         "x": 8,
-        "y": 453
+        "y": 462
       },
-      "id": 206
+      "id": 209
     },
     {
       "type": "stat",
@@ -15761,9 +15958,9 @@
         "h": 6,
         "w": 4,
         "x": 12,
-        "y": 453
+        "y": 462
       },
-      "id": 207
+      "id": 210
     },
     {
       "type": "timeseries",
@@ -15847,9 +16044,9 @@
         "h": 6,
         "w": 8,
         "x": 16,
-        "y": 453
+        "y": 462
       },
-      "id": 208
+      "id": 211
     },
     {
       "type": "row",
@@ -15860,9 +16057,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 459
+        "y": 468
       },
-      "id": 209
+      "id": 212
     },
     {
       "type": "logs",
@@ -15901,9 +16098,9 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 460
+        "y": 469
       },
-      "id": 210
+      "id": 213
     },
     {
       "type": "logs",
@@ -15942,9 +16139,9 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 460
+        "y": 469
       },
-      "id": 211
+      "id": 214
     }
   ]
 }

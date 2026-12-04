@@ -257,6 +257,20 @@ To have a page read, paste its link into your own message: Jess won't hand the h
 
 ---
 
+## Pictures & short videos (optional)
+
+Off unless `COMFYUI_ENABLED=true` (a ComfyUI server on a GPU box: `docs/PICTURES_AND_VIDEOS.md`). Works by voice too; the result arrives in the dashboard chat.
+
+| Say this | What happens |
+|----------|--------------|
+| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; about a minute later a card with the picture shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; about 2 minutes per second of video |
+| (share a photo) "Animate this photo" / "Turn this photo into a short video" | The video starts from the photo you just shared |
+
+Tap the thumbnail for full size; **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and videos made from a real photo, never come out sexual: those are refused.
+
+---
+
 ## Workouts (optional)
 
 | Say this | What happens |

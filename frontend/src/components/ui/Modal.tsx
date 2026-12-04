@@ -11,7 +11,7 @@ interface ModalProps {
   children: ReactNode;
   /** Footer row (typically Cancel / confirm buttons). */
   footer?: ReactNode;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'wide';
   /** Close when the backdrop (not the panel) is clicked. Default true. */
   closeOnBackdrop?: boolean;
   /** Element to focus on open. Falls back to the first focusable child. */
@@ -22,6 +22,8 @@ const SIZES: Record<NonNullable<ModalProps['size']>, string> = {
   sm: 'max-w-sm',
   md: 'max-w-md',
   lg: 'max-w-lg',
+  /** Full-size pictures / video (MediaCard). */
+  wide: 'max-w-4xl',
 };
 
 const FOCUSABLE =

@@ -16,7 +16,7 @@ Helpers: agents (`.claude/agents/`) are the independent reviewers and noisy inve
 |------|----------|----------------|-----|------|
 | Helios | 10.0.0.195 | — (off Tailscale by design; `ssh -J` through Jupiter or Saturn) | RTX 5090 + RTX PRO 5000 | **GPU model layer, power-tiered**: asleep most of the time, woken through an HA smart plug. Brain + vision (`llama-server-primary`, :8080), STT on CPU (:8003). No TTS. |
 | Jupiter | 10.0.0.248 | jupiter-amds.tail74fc4a.ts.net | 2x RTX 5080 (16GB each) | **Always-on hub**: orchestrator, frontend, HA, monitoring, Actual, Radicale, Grist, live TTS (VoxCPM2). The voice card is `cuda:0`: pin experiments to the other 5080 by UUID, never by index. |
-| Saturn | 10.0.0.58 | saturn-3090.tail74fc4a.ts.net | RTX 3090 (24GB) + RTX 3080 (10GB) | **Backup box**, no Jess runtime services: off-box backup target, planned home of the dead-man's switch, spare GPUs. |
+| Saturn | 10.0.0.58 | saturn-3090.tail74fc4a.ts.net | RTX 3090 (24GB) + RTX 3080 (10GB) | **Backup box**: off-box backup target, ComfyUI for `make_media` (3090), planned home of the dead-man's switch. |
 | Uranus, Pi, Callisto (retired) | 10.0.0.173, 10.0.0.106, 10.0.0.136 | - | - | Decommissioned (old test box — its two RTX 5080s are now Jupiter's; old HA Pi; old kiosk Pi). Don't use. |
 
 Per-node detail (what runs where, access, GPUs): `docs/internal/HELIOS_INFRASTRUCTURE.md` → Cluster nodes.
@@ -43,6 +43,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Grist (own compose `grist/`; `spreadsheet` tool) | 8484 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:8485; orchestrator: `http://grist:8484` over `grist-net`. See `docs/SPREADSHEETS.md` |
 | Voice satellites (ATOM Echo, ESPHome API; default off) | 6053 | `VOICE_SATELLITE_DEVICES`. See `docs/VOICE_AND_TTS.md` → Voice satellite |
 | jupiter-deadman (Saturn, systemd; **not installed yet**) | 9466 | See `monitoring/deadman/README.md` |
+| ComfyUI (Saturn; `make_media`; no login, never on the LAN) | 8188 (Tailscale Serve only) | https://saturn-3090.tail74fc4a.ts.net:8188. See `docs/PICTURES_AND_VIDEOS.md` |
 | Pi-hole (Jupiter + Saturn; no clients, LAN DNS is on the router) | 53/8053 | http://jupiter-amds.tail74fc4a.ts.net:8053/admin. See `docs/FOCUS_AND_PIHOLE.md` |
 | Retired / disabled: code agent :8082 + Qwen3-TTS :8002 (Helios), expert model :8084 + vision :8010 (Saturn) | — | Nothing uses them; don't point anything at them. See `docs/internal/HISTORY.md` |
 
@@ -104,6 +105,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | pantry / meal_plan | Kitchen inventory (`out` also adds to the grocery list) and the weekly meal-prep plan (accept only on the user's say-so). Hidden unless `PANTRY_ENABLED`. |
 | query_budget | Budget history from the synced Actual dataset or old imports; `analyze` mode for synthesis. **[advanced]** |
 | helios_power | Wake, sleep or check the Helios GPU box via its HA smart plug. Hidden unless `HELIOS_WAKE_ENABLED`. |
+| make_media | Picture or 1-5 s video from fixed ComfyUI graphs; arrives later as a chat inbox card. Hidden unless `COMFYUI_ENABLED`. |
 
 ## Key Files (load-bearing)
 
