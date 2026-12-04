@@ -200,8 +200,8 @@ class Settings(BaseSettings):
     # switch — flip to false to restore chunk-the-finished-string behavior
     # without a code change.
     real_streaming_enabled: bool = True
-    # Thinking on voice turns. Off (default) sends enable_thinking=false for
-    # the fastest first spoken word; turn on for a brain that takes
+    # Thinking on voice turns. Off (default) sends llm_backend.thinking_off_kwargs()
+    # for the fastest first spoken word; turn on for a brain that takes
     # unrequested actions with thinking off (see unified_loop voice mode).
     voice_thinking_enabled: bool = False
 

@@ -165,7 +165,7 @@ Same unit name when installed. `DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-
 | (no `--enforce-eager`) | CUDA graphs on | ~111 tok/s decode vs ~36 eager (Qwen3.6 was ~52) |
 | `--max-num-seqs` | `2` | Chat, `auto_learn` and scheduled jobs overlap |
 | `--tool-call-parser` / `--reasoning-parser` | `qwen3_xml` / `qwen3` | |
-| `--default-chat-template-kwargs` | `{"reasoning_effort":"low"}` | Template otherwise defaults to `xhigh`; only `xhigh\|medium\|low` are valid — anything else is a hard 400 |
+| `--default-chat-template-kwargs` | `{"reasoning_effort":"low"}` | Template otherwise defaults to `xhigh`; only `xhigh\|medium\|low` are valid with thinking on — anything else is a hard 400. Thinking-off calls send `off` together with `enable_thinking: false`, which the template never checks (`llm_backend.thinking_off_kwargs()`) |
 | (no `--language-model-only`) | vision tower on | Brain serves vision too: `VISION_*` points here since 2026-09-28 (Saturn Qwen3-VL-8B retired from the runtime path) |
 
 Startup ~2m50s (torch.compile + CUDA graphs + the `ExecStartPost` `/v1/models` readiness loop; `TimeoutStartSec=900`).

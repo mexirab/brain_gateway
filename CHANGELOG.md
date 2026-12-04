@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Thinking-off calls send `reasoning_effort: "off"` too (Qwen4 prep) (2026-12-04)
+
+Branch `fix/qwen4-thinking-off-kwargs`. First step toward a Qwen4-35B-A3B brain; changes nothing on the live Flash-Next brain.
+
+### Why
+
+Jess turns the brain's reasoning off with `chat_template_kwargs {"enable_thinking": false}` (photo analysis and scans, document name suggestions, the meal planner retry and swaps, voice turns when `VOICE_THINKING_ENABLED=false`). llama-server merges a request's kwargs over the unit's `--chat-template-kwargs '{"reasoning_effort":"low"}'`, so the template sees `enable_thinking=false` + `reasoning_effort=low`. The Qwen3.8 templates ignore `reasoning_effort` when thinking is off; Qwen4-35B-A3B's template raises "Conflicting thinking settings" and llama-server answers HTTP 500, so every photo would fail on a Qwen4 brain.
+
+### What
+
+- New `llm_backend.thinking_off_kwargs()` → a fresh `{"enable_thinking": false, "reasoning_effort": "off"}`, used by `unified_loop` (voice), `vision_handler.analyze_image(thinking=False)` and `meal_planner._ask(thinking=False)`. Turning thinking back on means dropping the whole key (the empty-reply retry already does): `reasoning_effort: "off"` with thinking on raises on the Qwen3.8 templates.
+- Checked 2026-12-04 by rendering each brain's own template: identical prompt on Flash-Next (live), the 27B Q6_K and vLLM NVFP4 rollbacks; a valid no-think prompt on both Qwen4 builds. On the live brain old and new kwargs give the same prompt tokens and no reasoning.
+- A test fails when an orchestrator module other than `llm_backend.py` mentions `enable_thinking`.
+
+### Upgrade
+
+Nothing required. Order matters once a Qwen4 brain is live: roll the brain back before reverting this change, or every thinking-off call 500s.
+
+### Files
+
+`orchestrator/llm_backend.py`, `unified_loop.py`, `vision_handler.py`, `meal_planner.py`, `config.py` (comment); `tests/test_llm_backend.py`, `test_vision_path_hardening.py`, `test_meal_planner.py`, `test_empty_reply.py`, `test_ha_intent_gate.py`; `docs/ENV_VARS.md`, `docs/VOICE_AND_TTS.md`, `TECHNICAL_REFERENCE.md`, `docs/PANTRY.md`, `jess-features/F-015-pantry-meal-prep.md`, `docs/internal/HELIOS_INFRASTRUCTURE.md`.
+
+---
+
 ## [Unreleased] — Write-tool gate after untrusted content; Telegram link previews off (2026-12-01)
 
 Branch `claude/busy-jemison-2248ac`.

@@ -550,7 +550,7 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 
 | `VOICE_THINKING_ENABLED` | Voice-turn request | First spoken word (Qwen3.8-27B) | First spoken token (Flash-Next) |
 |---|---|---|---|
-| `false` (default) | `max_tokens` 1024 + `chat_template_kwargs {"enable_thinking": false}` | ~0.16 s | 0.13 s (not used: unrequested actions) |
+| `false` (default) | `max_tokens` 1024 + `chat_template_kwargs` from `llm_backend.thinking_off_kwargs()` (`enable_thinking: false` + `reasoning_effort: "off"`) | ~0.16 s | 0.13 s (not used: unrequested actions) |
 | `true` (live) | `max_tokens` 2048, no kwarg; depth set by llama-server `--chat-template-kwargs '{"reasoning_effort":"low"}'` (keep that flag in the unit). 2048 because reasoning tokens count against `max_tokens` on llama.cpp | ~0.77 s | 0.40 s |
 
 - **Why the switch:** some brains act unasked with thinking off. The live brain (Qwen3.8-Flash-Next, since 2026-10-24) in its trial turned off speakers or a light on 4 of 8 voice "tell me a fun fact" turns with thinking off, 0 of 33 with it on, then 0 of 80 in the full no-action probe (voice tool cases 18/18); first spoken token 0.40 s vs 0.13 s. This is a model-behavior mitigation, not a control: the flag defaults `false` and nothing ties it to the running brain, so restoring a pre-2026-10-24 `.env` brings the unrequested actions back. A deterministic "did the user ask?" gate in front of `home_assistant` calls is a separate change.
