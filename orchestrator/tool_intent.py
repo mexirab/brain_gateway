@@ -796,10 +796,11 @@ def _dose_detector(med_words: Iterable[str] = (), optional_words: Iterable[str] 
     """The dose-phrase pattern, with the user's own med names: their
     distinctive words count as meds words, their other words as gap words.
     Gap words match only as spelled (look-alikes aside), so that a run of
-    ``_ANY_LETTER`` can't be read many ways."""
+    ``_ANY_LETTER`` can't be read many ways; a time ("10am") also as its
+    leet reading reads it ("ioam")."""
     meds = _alternatives({*_DOSE_MEDS_WORDS, *med_words})
     verbs = _alternatives(_DOSE_VERBS)
-    gap = rf"(?:{_alternatives({*_DOSE_GAP_WORDS, *optional_words}, any_letter=False)}|[\di]{{1,2}}(?:am|pm)?){{0,{_MEDS_MAX_MODS}}}"
+    gap = rf"(?:{_alternatives({*_DOSE_GAP_WORDS, *optional_words}, any_letter=False)}|[\dio]{{1,2}}(?:am|pm)?){{0,{_MEDS_MAX_MODS}}}"
     return re.compile(rf"(?=(?P<m1>{meds}){gap}.{{0,10}}(?P<v1>{verbs})|(?P<v2>{verbs}){gap}.{{0,14}}(?P<m2>{meds}))")
 
 
