@@ -71,6 +71,9 @@ log = logging.getLogger("jupiter-deadman")
 PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
 MIN_TOKEN_LEN = 24
 MAX_BODY_BYTES = 64 * 1024
+# An Alertmanager webhook body nests 4 deep (body -> alerts -> alert -> labels).
+# Deeper bodies are refused before json.loads sees them (_json_nesting_ok).
+MAX_JSON_DEPTH = 32
 # Only Jupiter (and loopback) get past accept(), and it sends one heartbeat
 # and one scrape at a time; 4 leaves headroom without letting a flood of
 # slow connections grow threads or memory.
@@ -740,6 +743,44 @@ def _is_loopback(ip: str) -> bool:
 # Indirection so a test can prove an unauthenticated body is never parsed.
 _parse_json = json.loads
 
+_JSON_STRUCTURAL = re.compile(r'[\[\]{}"\\]')
+
+
+def _json_nesting_ok(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
+    """True when ``text`` nests arrays and objects at most ``limit`` deep.
+
+    Runs on the same decoded text json.loads then parses, so the C parser
+    never recurses deep. Catching RecursionError afterwards is not enough on
+    Python 3.10/3.11: a garbage collection that starts deep inside the parser
+    runs finalizers with no recursion headroom left, and they fail as
+    "Exception ignored" errors. Linear in the text; brackets inside strings
+    don't count. Malformed JSON can pass here, but the parser stops at its
+    first invalid character, before any nesting this count could have missed.
+    """
+    depth = 0
+    in_string = False
+    escaped_pos = -1  # the character right after a backslash inside a string
+    for m in _JSON_STRUCTURAL.finditer(text):
+        pos, ch = m.start(), m.group()
+        if in_string:
+            if pos == escaped_pos:
+                continue
+            if ch == "\\":
+                escaped_pos = pos + 1
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                return False
+        elif ch in "]}":
+            depth -= 1
+            if depth < 0:  # a stray closer: never valid JSON
+                return False
+    return True
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "jupiter-deadman"
@@ -798,7 +839,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._reply(413, "too large\n")
             return
         try:
-            payload = _parse_json(self.rfile.read(length) or b"null")
+            # Alertmanager sends UTF-8. Decoding here (UnicodeDecodeError is a
+            # ValueError) means the depth check and the parser read the same
+            # characters; json.loads on bytes would also accept UTF-16/32,
+            # whose bytes the check would misread.
+            text = (self.rfile.read(length) or b"null").decode("utf-8-sig")
+            if not _json_nesting_ok(text):
+                raise ValueError("JSON nested too deep")
+            payload = _parse_json(text)
         except (ValueError, OSError, RecursionError):
             app.count_rejection("bad_request", client_ip)
             self._reply(400, "bad json\n")

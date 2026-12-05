@@ -41,7 +41,7 @@ CLAUDE.md loads in full into every session **and every subagent** (each post-cha
 | `docs/JESS_SELF_KNOWLEDGE.md` | What Jess knows about her own infrastructure (update when models, hardware or tools change) |
 | `jess-features/F-0xx-*.md` + `README.md` | Feature specs and their rationale |
 | `docs/internal/HISTORY.md` | Model eras, migrations and other "how we got here" records |
-| `docs/internal/*.md` | Maintainer runbooks and plans (Helios, Flash-Next trial, container firewall, …) — see `docs/internal/README.md` |
+| `docs/internal/*.md` | Maintainer runbooks and plans (Helios, brain trials, container firewall, …) — see `docs/internal/README.md` |
 | `ROADMAP.md` | Planned vs shipped |
 | `.claude/skills/observability-rules/SKILL.md` | Logging + metrics rules (never-log list, adding metrics and alerts) |
 

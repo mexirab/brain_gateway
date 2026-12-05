@@ -546,14 +546,14 @@ Never fails silently; each failure shows its own message under the input:
 
 Plus the existing permission / https / no mic / mic busy / unsupported / Helios asleep / transcription failed messages. **Diagnostics:** `[mic]` `console.warn` lines (Safari Web Inspector), numbers only, never audio or text: tap → recorder start in ms, track settings, audio session type/state; per stop: duration, bytes, MIME type, track state, mute count; transcript length on success; error message only on a transcribe failure.
 
-**Voice mode (backend):** thinking on voice turns is controlled by `VOICE_THINKING_ENABLED` (default `false`; read at process start, change with `docker compose up -d --force-recreate orchestrator` — see `docs/ENV_VARS.md`). The startup log shows it: `CloudBrain initialized (… voice_thinking=…)`. **Live deployment: `true` since 2026-10-24** — required by the Qwen3.8-Flash-Next brain (see Why the switch); the 27B rollback runs with `false`.
+**Voice mode (backend):** thinking on voice turns is controlled by `VOICE_THINKING_ENABLED` (default `false`; read at process start, change with `docker compose up -d --force-recreate orchestrator` — see `docs/ENV_VARS.md`). The startup log shows it: `CloudBrain initialized (… voice_thinking=…)`. **Live deployment: `true` since 2026-10-24** — required by the Qwen3.8-Flash-Next brain (see Why the switch) and kept for the Qwen4 brain since 2026-12-04 (thinking-off voice untested on it); the 27B rollback runs with `false`.
 
 | `VOICE_THINKING_ENABLED` | Voice-turn request | First spoken word (Qwen3.8-27B) | First spoken token (Flash-Next) |
 |---|---|---|---|
 | `false` (default) | `max_tokens` 1024 + `chat_template_kwargs` from `llm_backend.thinking_off_kwargs()` (`enable_thinking: false` + `reasoning_effort: "off"`) | ~0.16 s | 0.13 s (not used: unrequested actions) |
 | `true` (live) | `max_tokens` 2048, no kwarg; depth set by llama-server `--chat-template-kwargs '{"reasoning_effort":"low"}'` (keep that flag in the unit). 2048 because reasoning tokens count against `max_tokens` on llama.cpp | ~0.77 s | 0.40 s |
 
-- **Why the switch:** some brains act unasked with thinking off. The live brain (Qwen3.8-Flash-Next, since 2026-10-24) in its trial turned off speakers or a light on 4 of 8 voice "tell me a fun fact" turns with thinking off, 0 of 33 with it on, then 0 of 80 in the full no-action probe (voice tool cases 18/18); first spoken token 0.40 s vs 0.13 s. This is a model-behavior mitigation, not a control: the flag defaults `false` and nothing ties it to the running brain, so restoring a pre-2026-10-24 `.env` brings the unrequested actions back. A deterministic "did the user ask?" gate in front of `home_assistant` calls is a separate change.
+- **Why the switch:** some brains act unasked with thinking off. Qwen3.8-Flash-Next (the brain 2026-10-24 → 2026-12-04) in its trial turned off speakers or a light on 4 of 8 voice "tell me a fun fact" turns with thinking off, 0 of 33 with it on, then 0 of 80 in the full no-action probe (voice tool cases 18/18); first spoken token 0.40 s vs 0.13 s. This is a model-behavior mitigation, not a control: the flag defaults `false` and nothing ties it to the running brain, so restoring a pre-2026-10-24 `.env` brings the unrequested actions back. The live Qwen4 brain (since 2026-12-04) was never tested with thinking off on voice, so the flag stays `true`. A deterministic "did the user ask?" gate in front of `home_assistant` calls is a separate change.
 - **Thinking off caveat:** the Qwen3.8 template pre-fills an empty `<think></think>` and the model can end its turn at once (7/8 when the history held an empty assistant turn; 0/48 with clean history). Mitigations: `cloud_brain` drops empty assistant turns from history, and an empty round is retried once — with thinking on when the switch is off, as a plain resend when it is on. Detail: `TECHNICAL_REFERENCE.md` → Empty-Reply Handling.
 - **Thinking on caveat:** a long reasoning pass can use up the 2048 budget and cut the reply. Look for `finish=length` on the `LLM probe (stream): …` / `LLM probe: …` lines in Loki.
 
@@ -682,7 +682,7 @@ Notes for the pantry tools on voice:
 
 The dashboard mic, hands-free call mode, the voice satellite and HA Assist can look things up (weather, sports scores, store hours, news). It used to be typed-chat only, left off for latency, and voice said it couldn't look things up 27 of 30 times. No new env vars, routes, metrics or jobs. `tests/test_voice_tools.py::test_web_search_offered_on_voice` keeps it on the voice list under every gating-flag combination.
 
-Measured 2026-10-25 on the live brain (Qwen3.8 Flash-Next, `VOICE_THINKING_ENABLED=true`). The real voice prompt and tool schemas went straight to llama-server; only `web_search` ran for real.
+Measured 2026-10-25 on the brain of the time (Qwen3.8 Flash-Next, `VOICE_THINKING_ENABLED=true`). The real voice prompt and tool schemas went straight to llama-server; only `web_search` ran for real.
 
 | What | Result |
 |------|--------|

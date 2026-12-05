@@ -1421,7 +1421,19 @@ VISION_REQUEST_COUNT = Counter(
     ["status"],
 )
 # Pre-created: these are rare, and a series born at 1 reads as 0 in rate()/increase().
-for _status in ("disabled", "skipped_unreachable", "rejected_url", "rejected_assistant", "skipped_cap"):
+# http_error / empty / error feed the VisionRequestsFailing alert.
+for _status in (
+    "success",
+    "http_error",
+    "empty",
+    "error",
+    "timeout",
+    "disabled",
+    "skipped_unreachable",
+    "rejected_url",
+    "rejected_assistant",
+    "skipped_cap",
+):
     VISION_REQUEST_COUNT.labels(status=_status)
 
 VISION_REQUEST_LATENCY = Histogram(

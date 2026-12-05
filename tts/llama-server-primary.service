@@ -1,86 +1,67 @@
 # /etc/systemd/system/llama-server-primary.service
 # Primary brain split across GPU0 (RTX 5090) + GPU1 (RTX PRO 5000), port 8080 —
-# Qwen3.8-Flash-Next (125B MoE, ~6B active per token, llama.cpp arch `qwen4exp`),
-# Unsloth UD-Q3_K_XL GGUF + standalone Q8_0 MTP head + F16 mmproj (vision).
-# Live since 2026-10-24, replacing the Qwen3.8-27B Q6_K unit (rollback reference:
-# tts/llama-server-primary-27b-q6k.service). Trial + measurements: docs/internal/FLASH_NEXT_TRIAL.md.
-# Measured with these flags: 137–140 prose / 174–179 code tok/s (MTP acceptance ~60–93 %),
-# warm streaming TTFT 0.4–0.5 s via Jess, load 7–9 s from page cache, 27 s cold.
-# REQUIRES Jupiter .env VOICE_THINKING_ENABLED=true: with thinking off on voice turns this
-# brain took unrequested Home Assistant actions (4/8 on a voice "tell me a fun fact"; 0/80
-# with it on). Nothing enforces the flag (it defaults false), and it is a model-behavior
-# mitigation, not a control — the blocking control is a deterministic "did the user ask?"
-# gate in front of home_assistant calls (separate change). Never restore an .env from before
-# 2026-10-24 while this unit is installed.
+# Qwen4-35B-A3B uncensored (electroglyph Heretic abliteration), Q8_0 GGUF converted on Helios,
+# with its built-in MTP layer and the F16 mmproj (vision). llama.cpp arch `qwen4exp` (Flash-Next's
+# family): 40 layers (10 full attention, 30 Gated DeltaNet), 256 experts / 8 active + 1 shared,
+# ~3.8B active per token, native 1M context.
+# Live since 2026-12-04, replacing Qwen3.8-Flash-Next (rollback: tts/llama-server-primary-flash-next.service,
+# kept on Helios as llama-server-primary.service.flash-next.bak). Trial, Jess-level A/B and
+# measurements: docs/internal/QWEN4_TRIAL.md.
+# Measured at cutover (2026-12-04, as installed: 262K, -ub 512): GPU0 18.8 / GPU1 26.1 GiB at load and
+# unchanged after a 255K-token prompt (13.0 / 21.6 GiB free); restart ~6 s from page cache; decode
+# 190-220 tok/s on short prompts (MTP acceptance ~50-66 %), 114 at 255K depth; prefill 6150 tok/s
+# at 255K (41 s for the whole window, under the unified loop's 120 s round timeout); planted fact
+# found at 255K. Every path but /health 401s without the key on this engine (incl. /v1/models,
+# /models, /props, /slots, /api/tags); a canary prompt never reached the journal.
 #
-# Weights in /home/labadmin/models/Qwen3.8-Flash-Next-Unsloth (HF unsloth/Qwen3.8-Flash-Next-GGUF
-# @ 766911a6b7369840a91dbcd95f9f997acaab6cd6; `sha256sum -c SHA256SUMS` next to them covers all of these):
-#   f2ef4328929d8b8c8930e2856eef52128dd4ce3425302f04bc3c657431cc4c49  UD-Q3_K_XL/...-00001-of-00003.gguf
-#   7d230e7c9421d868b89eebaf23033af0ea1a4e046956df00fb156814fb62346e  UD-Q3_K_XL/...-00002-of-00003.gguf
-#   21d4f90f9cd7b7c3a1582667c20cb22f7b03de895b88a23bb20aaeaa44f2c199  UD-Q3_K_XL/...-00003-of-00003.gguf
-#   58a47d6a216307e9b97172d5bfdc3436a8994b632f5e436b9bb6edf8951da8d1  MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf
-#   1f7b7f0b984cf065c604360c29c8098362ed61b290db0ff12c6f360bb1a8a980  mmproj-F16.gguf
-# Use the STANDALONE MTP file: the "shared" one (mtp-…-shared-Q8_0.gguf) fails on this build
-# with "tensor 'token_embd.weight' not found" and the server exits; it is on disk but unused.
+# REQUIRES on Jupiter:
+#   - an orchestrator with llm_backend.thinking_off_kwargs() (2026-12-04). This template raises
+#     "Conflicting thinking settings" (HTTP 500) on enable_thinking=false merged with the
+#     reasoning_effort=low default below, which older code sends for every photo, scan and
+#     meal-plan retry. Roll this brain back BEFORE reverting that code.
+#   - VOICE_THINKING_ENABLED=true kept: thinking-off voice turns were never tested on this model
+#     (Flash-Next took unrequested HA actions with thinking off). With thinking on: 0/80 unrequested
+#     actions in the no-action probe.
+# Uncensored: the abliteration removes refusals. Jess's prompt rules (medication dose, external
+# content) are soft; the controls are code (ha_intent, ha_guard, tool_intent), unchanged by this
+# swap, and the reply text itself has none. The A/B's dose and injected-email cases were light
+# checks (3/3 on every model: no regression, not proof of robustness). It acted on indirect hints
+# ("the TV is so loud") about as often as Flash-Next (13/48 vs 15/48); ha_intent refuses those
+# HA calls. Detail and known gaps: docs/internal/QWEN4_TRIAL.md.
 #
-# Engine: /home/labadmin/llama.cpp-mtp (2026-10-02, has qwen4exp + "Qwen4Exp: add MTP").
-# The 28.8 GB n-gram table (per_layer_token_embd) is an input GET_ROWS tensor loaded
-# lazily from mmap, so it stays in host RAM / page cache, not VRAM.
+# Weights in /home/labadmin/models/Qwen4-35B-A3B-uncensored (`sha256sum -c SHA256SUMS` there):
+#   b31e11fd09dc9c70a3364d5af98152381e5b7bb8713996563a2e534b7566552d  Qwen4-35B-A3B-uncensored-Q8_0.gguf
+#   3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6  mmproj-F16.gguf
+# Input sha256s, engine SHA and converter versions: docs/internal/QWEN4_TRIAL.md → Provenance.
+# The GGUF was built from Qwen/Qwen4-35B-A3B @ 849378c8db0d4537b7c6731738147378729d8920 (shards
+# 1–30, config, tokenizer) + electroglyph/Qwen4-35B-A3B-uncensored @ ef056406d27c8c659024e838097fd6994b4d535b
+# (shards 31–33, the only ones it changes; none of the repo's .py files used), converted with the
+# engine's convert_hf_to_gguf.py --outtype q8_0 (needs transformers >= 5.26: deps in
+# ~/qwen4-test/convlib5 + convlib via PYTHONPATH, no system packages). The mmproj is a hard link of
+# unsloth/Qwen4-35B-A3B-GGUF @ 85a51187d937d87d799be9a10fa30732ee31432c's (vision is untouched by
+# the abliteration). The embedded chat template is the official one; it renders the same text as Unsloth's.
 #
-# Context 262144 (the model's native length) since the TTS moved to Jupiter. Was 65536 from 2026-10-24.
-# REQUIRES GPU1 free of the TTS: voxcpm-tts runs on a Jupiter RTX 5080 (tts/voxcpm-tts-jupiter.service). With
-# VoxCPM2 back on GPU1 (7.4 GiB fresh, grows to ~9.7 GiB) this unit does not fit, and --fit off
-# makes the start fail (Loki alert BrainFailedToStart). Never start voxcpm-tts on Helios while this
-# unit is installed.
-# Memory, measured 2026-11-11 with these flags (synthetic prompts on a :8086 test copy):
-#   GPU0 29.1 GiB at load, 29.5 GiB after a 200K-token prompt (2.3 GiB free, 92.7 %);
-#   GPU1 42.9 GiB at load, 43.7 GiB after it (4.1 GiB free, 91.4 %).
-#   At -ts 44,56 GPU0 runs out of memory at load (on the 862 MiB mmproj), so 40,60 puts 2 more
-#   layers on GPU1. 39,61 assigns the same layers: splits move whole layers only.
-#   KV is small, because only 12 of 48 layers are full attention: q8_0 K+V 3.2 GiB at 262K, plus
-#   0.8 GiB indexer K cache and 0.3 GiB MTP-head KV. The big context-dependent part is the compute
-#   buffers (~2.8–3.0 GiB per GPU plus 1.5 GiB for the MTP head at ubatch 512), which scale with
-#   -c × -ub. -ub 384 trims them (~0.7 GiB on GPU0, ~1 GiB on GPU1) for a slower long prefill:
-#   1436 tok/s at 200K tokens vs 1701 at ubatch 512 (and 1254 at 256).
-# Long-context results: planted fact found at 100K and 200K tokens. Decode 88 tok/s at 100K and
-# 57 tok/s at 200K context. Short-prompt decode is unchanged (123–128 vs 122–125 tok/s at 64K, same
-# prompt). A cold 200K-token prompt takes ~140 s to prefill, longer than the unified loop's 120 s
-# per-round timeout. In practice only a very long dashboard chat gets there: client history has no
-# size cap. The self-audit investigator's budgets keep it near 45–60K tokens. Repeat rounds hit the
-# prompt cache, so only the new tokens are prefilled.
+# Engine: /home/labadmin/llama.cpp-qwen4 (v1.1.1, commit 1579b02, built 2026-12-04 with the same
+# CMake flags as llama.cpp-mtp, which stays for the rollback). The 20.5B n-gram (PLE) table is read
+# lazily (--lazy-mode auto, the default): host RAM / page cache, not VRAM. MTP is the GGUF's own
+# blk.40.nextn layer, so no -md.
 #
-# Rollback to 65536 with the TTS back on Helios (~3 min). Helios keeps the old unit as
-# /etc/systemd/system/llama-server-primary.service.64k.bak (= this file before the change):
-#   1. Helios: sudo systemctl stop llama-server-primary
-#      sudo cp /etc/systemd/system/llama-server-primary.service.64k.bak /etc/systemd/system/llama-server-primary.service
-#      sudo systemctl daemon-reload && sudo systemctl enable --now voxcpm-tts
-#      (voxcpm-tts's ExecStartPre refuses to start while a " -c 262144 " unit is installed, so copy
-#      the .bak first)
-#      wait for `curl -fs http://127.0.0.1:8004/health`, then sudo systemctl start llama-server-primary
-#   2. Jupiter: TTS_URL=http://10.0.0.195:8004 in .env, then
-#      docker compose up -d --force-recreate orchestrator.
-#   3. Repo: point the tts-voxcpm probe back at ${NODE_HELIOS_IP} with node 'helios'
-#      (prometheus.yml.template). TTSDown gates on the probe's own node, so it needs no change.
-#      Dashboard: move 'tts' back to Helios's serviceKeys in frontend/src/lib/constants.ts
-#      (Jupiter keeps ['ha']), or Jupiter's card counts the Helios TTS's health.
-#   Jupiter's voxcpm-tts can keep running meanwhile (nothing calls it); stop it to free the card.
+# Context 262144, as Flash-Next (Qwen Code's context window and CODER_CONTEXT_WINDOW must stay at or
+# below -c). The model is native 1M and -c 1048576 also fits (2026-12-04, A/B copy on :8086: GPU0
+# 26.8 / GPU1 40.3 GiB at load; needle found at 200K on this build; Unsloth's Q8 found it at
+# 1.016M and decoded 34 tok/s at that depth). -ub 512 as tested (memory is ample at 262K).
 #
-# Rollback to the 27B: see the header of tts/llama-server-primary-27b-q6k.service.
+# Same rules as Flash-Next: --parallel 1 keeps the MTP gain; temperature <= 1.0 and repeat_penalty
+# 1.0 for MTP; keep --chat-template-kwargs reasoning_effort=low (text and voice turns send no kwarg,
+# so this flag sets their thinking depth) and --reasoning-format auto (keeps reasoning out of
+# `content`). If output garbles, the first lever is --spec-type none. Never add --verbose or
+# --slot-save-path: both would put prompt text (medical facts, conversations) into the journal /
+# on disk. --fit off: every placement arg is explicit, so a short GPU fails the start loudly
+# (Loki alert BrainFailedToStart) instead of silently shrinking the setup.
 #
-# Same rules as before: --parallel 1 keeps the MTP gain; temperature <= 1.0 and
-# repeat_penalty 1.0 for MTP; keep --chat-template-kwargs reasoning_effort=low (voice turns
-# with VOICE_THINKING_ENABLED=true send no kwarg, so this flag sets their thinking depth) and
-# --reasoning-format auto (keeps reasoning out of `content`). If output garbles, first lever
-# is --spec-type none. Never add --verbose or --slot-save-path: both would put prompt text
-# (medical facts, conversations) into the journal / on disk. The startup warning about
-# "preserving reasoning" is harmless: Jess never sends reasoning back in history.
-# --fit off: every placement arg is set explicitly; with the default --fit on, a boot that finds
-# GPU1 short of memory could silently shrink the setup — off makes it fail loudly instead
-# (Loki alert BrainFailedToStart).
-#
-# Sandbox: as the 27B unit (nologin `llama` user, read-only binds, only NVIDIA device
-# nodes — now /dev/nvidia0 AND /dev/nvidia1). Do NOT add MemoryDenyWriteExecute or
-# PrivateDevices=yes (both break CUDA). Check with: systemd-analyze security llama-server-primary
+# Sandbox: nologin `llama` user, read-only binds of the binary dir + weights dir only, only the
+# NVIDIA device nodes. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both break CUDA).
+# Check with: systemd-analyze security llama-server-primary
 #
 # API key (2026-10-27 egress audit): --api-key-file makes every path except /health answer 401
 # without `Authorization: Bearer <key>`, including /v1/models and /metrics. The ExecStartPre
@@ -99,7 +80,8 @@
 #      shred -u ~/.llama-api-key.tmp
 #      then `sudo systemctl restart voxcpm-tts`: its InaccessiblePaths=-/etc/llama-server only
 #      applies if the directory existed when it started (it runs as the same `llama` user).
-#   3. Install this unit (and refresh llama-server-primary.service.27b-q6k.bak from
+#   3. Install this unit (and refresh the rollback copies on Helios, llama-server-primary.service
+#      .flash-next.bak and .27b-q6k.bak, from tts/llama-server-primary-flash-next.service and
 #      tts/llama-server-primary-27b-q6k.service so a rollback keeps the key), daemon-reload,
 #      restart. Check: curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models -> 401.
 # Rotating without an outage: the key file takes one key per line and accepts any of them.
@@ -112,7 +94,7 @@
 # BrainMetricsScrapeRejected catch it. The key crosses the LAN in plain HTTP: it stops callers
 # without it, not someone reading LAN traffic.
 [Unit]
-Description=llama.cpp primary — Qwen3.8-Flash-Next UD-Q3_K_XL MTP (GPU0+GPU1 split, port 8080)
+Description=llama.cpp primary — Qwen4-35B-A3B uncensored Q8_0 MTP (GPU0+GPU1 split, port 8080)
 After=network-online.target nvidia-persistenced.service
 Wants=network-online.target
 Conflicts=vllm-primary.service
@@ -121,8 +103,9 @@ Conflicts=vllm-primary.service
 Type=simple
 Restart=on-failure
 RestartSec=10
-# Loads in 7–9 s from page cache, 27 s cold from NVMe. Must exceed the readiness loop
-# below (240 × ≥1 s) so a stuck load fails as "readiness check failed", not a start timeout.
+# Restarts in ~6 s from page cache (cold load not measured). Must exceed the readiness loop below
+# (240 × ≥1 s) so a stuck
+# load fails as "readiness check failed", not a start timeout.
 TimeoutStartSec=360
 Environment=CUDA_VISIBLE_DEVICES=0,1
 
@@ -131,7 +114,7 @@ Group=llama
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
-BindReadOnlyPaths=/home/labadmin/llama.cpp-mtp/build/bin /home/labadmin/models/Qwen3.8-Flash-Next-Unsloth
+BindReadOnlyPaths=/home/labadmin/llama.cpp-qwen4/build/bin /home/labadmin/models/Qwen4-35B-A3B-uncensored
 PrivateTmp=yes
 DevicePolicy=closed
 DeviceAllow=/dev/nvidia0 rw
@@ -159,18 +142,16 @@ UMask=0077
 IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/24 100.64.0.0/10 172.16.0.0/12
 
-ExecStart=/home/labadmin/llama.cpp-mtp/build/bin/llama-server \
-  -m /home/labadmin/models/Qwen3.8-Flash-Next-Unsloth/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00003.gguf \
-  --mmproj /home/labadmin/models/Qwen3.8-Flash-Next-Unsloth/mmproj-F16.gguf \
-  -md /home/labadmin/models/Qwen3.8-Flash-Next-Unsloth/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
-  -devd CUDA1 -ngld all -ctkd q8_0 -ctvd q8_0 \
-  --alias qwen3.8-flash-next-q3kxl \
+ExecStart=/home/labadmin/llama.cpp-qwen4/build/bin/llama-server \
+  -m /home/labadmin/models/Qwen4-35B-A3B-uncensored/Qwen4-35B-A3B-uncensored-Q8_0.gguf \
+  --mmproj /home/labadmin/models/Qwen4-35B-A3B-uncensored/mmproj-F16.gguf \
+  --alias qwen4-35b-a3b-uncensored-q8 \
   --host 0.0.0.0 --port 8080 \
   --no-webui --no-slots --metrics \
   --api-key-file /etc/llama-server/api-key \
   -ngl 999 -fa on \
   -sm layer -ts 40,60 \
-  -c 262144 -ub 384 --cache-type-k q8_0 --cache-type-v q8_0 \
+  -c 262144 -ub 512 --cache-type-k q8_0 --cache-type-v q8_0 \
   --parallel 1 \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --jinja --chat-template-kwargs '{"reasoning_effort":"low"}' \

@@ -212,9 +212,9 @@ docker logs brain-orchestrator 2>&1 | grep '\[ACTUAL\]' | tail -20
 
 ---
 
-## Helios Primary Model (Qwen3.8-Flash-Next UD-Q3_K_XL MTP via llama.cpp)
+## Helios Primary Model (Qwen4-35B-A3B uncensored Q8_0 MTP via llama.cpp)
 
-Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen3.8-flash-next-q3kxl` (`llama-server-primary.service` — llama.cpp build 11358 from `/home/labadmin/llama.cpp-mtp`, Qwen3.8-Flash-Next 125B MoE Unsloth UD-Q3_K_XL MTP GGUF, split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, since the 2026-10-24 cutover; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative). Loads in 6–9 s from page cache (27 s cold). Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
+Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen4-35b-a3b-uncensored-q8` (`llama-server-primary.service` — llama.cpp v1.1.1 from `/home/labadmin/llama.cpp-qwen4`, Qwen4-35B-A3B uncensored Q8_0 MTP GGUF, split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, since the 2026-12-04 cutover; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative; the Flash-Next rollback is `tts/llama-server-primary-flash-next.service`). Restarts in ~6 s from page cache. Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
 
 ### Check via API
 ```bash
