@@ -483,13 +483,13 @@ How Jess *sounds* (not what she says), chosen per utterance by `orchestrator/voi
 | explainer | auto | | progress | proud |
 | mirror | thoughtful | | greeting, briefing | warm |
 | counterbalance | gentle | | selfcare | gentle |
-| challenge | firm | | routine | encouraging |
+| challenge | firm | | routine (and `routine_event`) | encouraging |
 | baseline | soothing | | ambient | quiet |
 | | | | all others (incl. unknown types) | auto |
 
 **Where it applies:**
 - Chat replies: `cloud_brain` records the mode_router mode of the latest message (`record_reply_style`); the dashboard `/api/tts/synthesize`, Telegram voice replies and the `/v1/audio/speech` proxy read `current_reply_style()`. The proxy strips any client-sent `instructions` first.
-- Announcements: `reminder_manager._announce_voice` uses `style_for_announcement(type)`, unless the caller passes `style=` (the voice satellite passes `current_reply_style()`, so its replies sound like dashboard replies).
+- Announcements: `reminder_manager._announce_voice` uses `style_for_announcement(type)`, unless the caller passes `style=` (the voice satellite passes `current_reply_style()`, so its replies sound like dashboard replies). An alias type (`ANNOUNCEMENT_TYPE_ALIASES`: `routine_event`, a routine step that named a calendar event) takes its base type's style and speaker route and has no Settings row; it exists only for the write-tool gate (`TECHNICAL_REFERENCE.md` → Write-tool gate).
 - `tts_backend.synthesize(..., style="")` on every backend; `LocalHTTPBackend` sends `emotion` only when non-empty.
 - Kill switch: `TTS_STYLE_ENABLED=false` (no notes sent anywhere).
 - `action=reset` clears both the one-reply style and the ongoing override.

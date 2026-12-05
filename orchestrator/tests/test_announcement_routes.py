@@ -235,6 +235,16 @@ _REMINDER = {"reminder": "media_player.reminder_target"}
             id="temperature-route-leaves-reminder",
         ),
         pytest.param(None, "temperature", "media_player.generic_default", id="temperature-legacy"),
+        # A routine step naming a calendar event plays where routine steps do:
+        # a hand-written `routine` route, else default / reminder / legacy.
+        pytest.param(
+            {**_REMINDER, "routine": "media_player.bedroom_target", "routine_event": "media_player.elsewhere"},
+            "routine_event",
+            "media_player.bedroom_target",
+            id="routine-event-uses-routine-route",
+        ),
+        pytest.param(_REMINDER, "routine_event", "media_player.reminder_target", id="routine-event-follows-reminder"),
+        pytest.param(None, "routine_event", "media_player.generic_default", id="routine-event-legacy"),
     ],
 )
 def test_route_for(stub_legacy_env, saved, category, expected):

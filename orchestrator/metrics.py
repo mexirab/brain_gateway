@@ -1341,6 +1341,9 @@ MODEL_AUTH_REJECTED = Counter(
 
 # -- Progress Tracking -------------------------------------------------------
 # -- TTS Announcements -------------------------------------------------------
+# type = the announcement's base type: an alias such as routine_event counts as
+# its base (voice_style.ANNOUNCEMENT_TYPE_ALIASES); announcement_history and
+# the reminder_manager log lines keep the exact type.
 TTS_ANNOUNCEMENTS_TOTAL = Counter(
     "bgw_tts_announcements_total",
     "TTS announcements delivered",
@@ -1371,6 +1374,7 @@ ANNOUNCE_SPEAKER_UNAVAILABLE_TOTAL = Counter(
     ["speaker"],
 )
 
+# type = base announcement type, as for TTS_ANNOUNCEMENTS_TOTAL.
 ANNOUNCE_FALLBACK_TOTAL = Counter(
     "bgw_announcement_fallback_total",
     "Announcements re-routed to the reminder speakers because every routed speaker was dead",
@@ -1378,7 +1382,8 @@ ANNOUNCE_FALLBACK_TOTAL = Counter(
 )
 
 # Announcements _announce_voice held off the speakers on purpose (never a
-# failure). type = announcement_type (fixed strings in code);
+# failure). type = announcement_type (fixed strings in code; an alias such as
+# routine_event counts as its base type, voice_style.ANNOUNCEMENT_TYPE_ALIASES);
 # reason: vacation_mode | dnd_active | voice_session_active.
 ANNOUNCE_SUPPRESSED_TOTAL = Counter(
     "bgw_announcement_suppressed_total",

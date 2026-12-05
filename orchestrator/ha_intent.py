@@ -63,7 +63,10 @@ everything risky. Known limits:
 - the memory / RAG context in the system prompt is auto-learned text too, but
   doesn't make a turn strict (it is there on every turn — strict always would
   refuse a bare "lights off"); a planted memory still needs the user's own
-  words to show device intent;
+  words to show device intent. The same goes for an announcement the user is
+  replying to: it makes the other write tools strict (``tool_intent``'s
+  ``announcement`` trigger) but not this gate, where a yes to it never counts
+  anyway;
 - the yes path needs the client to send the previous assistant turn (the
   dashboard and Telegram do), and trusts the model's own closing question:
   content the model rephrases into its last sentence (a calendar title read
@@ -83,7 +86,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, List, Optional, Set
+from typing import Any, List, Optional, Set, Tuple
 
 from orchestrator.ha_guard import HA_ALLOWED_SERVICES, HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.metrics import HA_INTENT_DECISION, HA_UNREQUESTED_BLOCKED
@@ -298,6 +301,8 @@ _QUOTED_RES = (
 # The dashboard resends spoken announcements as assistant turns, labelled
 # "[Jess announced - calendar]: …" (frontend lib/chat-history.ts).
 _ANNOUNCEMENT_LABEL_RE = re.compile(r"^\s*\[[^\]\n]{0,60}\bannounced\b[^\]\n]{0,60}\]", re.IGNORECASE)
+# The type in that label: "[Jess announced - calendar]" → "calendar".
+_ANNOUNCEMENT_TYPE_RE = re.compile(r"^\s*\[[^\]\n]{0,60}\bannounced\s*-\s*([a-z_]{1,40})\s*\]", re.IGNORECASE)
 _ANNOUNCEMENT_HISTORY_ROWS = 50
 _ANNOUNCEMENT_MIN_CHARS = 12
 
@@ -499,21 +504,69 @@ def _is_announcement(text: str) -> bool:
     (no yes-path) if the history can't be read."""
     if _ANNOUNCEMENT_LABEL_RE.match(text):
         return True
-    from orchestrator import state_store
-
     try:
-        rows = state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+        rows = recent_announcements()
     except Exception:  # noqa: BLE001
         logger.warning("[HA-INTENT] Announcement history unreadable — not treating the reply as a yes")
         return True
+    return bool(matching_announcement_types(text, announcement_index(rows)))
+
+
+def _said_in_announcement(said: str, announced: str) -> bool:
+    """``said`` holds the announcement, or is part of it (both word strings);
+    texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match."""
+    return len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
+        announced in said or (len(said) >= _ANNOUNCEMENT_MIN_CHARS and said in announced)
+    )
+
+
+def announcement_label_type(text: str) -> Optional[str]:
+    """The type in the dashboard's announcement label ("[Jess announced -
+    calendar]: …" → "calendar"), "" for a label without a readable type, None
+    when the text carries no label."""
+    if not _ANNOUNCEMENT_LABEL_RE.match(text or ""):
+        return None
+    m = _ANNOUNCEMENT_TYPE_RE.match(text)
+    return m.group(1).lower() if m else ""
+
+
+def recent_announcements() -> List[dict]:
+    """The announcement history rows both gates match against (the last
+    ``_ANNOUNCEMENT_HISTORY_ROWS``). Raises when the history can't be read."""
+    from orchestrator import state_store
+
+    return state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+
+
+def announcement_index(rows: List[dict]) -> List[Tuple[str, str]]:
+    """History rows as (word string of the text, recorded type — "" when
+    missing), worked out once for matching several turns. Keeps the rows'
+    order: newest first, as ``recent_announcements`` returns them."""
+    return [(_words(str(row.get("text") or "")), str(row.get("announcement_type") or "")) for row in rows]
+
+
+def matching_announcement_types(text: str, index: List[Tuple[str, str]]) -> Set[str]:
+    """The recorded type of every announcement in ``index`` that ``text``
+    matches (the matching ``closing_sentences`` uses). Text whose words are
+    exactly an announcement's (after the dashboard's label) takes only the
+    newest identical row's type: the same words said again carry nothing new
+    (a routine step spoken in a later session, after an earlier session typed
+    the same words ``routine_event``), and the newest is the one being replied
+    to. Text that holds an announcement among other words, or is part of one,
+    takes every such row's type, so a row never hides one with other words."""
     said = _words(text)
-    for row in rows:
-        announced = _words(str(row.get("text") or ""))
-        if len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
-            announced in said or (len(said) >= _ANNOUNCEMENT_MIN_CHARS and said in announced)
-        ):
-            return True
-    return False
+    label = _ANNOUNCEMENT_LABEL_RE.match(text or "")
+    whole = _words(text[label.end() :]) if label else said
+    kinds: Set[str] = set()
+    identical_seen = False
+    for announced, kind in index:
+        if announced == whole:
+            if not identical_seen and len(announced) >= _ANNOUNCEMENT_MIN_CHARS:
+                kinds.add(kind)
+            identical_seen = True
+        elif _said_in_announcement(said, announced):
+            kinds.add(kind)
+    return kinds
 
 
 def closing_sentences(assistant_text: str) -> List[str]:

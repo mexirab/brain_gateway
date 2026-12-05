@@ -230,10 +230,14 @@ def route_for(announcement_type: Optional[str]) -> str:
         4. Legacy env-var fallback for the original category
 
     All paths return a string — possibly empty. Callers handle empty-string
-    by raising the existing "No speakers configured" error.
+    by raising the existing "No speakers configured" error. An alias type
+    routes as its base ("routine_event" → "routine",
+    ``voice_style.ANNOUNCEMENT_TYPE_ALIASES``).
     """
+    from orchestrator.voice_style import base_announcement_type
+
     routes = load_routes().get("routes") or {}
-    cat = (announcement_type or "").lower()
+    cat = base_announcement_type((announcement_type or "").lower())
 
     if cat and routes.get(cat):
         return str(routes[cat])

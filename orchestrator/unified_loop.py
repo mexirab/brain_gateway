@@ -602,14 +602,31 @@ def _last_user_turn_has_photo(messages: list) -> bool:
 
 def _assistant_text_before_last_user(messages: list) -> str:
     """Text of the assistant message right before the last user message, or
-    "" — what a bare "yes" is answering."""
+    "" — what a bare "yes" is answering (the last item of
+    ``_assistant_texts_before_last_user``)."""
+    run = _assistant_texts_before_last_user(messages)
+    return run[-1] if run else ""
+
+
+def _assistant_texts_before_last_user(messages: list) -> List[str]:
+    """Texts of the assistant messages between the previous user message and
+    the last one, oldest first — what the user is replying to. The dashboard
+    resends announcements as assistant turns, several in a row when the user
+    didn't answer in between."""
     i = _last_user_index(messages)
-    if not i or messages[i - 1].get("role") != "assistant":
-        return ""
-    content = messages[i - 1].get("content")
-    if isinstance(content, list):
-        return _text_parts(content)
-    return content if isinstance(content, str) else ""
+    if not i:
+        return []
+    run: List[str] = []
+    for msg in reversed(messages[:i]):
+        if msg.get("role") != "assistant":
+            break
+        content = msg.get("content")
+        if isinstance(content, list):
+            run.append(_text_parts(content))
+        else:
+            run.append(content if isinstance(content, str) else "")
+    run.reverse()
+    return run
 
 
 def _detect_selfcare_action(text: str) -> dict | None:
@@ -775,6 +792,7 @@ async def run_unified_tool_loop(
     # "respond naturally" user turns: every round's home_assistant calls are
     # judged against them (ha_intent — "did the user actually ask?").
     turn_user_text = _last_user_text(messages)
+    turn_assistant_run = _assistant_texts_before_last_user(messages)
     turn_assistant_before = _assistant_text_before_last_user(messages)
     ha_assessment: Optional[Assessment] = None  # assessed on the turn's first home_assistant call
     # Someone else's text is already in play: a tool returning it ran this
@@ -784,8 +802,8 @@ async def run_unified_tool_loop(
     # Other write tools after untrusted content, and look_it_up URLs
     # (tool_intent): judged against the same user words, worked out lazily.
     # Its own strict flag (a slightly longer trusted list) and the tool that
-    # set it (or "photo"), named in its refusal log.
-    tool_turn = tool_intent.TurnIntent(turn_user_text, turn_assistant_before)
+    # set it (or "photo", or "announcement"), named in its refusal log.
+    tool_turn = tool_intent.TurnIntent(turn_user_text, turn_assistant_before, turn_assistant_run)
     write_untrusted = untrusted_seen
     write_trigger = "photo" if untrusted_seen else "-"
     tool_blocks = 0
@@ -1143,6 +1161,16 @@ async def run_unified_tool_loop(
             else:
                 # A write after someone else's text was read this turn runs only
                 # if the user asked for that kind of change (tool_intent).
+                # Replying to an announcement that read out someone else's text
+                # (a calendar title in the briefing) makes the whole turn strict,
+                # like a photo; worked out on the turn's first gated call.
+                if (
+                    not write_untrusted
+                    and tool_name in tool_intent.GATED_TOOLS
+                    and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off"
+                    and tool_turn.after_outside_announcement()
+                ):
+                    write_untrusted, write_trigger = True, "announcement"
                 refusal = tool_intent.check_call(
                     tool_turn,
                     tool_name,
