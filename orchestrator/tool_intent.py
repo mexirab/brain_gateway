@@ -178,7 +178,7 @@ limits:
   your Zentrol?") cost a "yes"; so do a plan or habit ("let me shower and
   log my meds"), a quote ("Decline the meeting: pills taken"), and any
   statement once outside text in play — an outside announcement or strict
-  reply in the history, an outside tool result or the photo this turn —
+  reply in the history, an outside tool result this turn or a photo —
   holds a dose phrase (a title typed back: "Which one should I decline?" —
   "Meds taken, that one"; also after the evening briefing's "Evening meds
   are logged", and after over-matches such as "you haven't logged your
@@ -646,8 +646,9 @@ _MEDS_TAIL = (
 )
 # The message's first clause that says anything (``_states_meds``), whole,
 # states the dose: "I just took my pills", "had my 8am meds with breakfast",
-# "my meds are taken", "meds done", "please log my meds as taken". Never "I should have taken my meds", "my
-# kid took my pills", "I took my meds yesterday", "remind me to log my meds".
+# "my meds are taken", "meds done", "please log my meds as taken". Never "I
+# should have taken my meds", "my kid took my pills", "I took my meds
+# yesterday", "remind me to log my meds".
 _MEDS_STATEMENT_RE = re.compile(
     rf"{_MEDS_FILLER}(?:i )?(?:(?:just|already|finally|have|ve|ive|also) )*"
     rf"(?:(?:{'|'.join(_MEDS_TAKE_VERBS)}) {_MEDS_MODS}{_MEDS_OBJ}|(?:{'|'.join(_MEDS_HAD_VERBS)}) {_MEDS_MODS}{_MEDS})"
@@ -739,7 +740,7 @@ _MEDS_LEAD_RE = re.compile(
 # neither spelling nor spacing hides it (``_fold_outside``): run together,
 # accents, zero-width and blank filler characters dropped, look-alike
 # letters folded (other scripts, small capitals, "l" / "1" / "I" / "|" as
-# one letter, "rn" as "m"), leet digits read as letters, any other letter
+# one letter, "rn" / "vv" as "m" / "w"), leet digits read as letters, any other letter
 # standing for any letter. A heuristic: it raises the bar for a typed-back
 # title, it can't prove there is none.
 _LOOKALIKES = str.maketrans(
@@ -754,13 +755,17 @@ _LOOKALIKES = str.maketrans(
 _BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
 # One letter drawn like another: read as one ("PiIls", "pi11s") ...
 _CONFUSABLE_CHARS = str.maketrans("l1|!", "iiii")
-# ... and two drawn like one ("rneds"), matched in the pattern.
-_CONFUSABLE_RUNS = {"m": "rn", "d": "cl", "w": "vv"}
+# ... and two drawn like one ("rneds", "svvallowed"), matched in the
+# pattern. Not "cl" for "d": with "l" read as "i" it would be "ci", which
+# "close", "clinic" and "click" are full of.
+_CONFUSABLE_RUNS = {"m": "rn", "w": "vv"}
 _LEET = str.maketrans("03457@$", "oeastas")
+_DROPPED_MARKS = str.maketrans("", "", "@$|!")
 _ANY_LETTER = "#"
+# A text longer than this (or twice this once decomposed) counts as a dose
+# phrase unread, and one turn's check reads at most the budget in folded
+# characters: past it, it grants nothing (only a crafted history gets there).
 _OUTSIDE_MAX_CHARS = 20_000
-# Characters one turn's outside-dose check reads in all; past it, it grants
-# nothing (only a crafted history gets there).
 _OUTSIDE_SCAN_BUDGET = 200_000
 _DOSE_MEDS_WORDS = (
     "meds",
@@ -775,45 +780,70 @@ _DOSE_MEDS_WORDS = (
     "dose",
 )
 _DOSE_VERBS = (*_MEDS_TAKE_VERBS, *_MEDS_HAD_VERBS, *_MEDS_LOG_VERBS, "done", "completed", "finished")
-_DOSE_GAP_WORDS = tuple({w for words in _MEDS_MOD_WORDS for w in words.split()})
 
 
 def _letters_pattern(word: str, any_letter: bool = True) -> str:
-    """``word`` as a pattern on ``_fold_outside`` text: look-alikes as one,
-    and with ``any_letter`` each letter may also be ``_ANY_LETTER``."""
-    out = []
-    for c in word.replace(" ", "").translate(_CONFUSABLE_CHARS):
-        one = (f"[{c}{_ANY_LETTER}]" if any_letter else c) if c.isalpha() else re.escape(c)
-        out.append(f"(?:{one}|{_CONFUSABLE_RUNS[c]})" if c in _CONFUSABLE_RUNS else one)
+    """``word`` as a pattern on ``_fold_outside`` text: look-alikes as one
+    ("rn" also as "m", "moming" for "morning"), and with ``any_letter``
+    each letter may also be ``_ANY_LETTER``."""
+
+    def one(c: str) -> str:
+        letter = (f"[{c}{_ANY_LETTER}]" if any_letter else c) if c.isalpha() else re.escape(c)
+        return f"(?:{letter}|{_CONFUSABLE_RUNS[c]})" if c in _CONFUSABLE_RUNS else letter
+
+    word = word.replace(" ", "").translate(_CONFUSABLE_CHARS)
+    out: List[str] = []
+    i = 0
+    while i < len(word):
+        if word.startswith("rn", i):
+            out.append(f"(?:{one('r')}{one('n')}|{one('m')})")
+            i += 2
+        else:
+            out.append(one(word[i]))
+            i += 1
     return "".join(out)
 
 
-def _alternatives(words: Iterable[str], any_letter: bool = True) -> str:
-    return "|".join(_letters_pattern(w, any_letter) for w in sorted(set(words), key=len, reverse=True))
+def _alternatives(words: Iterable[str], any_letter_from: int = 0) -> str:
+    """``words`` as one alternation, longest first; a word of at least
+    ``any_letter_from`` letters may hold ``_ANY_LETTER``."""
+    return "|".join(
+        _letters_pattern(w, any_letter=len(w.replace(" ", "")) >= any_letter_from)
+        for w in sorted(set(words), key=lambda w: (-len(w), w))
+    )
 
 
-def _dose_detector(med_words: Iterable[str] = (), optional_words: Iterable[str] = ()) -> re.Pattern:
+def _dose_detector(med_words: Iterable[str] = (), optional_words: Iterable[str] = ()) -> re.Pattern[str]:
     """The dose-phrase pattern, with the user's own med names: their
     distinctive words count as meds words, their other words as gap words.
-    Gap words match only as spelled (look-alikes aside), so that a run of
-    ``_ANY_LETTER`` can't be read many ways; a time ("10am") also as its
-    leet reading reads it ("ioam")."""
+    Gap words are the grammar's modifiers, each one gap word as the grammar
+    counts it ("this morning s"), and a time ("10am", also as the leet
+    reading reads it: "ioam"). Each is matched atomically, so a run of
+    digits or ``_ANY_LETTER`` can't be split many ways; one of 4+ letters
+    may hold ``_ANY_LETTER`` ("m\u0585rning")."""
     meds = _alternatives({*_DOSE_MEDS_WORDS, *med_words})
     verbs = _alternatives(_DOSE_VERBS)
-    gap = rf"(?:{_alternatives({*_DOSE_GAP_WORDS, *optional_words}, any_letter=False)}|[\dio]{{1,2}}(?:am|pm)?){{0,{_MEDS_MAX_MODS}}}"
+    words = _alternatives({*_MEDS_MOD_WORDS, *optional_words}, any_letter_from=4)
+    gap = rf"(?:(?>{words}|[\dio]{{1,2}}(?:am|pm)?)){{0,{_MEDS_MAX_MODS}}}"
     return re.compile(rf"(?=(?P<m1>{meds}){gap}.{{0,10}}(?P<v1>{verbs})|(?P<v2>{verbs}){gap}.{{0,14}}(?P<m2>{meds}))")
 
 
 _DOSE_PHRASE_RE = _dose_detector()
 
 
-def _fold_outside(text: str) -> str:
+def _fold_outside(text: str) -> Optional[str]:
     """``text`` read run together for ``_dose_detector``: lowercase ASCII
-    letters and digits (plus "@" and "$" for the leet reading), accents,
-    zero-width and blank filler characters dropped, look-alikes folded, any
-    other letter ``_ANY_LETTER``."""
+    letters and digits (plus "@", "$", "|" and "!" for the leet and
+    look-alike readings), accents, zero-width and blank filler characters
+    dropped, look-alikes folded, any other letter ``_ANY_LETTER``. None when
+    it is longer than the check reads (``_OUTSIDE_MAX_CHARS``)."""
+    if len(text) > _OUTSIDE_MAX_CHARS:
+        return None
+    decomposed = unicodedata.normalize("NFKD", text).lower()
+    if len(decomposed) > 2 * _OUTSIDE_MAX_CHARS:
+        return None
     out: List[str] = []
-    for ch in unicodedata.normalize("NFKD", text[:_OUTSIDE_MAX_CHARS]).lower():
+    for ch in decomposed:
         if ch.isascii():
             if ch.isalnum() or ch in "@$|!":
                 out.append(ch)
@@ -826,18 +856,25 @@ def _fold_outside(text: str) -> str:
     return "".join(out)
 
 
-def _holds_dose_phrase(text: str, pattern: re.Pattern = _DOSE_PHRASE_RE) -> bool:
-    """A meds word and a dose verb a few characters apart in ``text``
-    (``_fold_outside``, read with and without leet digits), each matched word
-    mostly real letters: a run of other scripts' letters alone never
-    matches."""
-    folded = _fold_outside(text)
-    for reading in (folded.replace("@", "").replace("$", ""), folded.translate(_LEET)):
+def _dose_phrase_in(folded: str, pattern: re.Pattern[str] = _DOSE_PHRASE_RE) -> bool:
+    """A meds word and a dose verb a few characters apart in ``folded``
+    (``_fold_outside``), read with "@", "$", "|" and "!" dropped ("Me|ds")
+    and as leet ("M3ds", "Pi||s"), each matched word mostly real letters: a
+    run of other scripts' letters alone never matches."""
+    dropped = folded.translate(_DROPPED_MARKS)
+    for reading in (dropped, folded.translate(_LEET)):
         for match in pattern.finditer(reading.translate(_CONFUSABLE_CHARS)):
             matched = [g for g in match.groups() if g]
             if all(2 * w.count(_ANY_LETTER) <= len(w) for w in matched):
                 return True
     return False
+
+
+def _holds_dose_phrase(text: str, pattern: re.Pattern[str] = _DOSE_PHRASE_RE) -> bool:
+    """``text`` holds a dose phrase (``_dose_phrase_in``), or is longer than
+    the check reads."""
+    folded = _fold_outside(text)
+    return folded is None or _dose_phrase_in(folded, pattern)
 
 
 _MEDS_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?\n]+|\s[-–—]\s")
@@ -921,8 +958,8 @@ def _meds_clauses(lowered: str) -> List[str]:
     return [w for w in (word_string(c) for c in _MEDS_CLAUSE_SPLIT_RE.split(lowered)) if w]
 
 
-def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> Optional[str]:
-    """The user's words that state the dose, or None: the message's first
+def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> bool:
+    """The user's words state the dose: the message's first
     clause that says anything (past "hey Jess", "yes I did",
     ``_MEDS_LEAD_RE``), whole (``_MEDS_STATEMENT_RE``) or, split at "and" /
     "then" / "but", as its first part that says anything ("I took my meds and
@@ -933,13 +970,12 @@ def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> Optional[str]:
         if _MEDS_LEAD_RE.fullmatch(clause):
             continue
         if _MEDS_STATEMENT_RE.fullmatch(_as_meds(clause, names)):
-            return clause
-        for part in _MEDS_JOIN_SPLIT_RE.split(clause):
-            part = part.strip()
-            if part and not _MEDS_LEAD_RE.fullmatch(part):
-                return part if _MEDS_STATEMENT_RE.fullmatch(_as_meds(part, names)) else None
-        return None
-    return None
+            return True
+        parts = [p.strip() for p in _MEDS_JOIN_SPLIT_RE.split(clause)]
+        said = [p for p in parts if p and not _MEDS_LEAD_RE.fullmatch(p)]
+        if said:
+            return bool(_MEDS_STATEMENT_RE.fullmatch(_as_meds(said[0], names)))
+    return False
 
 
 def _rx(*alternatives: str) -> re.Pattern:
@@ -1881,6 +1917,7 @@ class TurnIntent:
         self._outside_texts: List[str] = []
         self._outside_read = 0
         self._outside_budget = _OUTSIDE_SCAN_BUDGET
+        self._dose_re: Optional[re.Pattern[str]] = None
         # The sentences of Jess's question a medication yes answered.
         self._meds_ask: List[str] = []
         self._words: Optional[str] = None
@@ -2074,13 +2111,14 @@ class TurnIntent:
         """How a medication write on a judged turn is asked for: "request"
         when the message's first clause states the dose (``_states_meds``)
         and no outside text in play holds a dose phrase
-        (``doses_in_outside_text``) or, with
-        ``step_answer`` (the meds step is the current one), the whole message
+        (``doses_in_outside_text``) or, with ``step_answer`` (the meds step
+        is the current one), the whole message
         is a done-answer right after the routine's own prompt or nudge for
         that step; "confirmed" when a bare yes (or a done-answer) answers
         Jess's question offering to log or mark the meds, or asking whether
         they were taken (``_asked_about_meds``). None otherwise, and always
-        with a question or ``_MEDS_NOT_RE`` / a negation in any clause."""
+        with a question, or a negation, ``_MEDS_NOT_RE`` or a closing tag
+        (``_MEDS_TAG_RE``: ", right") in any clause."""
         self._prepare()
         words = self._words or ""
         lowered = strip_howto(lower_text(self._user_text))
@@ -2095,7 +2133,7 @@ class TurnIntent:
         done_answer = bool(_MEDS_STEP_ANSWER_RE.fullmatch(words) or _ACK_RE.fullmatch(words))
         if step_answer and done_answer and self._follows_step_prompt():
             return "request"
-        if _states_meds(lowered, names) is not None and not self.doses_in_outside_text():
+        if _states_meds(lowered, names) and not self.doses_in_outside_text():
             return "request"
         yes = is_affirmative(self._user_text) or done_answer or bool(_MEDS_DID_RE.fullmatch(words))
         if yes and self._asked_about_meds(names):
@@ -2144,18 +2182,21 @@ class TurnIntent:
         outside announcement or a strict reply in the history, or outside
         text this turn (``note_outside_text``). Then a statement of the dose
         may be that text typed back, so it costs a "yes". Jess's own replies
-        aren't read. The history is read once, later text as it comes. An
-        error, or more text than the budget, counts as a dose phrase."""
+        aren't read, except one fingerprinted strict (it may quote the
+        outside text, so her "Logged your meds" there counts too). The
+        history is read once, later text as it comes. An error, a text longer
+        than the check reads, or more text than the budget counts as a dose
+        phrase."""
         if self._outside_doses:
             return True
         try:
             texts: List[str] = []
             if self._outside_doses is None:
-                turns = [
+                turns = dict.fromkeys(
                     t
                     for t in (*self._assistant_earlier, *self._run_replies, self._assistant_before)
                     if isinstance(t, str) and t.strip()
-                ]
+                )
                 texts = [
                     t
                     for t in turns
@@ -2170,27 +2211,31 @@ class TurnIntent:
         return self._outside_doses
 
     def _reads_dose_phrase(self, texts: Sequence[str]) -> bool:
-        if not texts:
-            return False
-        pattern = self._dose_pattern()
+        """One of ``texts`` holds a dose phrase, is longer than the check
+        reads, or takes the turn past its budget (``_OUTSIDE_SCAN_BUDGET``
+        folded characters)."""
         for text in texts:
-            self._outside_budget -= min(len(text), _OUTSIDE_MAX_CHARS)
+            folded = _fold_outside(text)
+            if folded is None:
+                logger.info("[TOOL-INTENT] Outside text longer than the dose check reads — granting nothing")
+                return True
+            self._outside_budget -= len(folded)
             if self._outside_budget < 0:
                 logger.info("[TOOL-INTENT] Outside text over the dose check's budget — granting nothing")
                 return True
-            if _holds_dose_phrase(text, pattern):
+            if _dose_phrase_in(folded, self._dose_pattern()):
                 return True
         return False
 
-    def _dose_pattern(self) -> re.Pattern:
-        """``_dose_detector`` with the user's med names: their distinctive
-        words as meds words, their other words as gap words."""
-        names = self._medication_names()
-        if not names:
-            return _DOSE_PHRASE_RE
-        meds = {w for n in names for w in n.required if not _MEDS_WORD_RE.fullmatch(w)}
-        optional = {w for n in names for w in n.words - n.required if not _MEDS_WORD_RE.fullmatch(w)}
-        return _dose_detector(meds, optional)
+    def _dose_pattern(self) -> re.Pattern[str]:
+        """``_dose_detector`` with the user's med names (their distinctive
+        words as meds words, their other words as gap words), built once."""
+        if self._dose_re is None:
+            names = self._medication_names()
+            meds = {w for n in names for w in n.required if not _MEDS_WORD_RE.fullmatch(w)}
+            optional = {w for n in names for w in n.words - n.required if not _MEDS_WORD_RE.fullmatch(w)}
+            self._dose_re = _dose_detector(meds, optional) if names else _DOSE_PHRASE_RE
+        return self._dose_re
 
     def _asked_about_meds(self, names: Tuple[_MedName, ...]) -> bool:
         """Jess's closing question is, word for word, an offer to log or mark

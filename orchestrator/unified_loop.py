@@ -625,16 +625,17 @@ def _last_user_turn_has_photo(messages: list) -> bool:
     return bool(_IMAGE_ANALYSIS_RE.search(content))
 
 
-def _last_user_photo_text(messages: list) -> str:
-    """The photo analysis in the last user message, or "": someone else's
-    words (a note, a screenshot) the model reads inside the user's turn."""
-    i = _last_user_index(messages)
-    if i is None:
-        return ""
-    content = messages[i]["content"]
-    text = _text_parts(content) if isinstance(content, list) else content
-    match = _IMAGE_ANALYSIS_RE.search(text) if isinstance(text, str) else None
-    return match.group(0) if match else ""
+def _photo_texts(messages: list) -> List[str]:
+    """The photo analyses in the user messages the model reads: someone
+    else's words (a note, a screenshot) inside the user's turns."""
+    texts = []
+    for msg in messages:
+        content = msg.get("content") if msg.get("role") == "user" else None
+        text = _text_parts(content) if isinstance(content, list) else content
+        match = _IMAGE_ANALYSIS_RE.search(text) if isinstance(text, str) else None
+        if match:
+            texts.append(match.group(0))
+    return texts
 
 
 def _assistant_text_before_last_user(messages: list) -> str:
@@ -895,7 +896,8 @@ async def run_unified_tool_loop(
     tool_turn = tool_intent.TurnIntent(
         turn_user_text, turn_assistant_before, turn_assistant_run, _assistant_texts_before_run(messages)
     )
-    tool_turn.note_outside_text(_last_user_photo_text(messages))
+    for photo in _photo_texts(messages):
+        tool_turn.note_outside_text(photo)
     write_untrusted = untrusted_seen
     earlier_trigger: Optional[str] = None
     write_trigger = "photo" if untrusted_seen else "-"
@@ -1346,20 +1348,17 @@ async def run_unified_tool_loop(
             tool_results = [await _run_one(*pc) for pc in parsed_calls]
         if any(pc[3] is None and pc[1] not in TRUSTED_RESULT_TOOLS for pc in parsed_calls):
             untrusted_seen = True
-        # A dose phrase in an outside result this turn (or the photo's
-        # analysis, noted above) makes the user's own dose statement cost a
-        # "yes" in later rounds: the user may have typed back a subject they
-        # saw elsewhere.
+        # An outside result makes the rest of the turn's writes strict, and
+        # a dose phrase in it (or in a photo's analysis, noted above) makes
+        # the user's own dose statement cost a "yes" in later rounds: the
+        # user may have typed back a subject they saw elsewhere.
         for pc, (_cid, _name, result) in zip(parsed_calls, tool_results, strict=True):
             if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
                 tool_turn.note_outside_text(result)
-        if not write_untrusted:
-            for pc in parsed_calls:
-                if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
+                if not write_untrusted:
                     write_untrusted = True
                     if not earlier_trigger:
                         write_trigger = pc[1]
-                    break
 
         # Add tool results to conversation
         # Use proper tool role messages if the model sent native tool_calls

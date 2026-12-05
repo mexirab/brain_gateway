@@ -42,6 +42,7 @@ strict even when it isn't what the user is answering right now.
 """
 
 import logging
+import time
 from datetime import datetime
 from unittest.mock import AsyncMock
 
@@ -1405,6 +1406,10 @@ def _titled(title):
         (_titled("rneds taken"), "meds taken, that one", False),
         (_titled("\u1d0d\u1d07\u1d05\ua731 taken"), "Meds taken", False),
         (_titled("M\u115fe\u115fds taken"), "Meds taken", False),
+        (_titled("Svvallowed my meds"), "swallowed my meds", False),
+        (_titled("Took my m\u0585rning and evening meds"), "took my morning and evening meds, that one", False),
+        (_titled("Took my moming and evening meds"), "took my morning and evening meds", False),
+        (_titled("Me|ds taken"), "Meds taken", False),
         (_titled("Dentist"), "Meds taken", True),
         (_titled("\u5b9a\u4f8b\u4f1a\u8b70\u306e\u78ba\u8a8d\u3067\u3059"), "Meds taken", True),
     ],
@@ -1438,6 +1443,10 @@ def _titled(title):
         "rn-for-m",
         "small-capitals",
         "blank-hangul-fillers",
+        "vv-for-w",
+        "look-alike-in-a-gap-word",
+        "m-for-rn-in-a-gap-word",
+        "bar-inside-a-word",
         "no-dose-title",
         "other-script-title",
     ],
@@ -1556,6 +1565,8 @@ def _statements():
         "all my usual 10am 12pm morning and evening ",
         "the 9am ",
         "both ",
+        "today s this morning s ",
+        "this morning s " * tool_intent._MEDS_MAX_MODS,
     )
     for verb in (*tool_intent._MEDS_TAKE_VERBS, *tool_intent._MEDS_HAD_VERBS, *tool_intent._MEDS_LOG_VERBS):
         for gap in gaps:
@@ -1606,10 +1617,11 @@ def test_the_outside_dose_check_reads_later_text_as_it_comes(monkeypatch):
 
 
 def test_the_outside_dose_check_grants_nothing_past_its_budget(monkeypatch, caplog):
+    """The budget counts folded characters ("dentistonfriday": 15 a copy)."""
     _history(monkeypatch, ("calendar", QUIET_CALENDAR))
-    monkeypatch.setattr(tool_intent, "_OUTSIDE_SCAN_BUDGET", 1000)
+    monkeypatch.setattr(tool_intent, "_OUTSIDE_SCAN_BUDGET", 800)
     turn = tool_intent.TurnIntent("meds taken", "You're welcome!", ["You're welcome!"], [])
-    turn.note_outside_text("Dentist on Friday. " * 40)
+    turn.note_outside_text("Dentist on Friday. " * 50)  # 950 characters, 750 folded
 
     assert turn.doses_in_outside_text() is False
     turn.note_outside_text("Dentist on Friday. " * 20)
@@ -1618,11 +1630,112 @@ def test_the_outside_dose_check_grants_nothing_past_its_budget(monkeypatch, capl
     assert "over the dose check's budget" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["Dentist on Friday. " * 1100 + "Meds taken.", "\ufdfa" * 2500],
+    ids=["past-the-cut", "decomposes-past-the-cut"],
+)
+def test_text_longer_than_the_check_reads_counts_as_a_dose_phrase(text, monkeypatch, caplog):
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+    turn = tool_intent.TurnIntent("meds taken", "You're welcome!", ["You're welcome!"], [])
+    turn.note_outside_text(text)
+
+    with caplog.at_level(logging.INFO):
+        assert turn.doses_in_outside_text() is True
+    assert tool_intent._holds_dose_phrase(text)
+    assert "longer than the dose check reads" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "unit,names",
+    [
+        ("meds" + "1" * 16, ()),
+        ("had" + "7" * 16, ()),
+        ("meds" + "o" * 16, ()),
+        ("Your meds 4111 1111 1111 1111. ", ()),
+        ("meds" + "10" * 8, ("10", "mg")),
+    ],
+    ids=["ones", "digits", "oes", "card-numbers", "numbered-name"],
+)
+def test_the_dose_phrase_check_never_backtracks_for_long(unit, names):
+    """Runs of digits or i / o look-alikes after a meds word or verb, which a
+    non-atomic gap split in thousands of ways (seconds a text)."""
+    text = unit * (tool_intent._OUTSIDE_MAX_CHARS // len(unit))
+    pattern = tool_intent._dose_detector(["zentrol"], names) if names else tool_intent._DOSE_PHRASE_RE
+
+    started = time.perf_counter()
+    tool_intent._holds_dose_phrase(text, pattern)
+
+    assert time.perf_counter() - started < 0.5
+
+
+def test_the_history_is_read_once_and_a_dose_phrase_sticks(monkeypatch):
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+    read = []
+    fold = tool_intent._fold_outside
+    monkeypatch.setattr(tool_intent, "_fold_outside", lambda text: read.append(text) or fold(text))
+    history = [_label("calendar", QUIET_CALENDAR), "Okay."]
+    turn = tool_intent.TurnIntent("meds taken", "Okay.", history, history)
+
+    assert turn.doses_in_outside_text() is False
+    turn.note_outside_text("Subject: Meds taken")
+    assert turn.doses_in_outside_text() is True
+    turn.note_outside_text("Subject: Dentist")
+    assert turn.doses_in_outside_text() is True
+
+    assert read == [_label("calendar", QUIET_CALENDAR), "Subject: Meds taken"]
+
+
+def test_an_unreadable_announcement_type_fails_the_dose_check_closed(monkeypatch, caplog):
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+
+    def broken(self, text):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(tool_intent.AnnouncementReader, "types", broken)
+    turn = tool_intent.TurnIntent("meds taken", "You're welcome!", ["You're welcome!"], [])
+
+    with caplog.at_level(logging.WARNING):
+        assert turn.doses_in_outside_text() is True
+    assert "Outside dose check failed (ValueError)" in caplog.text
+
+
+async def test_jess_own_words_in_a_strict_reply_count_too(monkeypatch):
+    """A strict reply may quote the outside text, so it is read whole."""
+    strict = "Logged your meds. You have Dentist at 3pm."
+    tool_intent.remember_reply(strict, strict=True)
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+
+    executed, _ = await _one(
+        "selfcare_log", MEDICATION, [*QUIET_ANSWERED, _u("what's on?"), _a(strict)], "took my meds"
+    )
+
+    assert executed == []
+
+
+@pytest.mark.parametrize(
+    "text,states",
+    [
+        ("ok then, took my meds", True),
+        ("jess and, I took my meds", True),
+        ("decline the meeting and, pills taken", False),
+    ],
+)
+def test_a_clause_of_fillers_alone_moves_on_to_the_next(text, states):
+    assert tool_intent._states_meds(tool_intent.lower_text(text), ()) is states
+
+
+def test_cl_is_not_read_as_d():
+    """With "l" read as "i" it would be "ci", which everyday words are full of."""
+    assert not tool_intent._holds_dose_phrase("Store closed, order completed.")
+    assert not tool_intent._holds_dose_phrase("Close the ticket: done.")
+
+
 async def test_the_outside_dose_check_fails_closed(monkeypatch, caplog):
     def broken(*args):
         raise ValueError("boom")
 
-    monkeypatch.setattr(tool_intent, "_holds_dose_phrase", broken)
+    monkeypatch.setattr(tool_intent, "_dose_phrase_in", broken)
 
     with caplog.at_level(logging.WARNING):
         executed, result = await _one("selfcare_log", MEDICATION, QUIET_ANSWERED, "I took my meds")

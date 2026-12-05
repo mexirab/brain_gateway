@@ -346,3 +346,27 @@ async def test_tool_execution_failure():
     (tool_msg,) = [m for m in messages if m.get("role") == "tool"]
     assert tool_msg["content"] == "The web_search tool encountered an error. Please try again."
     assert "API timeout" not in tool_msg["content"]
+
+
+def test_photo_texts_reads_every_user_photo_in_either_form():
+    """The write gate reads each photo's analysis the model still sees (a
+    note or screenshot the user may type back); an assistant's copy isn't
+    one."""
+    from orchestrator.unified_loop import _photo_texts
+
+    note = "[Image 1 Analysis]\nA note on the fridge."
+    receipt = "[Image 1 Analysis]\nA receipt."
+    messages = [
+        {"role": "user", "content": f"look at this\n\n{note}"},
+        {"role": "assistant", "content": f"It says hi.\n\n{note}"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"and this?\n\n{receipt}"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+            ],
+        },
+        {"role": "user", "content": "no photo here"},
+    ]
+
+    assert _photo_texts(messages) == [note, receipt]
