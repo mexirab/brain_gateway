@@ -740,9 +740,9 @@ _MEDS_LEAD_RE = re.compile(
 # neither spelling nor spacing hides it (``_fold_outside``): run together,
 # accents, zero-width and blank filler characters dropped, look-alike
 # letters folded (other scripts, small capitals, "l" / "1" / "I" / "|" as
-# one letter, "rn" / "vv" as "m" / "w"), leet digits read as letters, any other letter
-# standing for any letter. A heuristic: it raises the bar for a typed-back
-# title, it can't prove there is none.
+# one letter, "rn" / "vv" as "m" / "w"), leet digits read as letters, any
+# other letter standing for any letter. A heuristic: it raises the bar for
+# a typed-back title, it can't prove there is none.
 _LOOKALIKES = str.maketrans(
     "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455\u0501\u04bb"
     "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9"

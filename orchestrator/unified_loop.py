@@ -628,7 +628,7 @@ def _last_user_turn_has_photo(messages: list) -> bool:
 def _photo_texts(messages: list) -> List[str]:
     """The photo analyses in the user messages the model reads: someone
     else's words (a note, a screenshot) inside the user's turns."""
-    texts = []
+    texts: List[str] = []
     for msg in messages:
         content = msg.get("content") if msg.get("role") == "user" else None
         text = _text_parts(content) if isinstance(content, list) else content

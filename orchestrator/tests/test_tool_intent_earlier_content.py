@@ -1654,13 +1654,17 @@ def test_text_longer_than_the_check_reads_counts_as_a_dose_phrase(text, monkeypa
         ("meds" + "o" * 16, ()),
         ("Your meds 4111 1111 1111 1111. ", ()),
         ("meds" + "10" * 8, ("10", "mg")),
+        # Letters outside the table (read as any letter) then digits: the
+        # slowest shape found, linear (about 80 ms a capped tool result).
+        ("took" + "\u13a0" * 96 + "1234567890", ()),
     ],
-    ids=["ones", "digits", "oes", "card-numbers", "numbered-name"],
+    ids=["ones", "digits", "oes", "card-numbers", "numbered-name", "unknown-letters-then-digits"],
 )
 def test_the_dose_phrase_check_never_backtracks_for_long(unit, names):
     """Runs of digits or i / o look-alikes after a meds word or verb, which a
-    non-atomic gap split in thousands of ways (seconds a text)."""
-    text = unit * (tool_intent._OUTSIDE_MAX_CHARS // len(unit))
+    non-atomic gap split in thousands of ways (seconds a text). At the tool
+    result cap (8000 characters), the size most outside text comes in."""
+    text = unit * (8000 // len(unit))
     pattern = tool_intent._dose_detector(["zentrol"], names) if names else tool_intent._DOSE_PHRASE_RE
 
     started = time.perf_counter()
