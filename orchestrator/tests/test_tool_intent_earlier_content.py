@@ -16,6 +16,10 @@ strict even when it isn't what the user is answering right now.
   those types;
 - ``routine_event`` (a routine step that named a calendar event) is outside
   text earlier in the history; a plain ``routine`` step never is;
+- a judged turn moves the routine once (run against routine_manager itself):
+  no done after a skip, a stop + start_routine, a logging selfcare_log or
+  another done, and no ack after any of them; a routine ack needs the current
+  step's prompt word for word, as routine_manager words it;
 - the model can't forge what an ack answers: a reply that copies a
   reminder's label and text (after a mail read, or on a turn only the
   earlier invite made strict) is never acknowledged;
@@ -119,13 +123,14 @@ def _executed(execute_tool):
     return [c.args[0] for c in execute_tool.call_args_list]
 
 
-async def _turn(calls, history, user_text, *, final="Okay.", results="ok", tools=None):
+async def _turn(calls, history, user_text, *, final="Okay.", results="ok", tools=None, execute=None):
     """One loop turn after ``history``: the model makes ``calls`` (one list per
-    round), then answers ``final``. Returns (executed tool names, the result
-    the model got per call id, the loop's reply)."""
+    round), then answers ``final``. ``execute``: runs the tools (else each
+    returns ``results``). Returns (executed tool names, the result the model
+    got per call id, the loop's reply)."""
     rounds = [reply("", [tool_call(name, args, cid) for name, args, cid in batch]) for batch in calls]
     call_model = AsyncMock(side_effect=[*rounds, reply(final)])
-    execute_tool = AsyncMock(return_value=results)
+    execute_tool = AsyncMock(side_effect=execute) if execute else AsyncMock(return_value=results)
     messages = [*history, _u(user_text)]
     names = tools or sorted({name for batch in calls for name, _, _ in batch} | {"web_search"})
     result = await run_loop(call_model, execute_tool, messages=messages, tools=tools_named(*names))
@@ -727,6 +732,176 @@ async def test_one_ack_grants_one_write_per_turn(calls, monkeypatch):
     assert executed == [calls[0][0]]
     assert _acknowledged(calls[0][0]) == before + 1
     assert all(by_id[cid] == REFUSALS[tool] for tool, _, cid in calls[1:])
+
+
+@pytest.fixture
+def real_routines(monkeypatch):
+    """routine_action and start_routine run against routine_manager itself;
+    returns (the steps the F-006 bridge marks done, in order — a meds step
+    marked there logs medication —, the tool runner)."""
+    marked = []
+    for name in ("_announce_voice", "_fire_step_ha_action"):
+        monkeypatch.setattr(routine_manager, name, AsyncMock())
+    monkeypatch.setattr(routine_manager, "_get_calendar_buffer", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(routine_manager, "_get_calendar_summary_text", AsyncMock(return_value=""))
+    for name in ("_schedule_nudge", "_cancel_nudge", "_record_routine_progress"):
+        monkeypatch.setattr(routine_manager, name, lambda *a, **k: None)
+    monkeypatch.setattr(
+        "orchestrator.selfcare_manager.mark_selfcare_from_routine_step", lambda step: marked.append(step.label)
+    )
+    monkeypatch.setattr("orchestrator.context_tracker.record_context", AsyncMock())
+    evening = [{"id": "e1", "label": "take your evening meds"}, {"id": "e2", "label": "brush teeth"}]
+    monkeypatch.setattr(routine_manager, "_routines", {"evening": {"display_name": "Evening", "steps": evening}})
+
+    async def execute(name, args):
+        if name == "routine_action":
+            return await routine_manager.advance_step(args.get("action", "done"))
+        if name == "start_routine":
+            return await routine_manager.start_routine(args.get("routine_id", ""))
+        return "ok"
+
+    return marked, execute
+
+
+def _dones(count):
+    # Told apart by an argument routine_action ignores (the loop's duplicate
+    # check keeps them all).
+    return [("routine_action", {"action": "done", "n": n}, f"d{n}") for n in range(count)]
+
+
+SKIP = {"action": "skip"}
+
+
+@pytest.mark.parametrize(
+    "user_text,rounds,marked_after",
+    [
+        ("okay", [_dones(1)], ["stretch"]),
+        # The ack is judged against the step it prompted; an ungated skip (or
+        # a stop + start_routine) in the same round moves the session first.
+        ("okay", [[("routine_action", SKIP, "s0"), *_dones(1)]], []),
+        ("okay", [[*[("routine_action", {"action": "skip", "n": n}, f"s{n}") for n in range(3)], *_dones(1)]], []),
+        (
+            "okay",
+            [
+                [
+                    ("routine_action", {"action": "stop"}, "s0"),
+                    ("start_routine", {"routine_id": "evening"}, "s1"),
+                    *_dones(1),
+                ]
+            ],
+            [],
+        ),
+        # A refused call works the ack out in round 1, a skip moves the
+        # session, round 2's done would spend the cached ack.
+        ("okay", [[("selfcare_log", {"action": "water"}, "w"), ("routine_action", SKIP, "s0")], _dones(1)], []),
+        # A bare "done" asks for one step, not three.
+        ("done", [_dones(3)], ["stretch"]),
+        ("done", [_dones(1), [("routine_action", {"action": "done", "n": 9}, "d9")]], ["stretch"]),
+    ],
+    ids=["control", "skip-done", "skips-done", "stop-start-done", "cached-ack", "done-x3", "done-per-round"],
+)
+async def test_a_judged_turn_moves_the_routine_once(user_text, rounds, marked_after, real_routines, monkeypatch):
+    """After an earlier invite, one "okay" or "done" marks the prompted step
+    and never walks on to the meds step after it."""
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", "breakfast", current=1)
+
+    _, by_id, _ = await _turn(rounds, [*ANSWERED, _a(_label("routine", STRETCH))], user_text, execute=execute)
+
+    assert marked == marked_after
+    done_ids = [cid for batch in rounds for name, args, cid in batch if args.get("action") == "done"]
+    assert [by_id[cid] == REFUSALS["routine_action"] for cid in done_ids] == [
+        marked_after == [] or i > 0 for i in range(len(done_ids))
+    ]
+
+
+async def test_done_after_a_routine_event_step_marks_that_step_only(real_routines, monkeypatch):
+    marked, execute = real_routines
+    _history(monkeypatch, ("routine_event", EVENT_STEP), ("calendar", CALENDAR))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
+
+    await _turn([_dones(3)], [*ANSWERED, _a(_label("routine_event", EVENT_STEP))], "done", execute=execute)
+
+    assert marked == ["stretch"]
+
+
+async def test_an_unjudged_turn_still_moves_the_routine_freely(real_routines, monkeypatch):
+    """The limit is the judged turns' cost: with no outside text in the history
+    the turn isn't judged at all."""
+    marked, execute = real_routines
+    _history(monkeypatch, ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
+
+    await _turn([_dones(2)], [_a(_label("routine", STRETCH))], "done", execute=execute)
+
+    assert marked == ["stretch", "take your meds"]
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        # selfcare_log advances a matching step itself (the F-006 bridge).
+        [("selfcare_log", MEDICATION, "c1"), ("routine_action", DONE, "c2")],
+        # start_routine opens a session whose first step nobody prompted.
+        [("start_routine", {"routine_id": "evening"}, "c1"), ("routine_action", DONE, "c2")],
+    ],
+    ids=["meds-then-done", "start-then-done"],
+)
+async def test_a_done_after_another_routine_move_is_refused(calls, monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR))
+
+    executed, by_id, _ = await _turn([calls], ANSWERED, "I took my meds")
+
+    assert executed == [calls[0][0]]
+    assert by_id["c2"] == REFUSALS["routine_action"]
+
+
+async def test_no_ack_once_the_routine_moved(monkeypatch):
+    """The "okay" answered the stretch step; after a skip it would log
+    movement against the meds step."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
+
+    executed, by_id, _ = await _turn(
+        [[("routine_action", SKIP, "c1"), ("selfcare_log", {"action": "movement"}, "c2")]],
+        [*ANSWERED, _a(_label("routine", STRETCH))],
+        "okay",
+    )
+
+    assert executed == ["routine_action"]
+    assert by_id["c2"] == REFUSALS["selfcare_log"]
+
+
+async def test_a_status_check_does_not_move_the_routine(monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
+
+    executed, _, _ = await _turn(
+        [[("routine_action", {"action": "status"}, "c1"), ("routine_action", DONE, "c2")]],
+        [*ANSWERED, _a(_label("routine", STRETCH))],
+        "okay",
+    )
+
+    assert executed == ["routine_action", "routine_action"]
+
+
+@pytest.mark.parametrize("position", ["first", "middle", "last"])
+def test_a_step_prompt_is_read_exactly_as_routine_manager_words_it(position, monkeypatch):
+    def said(label):
+        step = routine_manager.RoutineStep(id="s", label=label)
+        text, kind = routine_manager._build_step_announcement(
+            step, None, None, position == "first", position == "last", False, 2
+        )
+        assert kind == routine_manager.ROUTINE
+        return tool_intent.word_string(text)
+
+    _session(monkeypatch, "stretch")
+    assert tool_intent._prompts_current_step(said("stretch"))
+    # A step whose label only starts with the current one's is another step.
+    assert not tool_intent._prompts_current_step(said("stretch legs"))
+    _session(monkeypatch, "stretch legs")
+    assert not tool_intent._prompts_current_step(said("stretch"))
 
 
 @pytest.mark.parametrize("template", routine_manager._NUDGE_TEMPLATES, ids=["still-on", "still-working", "move-past"])

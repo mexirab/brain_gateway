@@ -54,8 +54,8 @@ Reminder, selfcare and plain routine announcements, whose text the
 orchestrator writes from the user's own data and config, never make a turn
 strict, and they keep "okay" working: right after one, a short ack — the
 whole message ("okay", "took it", "already did", "done"; never "yeah in a
-bit") — makes one write a turn (``TurnIntent.take_ack``): it logs the
-selfcare action the recorded text names (``selfcare_log`` with that action
+bit") — makes one write a turn, and none once the routine has moved this
+turn (``TurnIntent.take_ack``): it logs the selfcare action the recorded text names (``selfcare_log`` with that action
 only, its ``detail`` (if any) in the announcement's own words or plain meds
 words) or, after a plain routine step that prompts the active session's
 current step, marks that step done (``routine_action`` done), counted as
@@ -180,8 +180,9 @@ limits:
 - only a reminder, selfcare or plain routine announcement grants an ack,
   one write a turn, and only the ``selfcare_log`` action its text names (plus
   ``routine_action`` done after a routine step); a routine announcement only
-  while it prompts the active session's current step ("First up:", "Next:",
-  "Last thing:" + its label): a nudge ("Still on …?" — "yep" means still
+  while it is, word for word, the active session's current step prompt
+  ("Got it. Next: …", "Almost done. Last thing: …" or the end of the first
+  step's greeting, with that step's label): a nudge ("Still on …?" — "yep" means still
   working), the move-past warning, resume, pause, stop, the wrap-up or a step
   the session has moved past (by voice, with the chat still showing it)
   grant nothing; "okay" to a focus, progress or interrupt
@@ -198,6 +199,14 @@ limits:
   action that announcement names (or marks the current routine step done), as
   an ack to the real one would. The fix is a proof
   the client can't forge (the announcement's row id sent with the turn);
+- on a judged turn the routine session moves once: after a call the gate
+  let through that can move it (``routine_action`` other than ``status`` —
+  an ungated skip or stop too —, ``start_routine``, a logging
+  ``selfcare_log``, which advances a matching step), a further
+  ``routine_action`` done is refused whatever the user said and no ack is
+  granted, since the whole round is judged before any of it runs. "Done,
+  done" or "skip this one and mark the next done" costs a "yes" for the
+  second step; an unjudged turn isn't limited;
 - a reply cut off by a loop error after streaming is fingerprinted by
   ``cloud_brain`` (as strict, since whether the turn read outside content
   isn't known there); one the client keeps after the stream itself broke
@@ -211,7 +220,7 @@ limits:
   four hours, a wrap-up listing the day's events), and after anything the
   same routine session says later (the title stays in the history the model
   reads), "okay" / "took it" / "yep" cost a "yes"; step answers ("done",
-  "next", "got it", "finished") still advance it. An answered title keeps
+  "next", "got it", "finished") still advance it, one step a turn. An answered title keeps
   later turns strict too (``earlier_announcement``, the last
   ``_EARLIER_TURNS`` assistant turns); there, a short ack right after a later
   plain step (another session's, typed ``routine``) still logs its selfcare
@@ -362,13 +371,17 @@ def _fs(*items: str) -> FrozenSet[str]:
 ACK_TYPES = frozenset({"reminder", "selfcare", "routine"})
 # The ack type whose answer may also be ``routine_action`` done.
 _ACK_ROUTINE = "routine"
-# How routine_manager prompts a step ("First up: stretch.", "Got it. Next:
-# stretch.", "Almost done. Last thing: stretch."), read as word strings. A
-# routine announcement grants an ack only when it prompts the active
-# session's current step this way: never a nudge ("Still on stretch?" — a
-# "yep" means still working), the move-past warning, pause / resume / stop,
-# the wrap-up, or an older step the session has moved past.
-_STEP_PROMPTS = ("first up", "next", "last thing")
+# How routine_manager prompts a plain step, as word strings ({} = the step's
+# label): the whole announcement ("Got it. Next: stretch.", "Almost done.
+# Last thing: stretch."), or the end of the first one, after a greeting and
+# the user's name ("…, Sam. First up: stretch. Let me know when you're
+# done."). A routine announcement grants an ack only when it prompts the
+# active session's current step exactly this way: never a nudge ("Still on
+# stretch?" — a "yep" means still working), the move-past warning, pause /
+# resume / stop, the wrap-up, an older step the session has moved past, or a
+# step whose label merely starts with the current one's.
+_STEP_PROMPTS = ("got it next {}", "almost done last thing {}")
+_FIRST_STEP_PROMPT = " first up {} let me know when you re done"
 
 
 GATED_TOOLS: Dict[str, GatedTool] = {
@@ -1171,17 +1184,33 @@ class AnnouncementReader:
 
 
 def _prompts_current_step(said: str) -> bool:
-    """``said`` (a word string) prompts the active routine session's current
-    step: one of ``_STEP_PROMPTS`` right before the step's label (or its
-    fallback label), as routine_manager announces it."""
+    """``said`` (a word string) is how routine_manager prompts the active
+    session's current step, label (or fallback label) and all: one of
+    ``_STEP_PROMPTS`` word for word, or a first step's announcement ending in
+    ``_FIRST_STEP_PROMPT``."""
     from orchestrator.routine_manager import current_step_labels
 
-    padded = f" {said} "
+    padded = f" {said}"
     for step_label in current_step_labels():
         words = word_string(step_label)
-        if words and any(f" {prompt} {words} " in padded for prompt in _STEP_PROMPTS):
+        if words and (
+            said in {prompt.format(words) for prompt in _STEP_PROMPTS}
+            or padded.endswith(_FIRST_STEP_PROMPT.format(words))
+        ):
             return True
     return False
+
+
+def _moves_routine(tool_name: str, arguments: Any) -> bool:
+    """This call can move the active routine session: a ``routine_action``
+    other than ``status`` (an ungated skip moves it too), ``start_routine``
+    (a new session), or a ``selfcare_log`` that logs (the F-006 bridge
+    advances a matching step)."""
+    if tool_name == "routine_action":
+        return _action(arguments) != "status"
+    if tool_name == "start_routine":
+        return True
+    return tool_name == "selfcare_log" and _action(arguments) not in GATED_TOOLS["selfcare_log"].open_actions
 
 
 def outside_label(text: str) -> bool:
@@ -1372,6 +1401,9 @@ class TurnIntent:
         self._trigger: Optional[str] = None
         self._ack_known = False
         self._ack_spent = False
+        # A call that can move the routine session was let through this turn
+        # (``check_call``; ``_moves_routine``).
+        self.routine_moved = False
         self._ack: Optional[str] = None
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
@@ -1477,12 +1509,15 @@ class TurnIntent:
         return kind
 
     def take_ack(self, tool_name: str, arguments: Any) -> bool:
-        """``acknowledges`` for this call, at most once a turn: an ack answers
-        one announcement with one write. The gate judges a whole round before
-        any of it runs, so without this five ``routine_action`` done calls
-        (told apart by extra arguments) would advance five steps, and a
-        ``selfcare_log`` beside a ``routine_action`` would advance two."""
-        if self._ack_spent or not self.acknowledges(tool_name, arguments):
+        """``acknowledges`` for this call, at most once a turn and never once
+        the routine has moved this turn: an ack answers one announcement with
+        one write, judged against the step it prompted. The gate judges a
+        whole round before any of it runs, so without this five
+        ``routine_action`` done calls (told apart by extra arguments) would
+        advance five steps, a ``selfcare_log`` beside a ``routine_action``
+        would advance two, and a done after an ungated skip would land on the
+        next step."""
+        if self._ack_spent or self.routine_moved or not self.acknowledges(tool_name, arguments):
             return False
         self._ack_spent = True
         return True
@@ -1622,6 +1657,13 @@ def _decide(
         if turn.via_for_all(needs) == "confirmed":
             TOOL_INTENT_DECISION.labels(tool=tool_name, result="allowed", via="confirmed_next_turn").inc()
         return None
+    if tool_name == "routine_action" and turn.routine_moved:
+        # One routine move a judged turn, whatever the user said: the round is
+        # judged before any of it runs, so a second done (a bare "done" asks
+        # for one), or a done after a skip, a stop + start_routine or a
+        # selfcare_log the F-006 bridge advanced, would mark a step nobody
+        # prompted (the meds step included).
+        return "untrusted_content", action if action in spec.write_actions else None
     via = turn.via_for_all(needs)
     if via is None and ack_grant and turn.take_ack(tool_name, arguments):
         via = "acknowledged"
@@ -1651,9 +1693,39 @@ def check_call(
     earlier text made it strict (no tool result or photo this turn), so a
     short ack to a reminder, selfcare or plain routine announcement may
     still log the selfcare action it names, or mark a routine step done
-    (``TurnIntent.acknowledges``).
+    (``TurnIntent.acknowledges``). A call it lets through that can move the
+    routine session (``_moves_routine``, ungated ones included) is noted on
+    ``turn``: after it, a judged turn refuses ``routine_action`` (open
+    actions aside) and grants no ack.
     ``TOOL_INTENT_GATE`` shadow mode only counts and logs. A gate error
     refuses the call (enforce) rather than failing the turn."""
+    refusal = _check_call(
+        turn,
+        tool_name,
+        arguments,
+        label,
+        after_untrusted=after_untrusted,
+        first_block=first_block,
+        trigger=trigger,
+        ack_grant=ack_grant,
+    )
+    if refusal is None and _moves_routine(tool_name, arguments):
+        turn.routine_moved = True
+    return refusal
+
+
+def _check_call(
+    turn: TurnIntent,
+    tool_name: str,
+    arguments: Any,
+    label: str,
+    *,
+    after_untrusted: bool,
+    first_block: bool,
+    trigger: str,
+    ack_grant: bool,
+) -> Optional[str]:
+    """``check_call`` without the routine-move note."""
     from orchestrator import shared
 
     mode = getattr(shared, "TOOL_INTENT_GATE", "enforce")
