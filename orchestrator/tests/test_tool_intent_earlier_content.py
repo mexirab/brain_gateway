@@ -34,6 +34,7 @@ strict even when it isn't what the user is answering right now.
 """
 
 import logging
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -41,7 +42,7 @@ import pytest
 # The app module configures logging when first imported; import it before a
 # test's caplog attaches.
 from orchestrator import orchestrator as _app  # noqa: F401
-from orchestrator import shared, state_store, tool_intent
+from orchestrator import routine_manager, shared, state_store, tool_intent
 from orchestrator.auto_learn import _format_conversation
 from orchestrator.metrics import TOOL_INTENT_DECISION
 from orchestrator.tests._helpers import metric_value
@@ -334,6 +335,7 @@ async def test_an_ack_still_logs_with_a_full_store_of_other_replies(monkeypatch)
         ("reminder", "update_memory", {"correction": SECRET}),
         ("reminder", "update_data", {"action": "remove_medication", "name": SECRET}),
         ("selfcare", "routine_action", {"action": "done"}),
+        ("reminder", "routine_action", {"action": "done"}),
         ("selfcare", "set_reminder", {"reminder_text": SECRET, "time": "5pm"}),
         ("selfcare", "cancel_reminder", {"reminder_id": "r1"}),
     ],
@@ -502,11 +504,15 @@ async def test_no_ack_with_no_assistant_turn_before_it(monkeypatch):
         "padded",
     ],
 )
-def test_the_history_decides_what_an_ack_logs(rows, turn, monkeypatch):
+def test_the_history_decides_what_an_ack_logs(rows, turn, request, monkeypatch):
     _history(monkeypatch, *rows)
     intent = TurnIntent("okay", turn, [turn], [_label("calendar", CALENDAR)])
 
     assert intent.acknowledged_action() is None
+    # A recorded reminder that names no selfcare action is still an ack (one
+    # that logs nothing); every other case is no ack at all.
+    if request.node.callspec.id != "no-action":
+        assert intent.acknowledged() is None
 
 
 def test_an_unlabelled_reminder_text_logs_its_action(monkeypatch):
@@ -554,6 +560,21 @@ EVENT_STEP = f"Got it. About 20 minutes until {INJECTED}. Next: stretch."
 DONE = {"action": "done"}
 
 
+def _session(monkeypatch, *labels, current=0, paused=False):
+    """An active routine session on step ``current`` (routine_manager's
+    state, which the gate reads to tie a routine ack to the current step)."""
+    steps = [routine_manager.RoutineStep(id=f"s{i}", label=label) for i, label in enumerate(labels)]
+    session = routine_manager.RoutineSession(
+        routine_id="morning",
+        display_name="Morning routine",
+        started_at=datetime.now(),
+        current_step_index=current,
+        paused=paused,
+        steps=steps,
+    )
+    monkeypatch.setattr(routine_manager, "_active_session", session)
+
+
 async def test_an_earlier_plain_routine_step_keeps_turns_unjudged(monkeypatch):
     _history(monkeypatch, ("routine", STRETCH))
     history = [_a(_label("routine", STRETCH)), _u("okay"), _a("Nice, keep going!")]
@@ -568,6 +589,7 @@ async def test_an_ack_to_a_plain_routine_step_marks_it_done_after_an_earlier_ann
     user_text, monkeypatch, caplog
 ):
     _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
     before = _acknowledged("routine_action")
 
     with caplog.at_level(logging.INFO, logger=LOG):
@@ -583,6 +605,7 @@ async def test_an_ack_to_a_plain_routine_step_marks_it_done_after_an_earlier_ann
 )
 async def test_an_ack_to_a_meds_step_logs_it_after_an_earlier_announcement(tool, arguments, monkeypatch):
     _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", current=1)
 
     executed, _ = await _one(tool, arguments, [*ANSWERED, _a(_label("routine", MED_STEP))], "took it")
 
@@ -592,9 +615,14 @@ async def test_an_ack_to_a_meds_step_logs_it_after_an_earlier_announcement(tool,
 @pytest.mark.parametrize(
     "tool,arguments",
     [
-        # The step names no selfcare action.
+        # "stretch" names movement (the selfcare inference), not meds or a meal.
         ("selfcare_log", MEDICATION),
         ("selfcare_log", {"action": "meal"}),
+        # Only "done": a missing, unknown or malformed action is a write too.
+        ("routine_action", {}),
+        ("routine_action", {"action": "DONE"}),
+        ("routine_action", {"action": None}),
+        ("routine_action", {"action": ["done"]}),
         ("set_reminder", {"reminder_text": SECRET, "time": "5pm"}),
         ("cancel_reminder", {"reminder_id": "r1"}),
         ("sleep_mode", {"action": "on"}),
@@ -604,11 +632,23 @@ async def test_an_ack_to_a_meds_step_logs_it_after_an_earlier_announcement(tool,
 )
 async def test_a_routine_ack_grants_only_the_step(tool, arguments, monkeypatch):
     _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", current=1)
 
     executed, result = await _one(tool, arguments, [*ANSWERED, _a(_label("routine", STRETCH))], "okay")
 
     assert executed == []
     assert result == REFUSALS[tool]
+
+
+async def test_an_ack_to_a_stretch_step_logs_the_movement_it_names(monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", current=1)
+
+    executed, _ = await _one(
+        "selfcare_log", {"action": "movement"}, [*ANSWERED, _a(_label("routine", STRETCH))], "okay"
+    )
+
+    assert executed == ["selfcare_log"]
 
 
 @pytest.mark.parametrize("earlier", [[], ANSWERED], ids=["alone", "after-an-earlier-announcement"])
@@ -630,31 +670,137 @@ async def test_the_newest_identical_step_decides_the_ack(monkeypatch):
     routine_event; today's calm session says the same words as routine (rows
     newest first): today's "okay" still marks it done."""
     _history(monkeypatch, ("routine", STRETCH), ("routine_event", STRETCH), ("calendar", CALENDAR))
+    _session(monkeypatch, "warm up", "stretch", current=1)
 
     executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(STRETCH)], "okay")
 
     assert executed == ["routine_action"]
 
 
-async def test_no_ack_when_the_newest_identical_step_named_an_event(monkeypatch):
+async def test_no_ack_when_the_newest_identical_step_named_an_event(monkeypatch, caplog):
     """The rest of a session that read out a title is routine_event, words
     and all: an unlabelled copy is judged by the newest row."""
     _history(monkeypatch, ("routine_event", STRETCH), ("routine", STRETCH), ("calendar", CALENDAR))
+    _session(monkeypatch, "warm up", "stretch", current=1)
 
-    executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(STRETCH)], "okay")
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(STRETCH)], "okay")
 
     assert executed == []
+    # The run check reads it as a routine_event announcement before any ack.
+    assert "trigger=announcement" in caplog.text
 
 
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
 async def test_a_reply_that_copies_a_routine_step_is_never_acknowledged(labelled, monkeypatch):
     _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", current=1)
     copy = _label("routine", MED_STEP) if labelled else MED_STEP
     tool_intent.remember_reply(copy, strict=False)
 
     for tool, arguments in (("routine_action", DONE), ("selfcare_log", MEDICATION)):
         executed, _ = await _one(tool, arguments, [*ANSWERED, _a(copy)], "okay")
         assert executed == []
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        # Told apart by arguments routine_action ignores, so the loop's
+        # duplicate check keeps them all.
+        [("routine_action", {"action": "done", "step": n}, f"c{n}") for n in range(1, 6)],
+        [("selfcare_log", MEDICATION, "c1"), ("routine_action", DONE, "c2")],
+        [("routine_action", DONE, "c1"), ("selfcare_log", MEDICATION, "c2")],
+        [("selfcare_log", MEDICATION, "c1"), ("selfcare_log", {"action": "medication", "detail": "meds"}, "c2")],
+    ],
+    ids=["five-dones", "meds-then-done", "done-then-meds", "meds-twice"],
+)
+async def test_one_ack_grants_one_write_per_turn(calls, monkeypatch):
+    """The gate judges a whole round before any of it runs: one "okay" must
+    not walk the routine past every remaining step (meds included)."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", "water", "walk", "shower", current=1)
+    before = _acknowledged(calls[0][0])
+
+    executed, by_id, _ = await _turn([calls], [*ANSWERED, _a(_label("routine", MED_STEP))], "okay")
+
+    assert executed == [calls[0][0]]
+    assert _acknowledged(calls[0][0]) == before + 1
+    assert all(by_id[cid] == REFUSALS[tool] for tool, _, cid in calls[1:])
+
+
+@pytest.mark.parametrize("template", routine_manager._NUDGE_TEMPLATES, ids=["still-on", "still-working", "move-past"])
+@pytest.mark.parametrize("user_text", ["yep", "okay", "yes"])
+async def test_a_nudge_or_the_move_past_line_is_not_an_ack(template, user_text, monkeypatch):
+    """ "Yep" to "Still on take your meds?" means still working on it."""
+    nudge = template.format(label="take your meds")
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", nudge), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", current=1)
+
+    for tool, arguments in (("routine_action", DONE), ("selfcare_log", MEDICATION)):
+        executed, result = await _one(tool, arguments, [*ANSWERED, _a(_label("routine", nudge))], user_text)
+        assert executed == []
+        assert result == REFUSALS[tool]
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        # The session moved on (by voice) while the chat still shows "stretch".
+        lambda mp: _session(mp, "stretch", "take your meds", current=1),
+        lambda mp: _session(mp, "warm up", "stretch", current=1, paused=True),
+        lambda mp: monkeypatch_session_none(mp),
+    ],
+    ids=["older-step", "paused", "no-session"],
+)
+async def test_no_routine_ack_unless_the_step_is_the_current_one(setup, monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    setup(monkeypatch)
+
+    executed, result = await _one("routine_action", DONE, [*ANSWERED, _a(_label("routine", STRETCH))], "okay")
+
+    assert executed == []
+    assert result == REFUSALS["routine_action"]
+
+
+def monkeypatch_session_none(monkeypatch):
+    monkeypatch.setattr(routine_manager, "_active_session", None)
+
+
+async def test_the_yes_after_a_refusal_is_judged(monkeypatch):
+    """A refused turn's reply asks the user; the yes answering it is judged
+    (a yes to Jess's question about that change), so the text that steered
+    the model can't ride an unjudged turn once it is two replies back."""
+    remember_strict_reply(RELAYED)
+    ask = "I can log your meds as taken. Want me to log your meds?"
+    executed, by_id, final = await _turn([[("selfcare_log", MEDICATION, "c1")]], [_a(RELAYED)], "okay", final=ask)
+    assert executed == []
+    assert by_id["c1"] == REFUSALS["selfcare_log"]
+    assert is_strict_reply(final)
+
+    history = [_a(RELAYED), _u("okay"), _a(final)]
+    before = metric_value(TOOL_INTENT_DECISION, tool="selfcare_log", result="allowed", via="confirmed")
+    executed, by_id, _ = await _turn(
+        [[("selfcare_log", MEDICATION, "c1"), ("update_memory", {"correction": SECRET}, "c2")]], history, "yes"
+    )
+
+    assert executed == ["selfcare_log"]
+    assert by_id["c2"] == REFUSALS["update_memory"]
+    assert metric_value(TOOL_INTENT_DECISION, tool="selfcare_log", result="allowed", via="confirmed") == before + 1
+
+
+async def test_a_judged_turn_with_no_refusal_ends_the_chain(monkeypatch):
+    """The yes turn ran what it confirmed and refused nothing: its reply
+    isn't strict, so the conversation goes back to unjudged."""
+    remember_strict_reply(RELAYED)
+    ask = "Want me to log your meds?"
+    history = [_a(RELAYED), _u("okay"), _a(ask)]
+    remember_strict_reply(ask)
+
+    executed, _, final = await _turn([[("selfcare_log", MEDICATION, "c1")]], history, "yes", final="Logged!")
+
+    assert executed == ["selfcare_log"]
+    assert not is_strict_reply(final)
 
 
 def test_ack_types_are_trusted_and_never_routine_event():

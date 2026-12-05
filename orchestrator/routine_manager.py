@@ -425,6 +425,19 @@ def _session_type(kind: str) -> str:
     return ROUTINE_EVENT if session.named_event else kind
 
 
+def current_step_labels() -> Tuple[str, ...]:
+    """The labels the active session's current step may be announced with
+    (its label, and its fallback label when it has one); () with no active
+    session, a paused one, or past the last step. Read by the write-tool
+    gate (``tool_intent.TurnIntent.acknowledged``): a short ack answers a
+    plain routine step only while that step is the current one."""
+    session = _active_session
+    if session is None or session.paused or not 0 <= session.current_step_index < len(session.steps):
+        return ()
+    step = session.steps[session.current_step_index]
+    return tuple(label for label in (step.label, step.fallback_label) if label)
+
+
 def _record_routine_progress():
     """Record routine completion in progress tracker (F-005)."""
     if _active_session is None:

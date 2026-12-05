@@ -289,9 +289,10 @@ def _outside_text_turn(content: str) -> bool:
     source: an announcement the dashboard labels with a type that may read
     out someone else's text ("[Jess announced - calendar]: …" — an invite
     title anyone can write), or a reply still fingerprinted as written after
-    outside content (a mail Jess summarised; forgotten on restart). Reminder
-    and selfcare announcements (the orchestrator's text from the user's own
-    data) stay."""
+    outside content (a mail Jess summarised; forgotten on restart). Reminder,
+    selfcare and plain routine announcements (the orchestrator's text from
+    the user's own data and config) stay; ``routine_event`` (a step that read
+    out a calendar title) is left out."""
     # Lazy: tool_intent → research_helper → shared, and mempalace imports
     # this module at load time.
     from orchestrator.tool_intent import is_strict_reply, outside_label

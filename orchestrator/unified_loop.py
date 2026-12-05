@@ -720,9 +720,10 @@ async def run_unified_tool_loop(
     # The same text as the client got it, for the reply fingerprints below
     # (StreamGate and clean_response differ at the edges).
     emitted_parts: List[str] = []
-    # tool_intent's strict flag for content this turn (set below, before any
-    # round runs; read by _remember_reply).
+    # tool_intent's strict flag for content this turn and its refusal count
+    # (set below, before any round runs; read by _remember_reply).
     write_untrusted = False
+    tool_blocks = 0
 
     def _make_emitter():
         state = {"sep": emitted_total > 0}
@@ -745,8 +746,12 @@ async def run_unified_tool_loop(
         every reply (what the model wrote never counts as a reminder an ack
         answers), and as a strict reply when the turn read outside content (a
         tool result outside tool_intent's trusted list, or a photo): it may
-        relay it, so the turn that answers it is strict too (prior_reply). A
-        canned string counts only with model text streamed before it."""
+        relay it, so the turn that answers it is strict too (prior_reply).
+        Also when the gate refused a call this turn: the reply asks the user,
+        and the yes that answers it must be judged (a yes to Jess's question
+        about that change), not run unjudged because the text that steered
+        the model is now two replies back. A canned string counts only with
+        model text streamed before it."""
         shown = "".join(emitted_parts)
         texts = {shown, "" if canned else text}
         if canned and shown == text:
@@ -754,7 +759,7 @@ async def run_unified_tool_loop(
         try:
             for t in texts:
                 if t:
-                    tool_intent.remember_reply(t, strict=write_untrusted)
+                    tool_intent.remember_reply(t, strict=write_untrusted or tool_blocks > 0)
         except Exception as e:  # noqa: BLE001 — a gate bug must not eat the answer
             logger.error("[%s] Reply fingerprint failed (%s)", label, type(e).__name__)
         return text
@@ -1216,8 +1221,9 @@ async def run_unified_tool_loop(
                 # someone else's text (a calendar title in the briefing) —
                 # answered or not — or Jess's reply that relayed what a tool
                 # read; worked out on the turn's first gated call. Then a
-                # short ack right after a reminder or selfcare announcement
-                # may still log the selfcare action it names (ack_grant).
+                # short ack right after a reminder, selfcare or plain routine
+                # announcement may still make the one write it names
+                # (ack_grant, TurnIntent.acknowledges).
                 if (
                     not write_untrusted
                     and earlier_trigger is None

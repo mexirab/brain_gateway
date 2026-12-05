@@ -845,8 +845,9 @@ def build() -> dict:
             "ran and the model was told to ask. A burst can mean injected content; 'allowed after a yes' climbing "
             "with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers "
             "Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, "
-            "selfcare or plain routine announcement logged the selfcare action it names or marked the routine step "
-            "done, on a turn only an earlier calendar / briefing announcement made strict. Loki: "
+            "selfcare or plain routine announcement logged the selfcare action it names or marked the routine's "
+            "current step done (one write a turn), on a turn only an earlier outside announcement (calendar, "
+            "briefing, a routine step naming an event...) made strict. Loki: "
             'logger="orchestrator.tool_intent" lines name the trigger tool (or photo / announcement / '
             "prior_reply / earlier_announcement). With "
             "TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",

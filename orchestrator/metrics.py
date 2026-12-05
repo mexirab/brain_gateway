@@ -1987,18 +1987,19 @@ for _r in ("blocked", "shadow"):
 
 # Write-tool gate (tool_intent): decisions on gated write calls made after
 # someone else's text (web page, mail, document, sheet, photo, memory) was read
-# this turn, plus look_it_up questions carrying a URL (every turn). result:
+# this turn, or on a turn earlier outside text made strict (an outside
+# announcement in the history, a relayed or refused reply being answered),
+# plus look_it_up questions carrying a URL (every turn). result:
 # allowed | blocked | shadow (TOOL_INTENT_GATE=shadow: would block, executed
 # anyway). via (allowed): request (the user's own words ask for that kind of
 # change) | confirmed (a yes to Jess's own question about it, on a judged
-# turn — how a refusal usually ends, since the turn answering a refusal's
-# reply is judged: prior_reply, or the earlier announcement that made the
-# refusal's turn strict) | confirmed_next_turn (the same yes on a turn the gate
+# turn — how a refusal usually ends, since a refused turn's reply is
+# fingerprinted strict and the turn answering it is judged: prior_reply) | confirmed_next_turn (the same yes on a turn the gate
 # didn't judge: offers Jess made on her own) |
 # acknowledged (a short "okay" / "took it" right after a recorded reminder,
 # selfcare or plain routine announcement logged the selfcare action it names,
-# or marked the routine step done, on a turn only an earlier outside
-# announcement made strict) |
+# or marked the routine's current step done — one write a turn — on a turn
+# only an earlier outside announcement made strict) |
 # user_url (every look_it_up URL is in the user's message); via
 # (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
 # blocks = the gate cost the user a question. The tool tuple must match

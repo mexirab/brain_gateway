@@ -54,11 +54,12 @@ Reminder, selfcare and plain routine announcements, whose text the
 orchestrator writes from the user's own data and config, never make a turn
 strict, and they keep "okay" working: right after one, a short ack — the
 whole message ("okay", "took it", "already did", "done"; never "yeah in a
-bit") — logs the selfcare action its recorded text names (``selfcare_log``
-with that action only, its ``detail`` (if any) in the announcement's own
-words or plain meds words) and, after a plain routine step, marks the step
-done (``routine_action`` done), counted as ``acknowledged``
-(``TurnIntent.acknowledged`` / ``acknowledges``). Only on a turn an earlier
+bit") — makes one write a turn (``TurnIntent.take_ack``): it logs the
+selfcare action the recorded text names (``selfcare_log`` with that action
+only, its ``detail`` (if any) in the announcement's own words or plain meds
+words) or, after a plain routine step that prompts the active session's
+current step, marks that step done (``routine_action`` done), counted as
+``acknowledged`` (``TurnIntent.acknowledged`` / ``acknowledges``). Only on a turn an earlier
 outside announcement alone made strict: never after a tool result or a photo
 this turn, an outside announcement or a strict reply in the run. The turn
 before the ack, label taken off, must be word for word a recent recorded
@@ -138,10 +139,10 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
   is in the user's latest message. A question without a URL is untouched.
 
 Errs towards letting a real request through: a missed one costs one question
-("want me to add it?" → "yes"; the refusal's reply ended a strict turn, so
-that yes is judged — ``prior_reply``, or the earlier announcement that made
-the refusal's turn strict — and counted as ``confirmed``; a yes to
-an offer on a turn the gate didn't judge is ``confirmed_next_turn``). Known
+("want me to add it?" → "yes"; ``unified_loop`` fingerprints a refused
+turn's reply as strict, so that yes is judged — ``prior_reply`` — and counted
+as ``confirmed``, and an unrelated write on it is refused; a yes to an offer
+on a turn the gate didn't judge is ``confirmed_next_turn``). Known
 limits:
 
 - after a refusal, the yes must answer an offer that names the change ("want
@@ -177,8 +178,13 @@ limits:
 - an outside announcement more than ``_EARLIER_TURNS`` assistant turns back
   doesn't count;
 - only a reminder, selfcare or plain routine announcement grants an ack,
-  and only the ``selfcare_log`` action its text names (plus ``routine_action``
-  done after a routine step): "okay" to a focus, progress or interrupt
+  one write a turn, and only the ``selfcare_log`` action its text names (plus
+  ``routine_action`` done after a routine step); a routine announcement only
+  while it prompts the active session's current step ("First up:", "Next:",
+  "Last thing:" + its label): a nudge ("Still on …?" — "yep" means still
+  working), the move-past warning, resume, pause, stop, the wrap-up or a step
+  the session has moved past (by voice, with the chat still showing it)
+  grant nothing; "okay" to a focus, progress or interrupt
   announcement, a snooze or cancel, or a reminder text that names no
   selfcare action (or the wrong one) costs a "yes" when an outside
   announcement is earlier in the history; so does an ack after a text whose
@@ -209,8 +215,10 @@ limits:
   later turns strict too (``earlier_announcement``, the last
   ``_EARLIER_TURNS`` assistant turns); there, a short ack right after a later
   plain step (another session's, typed ``routine``) still logs its selfcare
-  action or marks it done. An unlabelled plain step whose text is part of a recent ``routine_event``
-  announcement counts as one too (a labelled one is judged by its label):
+  action or marks it done, while it is the current step. An unlabelled plain
+  step whose text is part of a recent ``routine_event`` announcement (from
+  ``_PART_MIN_CHARS`` of words on) counts as one too (a labelled one is
+  judged by its label):
   ``routine_manager`` words the event version so it doesn't contain the plain
   one, but an event title that itself holds the plain step's words makes that
   plain step strict (fails safe). An exact repeat of a plain step takes only
@@ -354,6 +362,13 @@ def _fs(*items: str) -> FrozenSet[str]:
 ACK_TYPES = frozenset({"reminder", "selfcare", "routine"})
 # The ack type whose answer may also be ``routine_action`` done.
 _ACK_ROUTINE = "routine"
+# How routine_manager prompts a step ("First up: stretch.", "Got it. Next:
+# stretch.", "Almost done. Last thing: stretch."), read as word strings. A
+# routine announcement grants an ack only when it prompts the active
+# session's current step this way: never a nudge ("Still on stretch?" — a
+# "yep" means still working), the move-past warning, pause / resume / stop,
+# the wrap-up, or an older step the session has moved past.
+_STEP_PROMPTS = ("first up", "next", "last thing")
 
 
 GATED_TOOLS: Dict[str, GatedTool] = {
@@ -940,7 +955,7 @@ _QUESTION_STARTS = _terms(
 _ASK_LIST_VERBS = _terms("remove delete uncheck cross tick")
 # Openers of a yes followed by more words without a comma ("yes add it").
 _STRONG_YES = _terms("yes yeah yep yup sure absolutely definitely")
-# A short ack to a reminder or selfcare announcement besides a yes (the
+# A short ack to a reminder, selfcare or plain routine announcement besides a yes (the
 # prompt's examples: "done", "took it", "already did"), the whole message as
 # a word string. "not yet", "didn't take it" or "will do" never match.
 _ACK_RE = re.compile(
@@ -1108,7 +1123,7 @@ def _is_ack(user_text: str) -> bool:
     return is_affirmative(user_text) or bool(_ACK_RE.fullmatch(word_string(user_text)))
 
 
-# The longest reminder or selfcare announcement an ack answers: anything
+# The longest reminder, selfcare or routine announcement an ack answers: anything
 # longer can carry words past what ``word_string`` reads (its first 4000
 # chars), and no reminder is that long.
 _ACK_MAX_CHARS = 1000
@@ -1153,6 +1168,20 @@ class AnnouncementReader:
         if label is not None and label not in TRUSTED_ANNOUNCEMENT_TYPES:
             return kinds
         return kinds | ha_intent.matching_announcement_types(text, self.index(), _PART_MIN_CHARS)
+
+
+def _prompts_current_step(said: str) -> bool:
+    """``said`` (a word string) prompts the active routine session's current
+    step: one of ``_STEP_PROMPTS`` right before the step's label (or its
+    fallback label), as routine_manager announces it."""
+    from orchestrator.routine_manager import current_step_labels
+
+    padded = f" {said} "
+    for step_label in current_step_labels():
+        words = word_string(step_label)
+        if words and any(f" {prompt} {words} " in padded for prompt in _STEP_PROMPTS):
+            return True
+    return False
 
 
 def outside_label(text: str) -> bool:
@@ -1342,6 +1371,7 @@ class TurnIntent:
         self._trigger_known = False
         self._trigger: Optional[str] = None
         self._ack_known = False
+        self._ack_spent = False
         self._ack: Optional[str] = None
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
@@ -1438,11 +1468,24 @@ class TurnIntent:
             return None
         if label is not None and is_model_reply(body):
             return None
+        if kind == _ACK_ROUTINE and not _prompts_current_step(said):
+            return None
         from orchestrator.reminder_manager import infer_selfcare_action_from_text
 
         self._ack_words = set(said.split())
         self._ack_action = infer_selfcare_action_from_text(said)
         return kind
+
+    def take_ack(self, tool_name: str, arguments: Any) -> bool:
+        """``acknowledges`` for this call, at most once a turn: an ack answers
+        one announcement with one write. The gate judges a whole round before
+        any of it runs, so without this five ``routine_action`` done calls
+        (told apart by extra arguments) would advance five steps, and a
+        ``selfcare_log`` beside a ``routine_action`` would advance two."""
+        if self._ack_spent or not self.acknowledges(tool_name, arguments):
+            return False
+        self._ack_spent = True
+        return True
 
     def acknowledges(self, tool_name: str, arguments: Any) -> bool:
         """This call is what a short ack grants: ``selfcare_log`` with the
@@ -1580,7 +1623,7 @@ def _decide(
             TOOL_INTENT_DECISION.labels(tool=tool_name, result="allowed", via="confirmed_next_turn").inc()
         return None
     via = turn.via_for_all(needs)
-    if via is None and ack_grant and turn.acknowledges(tool_name, arguments):
+    if via is None and ack_grant and turn.take_ack(tool_name, arguments):
         via = "acknowledged"
     if via is not None:
         TOOL_INTENT_DECISION.labels(tool=tool_name, result="allowed", via=via).inc()
