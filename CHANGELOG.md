@@ -4,6 +4,51 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pin opentelemetry below 1.46 (2026-12-04)
+
+Branch `fix/deploy-health-window`, shipped with the 90 s deploy health check below so the rebuild it triggers gets the wider window.
+
+### Why
+
+opentelemetry-api/-sdk 1.46.0, released 2026-12-04, moved the logs API to the public `opentelemetry.logs` (with `ProxyLoggerProvider` now under `opentelemetry.logs._internal`) and made `get_logger()` keyword-only after the name. FastAPI 0.165 decides whether telemetry is configured by comparing the provider against `opentelemetry._logs._internal.ProxyLoggerProvider`; after the move it takes the default, unconfigured provider for a real one, turns on per-request log telemetry, and calls `get_logger("fastapi", __version__, provider, …)` positionally. So with 1.46.0 every route raised `TypeError`: 1131 CI tests failed on a PR that changed no Python. The same fresh install with opentelemetry held at 1.45.x passes. The live image (fastapi 0.165.0, opentelemetry 1.45.2) was not affected, but any rebuild that re-resolved dependencies would have broken every route.
+
+### What
+
+- `orchestrator/requirements.txt`: `opentelemetry-api>=1.45.3,<1.46` and `opentelemetry-sdk>=1.45.3,<1.46` (transitive: the api through fastapi, anthropic and chromadb, the sdk through chromadb; our code does not import opentelemetry). The sdk and chromadb's OTLP exporter pin the api exactly, so the two lines hold the whole opentelemetry family. The floor skips GHSA-xcq7-p3pf-p88h (fixed in 1.45.1) and GHSA-mf5v-w3w3-f6cg (fixed in 1.45.2); neither parser runs here, since no tracer provider is configured.
+- Lift the cap together with the first fastapi release that supports 1.46. Once fastapi requires `>=1.46`, this cap quietly keeps fastapi on 0.165.x. Check by installing both in a throwaway container and running the route tests.
+
+### Upgrade
+
+The deploy rebuilds the orchestrator image (requirements changed), so every ranged dependency re-resolves to its newest allowed release, as in CI.
+
+### Files
+
+`orchestrator/requirements.txt`.
+
+---
+
+## [Unreleased] — Deploy health check waits up to 90 s (2026-12-04)
+
+Branch `fix/deploy-health-window`. CI only.
+
+### Why
+
+The deploy of 5e9d5fe went red although it worked: the orchestrator took ~36 s to start (normally 13-21 s) because a blocking Google token refresh at startup stalled 14 s on Docker DNS forward timeouts to the router. The old check's last try, at ~35.6 s, missed it by half a second. The deploy of 2d4c32f (2026-11-23) went red the same way, from a ~160 s DNS stall on Hugging Face Hub calls at startup; no reasonable window covers that one, so the real fix is a startup with no internet calls (open PR #183 for the embedding load; the Google refresh is a follow-up).
+
+### What
+
+- `.github/workflows/ci.yml` → deploy job → Health check: 18 tries × 5 s (was 8), so each of the orchestrator and frontend gets ~90 s (longer if a port accepts and hangs). A service that stays down still fails the run, just later. On failure the step prints the container's state (status, restart count, start time; no logs, the run log is public). The `timeout-minutes` comment counts the health checks too.
+
+### Upgrade
+
+Nothing. This commit changes `ci.yml`, so an older run never catches it up: if its own deploy run shows as cancelled, re-run it (`docs/DEV.md` → CI and auto-deploy).
+
+### Files
+
+`.github/workflows/ci.yml`, `docs/DEV.md`, `docs/FRONTEND.md`.
+
+---
+
 ## [Unreleased] — ADHD reply-shape rules in Jess's prompt (2026-12-04)
 
 Branch `feat/jess-adhd-reply-shape`. Prompt text only; no code path, tool, gate or env var changes.
