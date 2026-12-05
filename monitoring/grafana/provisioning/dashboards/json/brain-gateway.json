@@ -4590,7 +4590,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (tool) (increase(bgw_tool_intent_decision_total{result=\"blocked\"}[1h])) > 0",
+          "expr": "sum by (tool) (increase(bgw_tool_intent_decision_total{result=\"blocked\",via!=\"safety_net\"}[1h])) > 0",
           "legendFormat": "blocked {{tool}}",
           "range": true,
           "instant": false,
@@ -4626,11 +4626,35 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"shadow\"}[1h])) or vector(0)",
-          "legendFormat": "would block (shadow mode)",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"allowed\",via=\"acknowledged\"}[1h])) or vector(0)",
+          "legendFormat": "allowed (ack)",
           "range": true,
           "instant": false,
           "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"shadow\",via!=\"safety_net\"}[1h])) or vector(0)",
+          "legendFormat": "would block (shadow mode)",
+          "range": true,
+          "instant": false,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=~\"blocked|shadow\",via=\"safety_net\"}[1h])) or vector(0)",
+          "legendFormat": "safety net's own selfcare log refused",
+          "range": true,
+          "instant": false,
+          "refId": "F"
         }
       ],
       "fieldConfig": {
@@ -4689,7 +4713,7 @@
           "sort": "desc"
         }
       },
-      "description": "The write-tool gate (tool_intent): after a tool result from outside the trusted list (web page, mail, document, sheet, photo, memory, task list...) this turn, or in a reply to an announcement that read out outside text (calendar, briefing, a routine step naming an event...), a memory / reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never ran and the model was told to ask. A burst can mean injected content; 'allowed after a yes' climbing with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers Jess made on her own). Loki: logger=\"orchestrator.tool_intent\" lines name the trigger tool (or photo / announcement). With TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
+      "description": "The write-tool gate (tool_intent): after a tool result from outside the trusted list (web page, mail, document, sheet, photo, memory, task list...) this turn, in a conversation that carries an announcement of outside text (calendar, briefing, a routine step naming an event...), answered or not, or in a reply to Jess's reply from a turn that read outside content, a memory / reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never ran and the model was told to ask. 'safety net's own selfcare log refused' = the loop's automatic selfcare log (the model called no tool) refused on such a turn, or would be in shadow mode: not a model call and not a blocked turn; the allowed series include the net's allowed logs. A burst can mean injected content; 'allowed after a yes' climbing with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, selfcare or plain routine announcement logged the selfcare action it names or marked the routine's current step done (one write a turn), on a turn only an earlier outside announcement (calendar, briefing, a routine step naming an event...) made strict. Loki: logger=\"orchestrator.tool_intent\" lines name the trigger tool (or photo / announcement / prior_reply / earlier_announcement). With TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
       "gridPos": {
         "h": 8,
         "w": 12,

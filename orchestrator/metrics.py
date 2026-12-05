@@ -1987,12 +1987,19 @@ for _r in ("blocked", "shadow"):
 
 # Write-tool gate (tool_intent): decisions on gated write calls made after
 # someone else's text (web page, mail, document, sheet, photo, memory) was read
-# this turn, plus look_it_up questions carrying a URL (every turn). result:
+# this turn, or on a turn earlier outside text made strict (an outside
+# announcement in the history, a relayed or refused reply being answered),
+# plus look_it_up questions carrying a URL (every turn). result:
 # allowed | blocked | shadow (TOOL_INTENT_GATE=shadow: would block, executed
 # anyway). via (allowed): request (the user's own words ask for that kind of
 # change) | confirmed (a yes to Jess's own question about it, on a judged
-# turn) | confirmed_next_turn (the same yes on a turn the gate didn't judge —
-# how a refusal usually ends; also counts offers Jess made on her own) |
+# turn — how a refusal usually ends, since a refused turn's reply is
+# fingerprinted strict and the turn answering it is judged: prior_reply) | confirmed_next_turn (the same yes on a turn the gate
+# didn't judge: offers Jess made on her own) |
+# acknowledged (a short "okay" / "took it" right after a recorded reminder,
+# selfcare or plain routine announcement logged the selfcare action it names,
+# or marked the routine's current step done — one write a turn — on a turn
+# only an earlier outside announcement made strict) |
 # user_url (every look_it_up URL is in the user's message); via
 # (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
 # blocks = the gate cost the user a question. The tool tuple must match
@@ -2026,7 +2033,8 @@ TOOL_INTENT_TOOLS = (
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
-    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs)",
+    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs); "
+    "via=safety_net: the loop's own selfcare log, refused",
     ["tool", "result", "via"],
 )
 for _t in TOOL_INTENT_TOOLS:
@@ -2034,6 +2042,14 @@ for _t in TOOL_INTENT_TOOLS:
         TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via=_v)
     for _r in ("blocked", "shadow"):
         TOOL_INTENT_DECISION.labels(tool=_t, result=_r, via="untrusted_content")
+# An ack only ever logs selfcare or marks a routine step done
+# (tool_intent.TurnIntent.acknowledges).
+for _t in ("selfcare_log", "routine_action"):
+    TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via="acknowledged")
+# The loop's own selfcare log (unified_loop's safety net), refused on a judged
+# turn: never a blocked turn.
+for _r in ("blocked", "shadow"):
+    TOOL_INTENT_DECISION.labels(tool="selfcare_log", result=_r, via="safety_net")
 TOOL_INTENT_DECISION.labels(tool="look_it_up", result="allowed", via="user_url")
 for _r in ("blocked", "shadow"):
     TOOL_INTENT_DECISION.labels(tool="look_it_up", result=_r, via="foreign_url")

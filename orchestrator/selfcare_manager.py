@@ -1226,7 +1226,11 @@ async def _maybe_advance_routine_for_action(action: str) -> None:
             f"[SELFCARE] Advancing routine step '{step.id}' — '{action}' logged",
             extra={"component": "selfcare"},
         )
-        await advance_step("done")
+        # The step's own action is recorded only when it is the one logged: a
+        # meal log on "Breakfast and meds" (whose action reads as medication)
+        # must not record a dose. When it is, the step's record also sets the
+        # generic medication key that clears the meds nudge.
+        await advance_step("done", log_step_selfcare=_infer_selfcare_action(step) == action)
     except Exception as e:
         # ERROR (not warning): if this fires, the bridge is structurally
         # broken — either the import path changed or the session shape did.

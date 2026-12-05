@@ -236,8 +236,14 @@ async def start_routine(routine_id: str, triggered_by: str = "user") -> str:
     return announcement
 
 
-async def advance_step(action: str = "done") -> str:
-    """Handle routine actions: done, skip, pause, resume, stop, status."""
+async def advance_step(action: str = "done", *, log_step_selfcare: bool = True) -> str:
+    """Handle routine actions: done, skip, pause, resume, stop, status.
+
+    ``log_step_selfcare=False``: a done records no selfcare action for the
+    step. The forward bridge (``selfcare_log`` → this) passes it when the
+    step's own action is another than the one it logged — a meal log on a
+    "Breakfast and meds" step must not record medication.
+    """
     global _active_session
 
     if action in ("pause",):
@@ -272,15 +278,16 @@ async def advance_step(action: str = "done") -> str:
         # evening_meds step via routine_action("done") also suppresses the
         # scheduled selfcare nudge that would otherwise fire later. Reverse
         # direction of log_selfcare → advance_step.
-        try:
-            from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
+        if log_step_selfcare:
+            try:
+                from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
 
-            mark_selfcare_from_routine_step(step)
-        except Exception as e:
-            # ERROR not warning: if this fires the selfcare/routine contract
-            # has drifted — structural bug, needs to page. Matches the log
-            # level on the reverse-direction bridge in selfcare_manager.
-            logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
+                mark_selfcare_from_routine_step(step)
+            except Exception as e:
+                # ERROR not warning: if this fires the selfcare/routine contract
+                # has drifted — structural bug, needs to page. Matches the log
+                # level on the reverse-direction bridge in selfcare_manager.
+                logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
 
     # Cancel current nudge
     _cancel_nudge()
@@ -423,6 +430,28 @@ def _session_type(kind: str) -> str:
     if kind == ROUTINE_EVENT:
         session.named_event = True
     return ROUTINE_EVENT if session.named_event else kind
+
+
+def current_step() -> Optional[RoutineStep]:
+    """The active session's current step; None with no active session, a
+    paused one, or past the last step. Read by the write-tool gate
+    (``tool_intent``): what a ``routine_action`` done would mark."""
+    session = _active_session
+    if session is None or session.paused or not 0 <= session.current_step_index < len(session.steps):
+        return None
+    return session.steps[session.current_step_index]
+
+
+def current_step_labels() -> Tuple[str, ...]:
+    """The labels the active session's current step may be announced with
+    (its label, and its fallback label when it has one); () without a
+    current step (``current_step``). Read by the write-tool gate
+    (``tool_intent.TurnIntent.acknowledged``): a short ack answers a plain
+    routine step only while that step is the current one."""
+    step = current_step()
+    if step is None:
+        return ()
+    return tuple(label for label in (step.label, step.fallback_label) if label)
 
 
 def _record_routine_progress():
