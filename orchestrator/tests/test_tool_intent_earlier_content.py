@@ -20,6 +20,10 @@ strict even when it isn't what the user is answering right now.
   no done after a skip, a stop + start_routine, a logging selfcare_log or
   another done, and no ack after any of them; a routine ack needs the current
   step's prompt word for word, as routine_manager words it;
+- on a judged turn selfcare words cover only the action they name:
+  "I had a long day" logs no meds and marks no meds step, "I had lunch"
+  logs the meal but never marks the meds step, a yes covers the action
+  Jess's question named;
 - the model can't forge what an ack answers: a reply that copies a
   reminder's label and text (after a mail read, or on a turn only the
   earlier invite made strict) is never acknowledged;
@@ -884,6 +888,117 @@ async def test_a_status_check_does_not_move_the_routine(monkeypatch):
     )
 
     assert executed == ["routine_action", "routine_action"]
+
+
+@pytest.mark.parametrize("user_text", ["I had a long day", "I took the dog out", "I just had a call with the bank"])
+async def test_everyday_i_had_or_i_took_logs_no_meds(user_text, real_routines, monkeypatch):
+    """On a judged turn a selfcare request covers only the action its words
+    name: right after the meds step, neither the log nor the step runs."""
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    history = [*ANSWERED, _a(_label("routine", MED_STEP))]
+
+    for tool, arguments in (("selfcare_log", MEDICATION), ("routine_action", DONE)):
+        executed, result = await _one(tool, arguments, history, user_text, execute=execute)
+        assert executed == []
+        assert result == REFUSALS[tool]
+    assert marked == []
+
+
+async def test_done_with_an_aside_marks_the_step_and_logs_nothing_else(real_routines, monkeypatch):
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", "take your meds", current=1)
+
+    _, by_id, _ = await _turn(
+        [[("routine_action", DONE, "c1"), ("selfcare_log", MEDICATION, "c2")]],
+        [*ANSWERED, _a(_label("routine", STRETCH))],
+        "done, I ran into Sam",
+        execute=execute,
+    )
+
+    assert marked == ["stretch"]
+    assert by_id["c2"] == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize("user_text", ["I took my meds", "took my pills", "meds taken"])
+async def test_naming_the_meds_still_logs_and_marks_the_meds_step(user_text, real_routines, monkeypatch):
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    history = [*ANSWERED, _a(_label("routine", MED_STEP))]
+
+    executed, _ = await _one("selfcare_log", MEDICATION, history, user_text, execute=execute)
+    assert executed == ["selfcare_log"]
+    executed, _ = await _one("routine_action", DONE, history, user_text, execute=execute)
+    assert executed == ["routine_action"]
+    assert marked == ["take your meds"]
+
+
+async def test_selfcare_words_mark_only_a_step_they_name(real_routines, monkeypatch):
+    """ "I had lunch" on the meds step logs the meal, never the meds step."""
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    history = [*ANSWERED, _a(_label("routine", MED_STEP))]
+
+    executed, result = await _one("routine_action", DONE, history, "I had lunch", execute=execute)
+    assert executed == [] and result == REFUSALS["routine_action"]
+    executed, _ = await _one("selfcare_log", {"action": "meal"}, history, "I had lunch", execute=execute)
+    assert executed == ["selfcare_log"]
+    assert marked == []
+
+    _session(monkeypatch, "warm up", "stretch", current=1)
+    executed, _ = await _one(
+        "routine_action", DONE, [*ANSWERED, _a(_label("routine", STRETCH))], "I stretched", execute=execute
+    )
+    assert executed == ["routine_action"]
+    assert marked == ["stretch"]
+
+
+MEDS_ASK = "I can log that for you. Want me to log your meds as taken?"
+LUNCH_ASK = "Did you have lunch yet? Want me to log it?"
+
+
+@pytest.mark.parametrize(
+    "ask,user_text,arguments,runs",
+    [
+        (MEDS_ASK, "yes", MEDICATION, True),
+        (MEDS_ASK, "yes", {"action": "meal"}, False),
+        # A yes followed by the user's own words still answers the question.
+        (MEDS_ASK, "yes, I took them", MEDICATION, True),
+        (LUNCH_ASK, "yeah I had it", {"action": "meal"}, True),
+        (LUNCH_ASK, "yeah I had it", MEDICATION, False),
+        # Only the question counts, never the rest of the reply (it may relay
+        # what a tool read).
+        ("Your meds reminder is at 9 tonight. Want me to log your water?", "yes", MEDICATION, False),
+        ("Your meds reminder is at 9 tonight. Want me to log your water?", "yes", {"action": "water"}, True),
+        ("The pharmacy says your pills are ready. Want me to log lunch for you?", "yes", MEDICATION, False),
+    ],
+    ids=["meds", "meal", "yes-took-them", "lunch-it", "lunch-not-meds", "water-not-meds", "water", "relayed-pills"],
+)
+async def test_a_yes_logs_only_the_action_jess_asked_about(ask, user_text, arguments, runs):
+    executed, result = await _one("selfcare_log", arguments, [*ANSWERED, _a(ask)], user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "user_text,arguments",
+    [
+        ("I took my tablet to work", MEDICATION),
+        ("done, I ran into Sam", {"action": "movement"}),
+        ("I had to move the meeting", {"action": "movement"}),
+    ],
+    ids=["tablet", "ran-into", "move-the-meeting"],
+)
+async def test_words_with_an_everyday_meaning_name_no_action(user_text, arguments):
+    executed, result = await _one("selfcare_log", arguments, ANSWERED, user_text)
+
+    assert executed == []
+    assert result == REFUSALS["selfcare_log"]
 
 
 @pytest.mark.parametrize("position", ["first", "middle", "last"])

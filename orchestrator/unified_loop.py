@@ -435,6 +435,16 @@ def _xml_fallback_allowed(content: str, finish_reason: Optional[str]) -> bool:
     return len(prose) <= _XML_FALLBACK_MAX_PROSE_CHARS
 
 
+def _call_name(tool_call: Any) -> Optional[str]:
+    """A model tool call's name, or None when the model shaped the call so it
+    can't be read (not an object, a list or number as the name). Such a call
+    is dropped, never raised on: a loop error after a write sends the whole
+    turn, writes already run included, to the fallback model."""
+    function = tool_call.get("function") if isinstance(tool_call, dict) else None
+    name = function.get("name", "") if isinstance(function, dict) else None
+    return name if isinstance(name, str) else None
+
+
 def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set, label: str) -> List[Dict[str, Any]]:
     """Drop calls already executed in earlier rounds, collapse identical
     (name, args) repeats within this round, and cap the batch at
@@ -443,12 +453,16 @@ def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set
     new_tool_calls: List[Dict[str, Any]] = []
     seen_this_round: set = set()
     for tool_call in tool_calls:
-        function = tool_call.get("function", {})
-        tool_name = function.get("name", "")
-        args_str = function.get("arguments", "{}")
+        tool_name = _call_name(tool_call)
+        if tool_name is None:
+            logger.warning("[%s] Dropping a tool call that can't be read (%s)", label, type(tool_call).__name__)
+            continue
+        args_str = tool_call["function"].get("arguments", "{}")
         try:
             arguments = json.loads(args_str)
-        except (json.JSONDecodeError, TypeError) as e:
+        # ValueError covers JSONDecodeError and an integer over Python's
+        # digit limit; RecursionError, nesting past the recursion limit.
+        except (ValueError, TypeError, RecursionError) as e:
             logger.warning(
                 "[%s] Malformed arguments for %s (%d chars, %s, %s)",
                 label,
@@ -458,7 +472,11 @@ def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set
                 getattr(e, "msg", type(e).__name__),
             )
             arguments = {}
-        call_key = (tool_name, json.dumps(arguments, sort_keys=True))
+        try:
+            call_key = (tool_name, json.dumps(arguments, sort_keys=True))
+        except (TypeError, ValueError, RecursionError) as e:
+            logger.warning("[%s] Dropping unreadable tool call (%s)", label, type(e).__name__)
+            continue
         if call_key in executed_calls:
             logger.info("[%s] Skipping repeat tool call: %s", label, tool_name)
             continue
@@ -494,21 +512,28 @@ def parse_xml_tool_calls(content: str) -> List[Dict[str, Any]]:
     for i, match in enumerate(matches):
         try:
             parsed = json.loads(match)
-            tool_name = parsed.get("name", "")
+            tool_name = parsed.get("name", "") if isinstance(parsed, dict) else None
+            if not isinstance(tool_name, str):
+                # Not a call object, or a name that isn't text: model-shaped
+                # markup that would raise further down (and a loop error sends
+                # the turn, writes already run included, to the fallback model).
+                logger.warning("[UNIFIED] Skipping malformed XML tool call (%s)", type(parsed).__name__)
+                continue
             arguments = parsed.get("arguments", {})
+            if isinstance(arguments, dict):
+                arguments = json.dumps(arguments)
+            elif not isinstance(arguments, str):
+                arguments = "{}"
 
             tool_calls.append(
                 {
                     "id": f"call_{i}",
                     "type": "function",
-                    "function": {
-                        "name": tool_name,
-                        "arguments": json.dumps(arguments) if isinstance(arguments, dict) else arguments,
-                    },
+                    "function": {"name": tool_name, "arguments": arguments},
                 }
             )
-        except json.JSONDecodeError as e:
-            logger.warning("[UNIFIED] Failed to parse XML tool call: %s", e)
+        except (ValueError, RecursionError) as e:  # ValueError covers JSONDecodeError
+            logger.warning("[UNIFIED] Failed to parse XML tool call: %s", type(e).__name__)
             continue
 
     return tool_calls
@@ -1148,10 +1173,18 @@ async def run_unified_tool_loop(
         # repeated within this round) and cap the batch size.
         new_tool_calls = _filter_new_tool_calls(tool_calls, executed_calls, label)
 
-        # All calls are repeats — force a final response
+        # All calls are repeats (or unreadable) — force a final response
         if not new_tool_calls:
-            logger.info("[%s] All tool calls are repeats, forcing final response", label)
             messages.append({"role": "assistant", "content": content})
+            if all(_call_name(tc) is None for tc in tool_calls):
+                # Nothing ran: the closing words must not confirm an action.
+                logger.info("[%s] No readable tool call, forcing final response", label)
+                return await _forced_final(
+                    "That tool call could not be read and nothing was done. Do NOT call any tools again. "
+                    "Tell the user briefly that it didn't go through and ask them to try again.",
+                    "Sorry, that didn't go through. Please try again.",
+                )
+            logger.info("[%s] All tool calls are repeats, forcing final response", label)
             return await _forced_final(
                 "You already have the results above. Do NOT call any tools again. Summarize the information in a brief, natural response.",
                 "I found some results but couldn't summarize them. Please try again.",
@@ -1162,11 +1195,13 @@ async def run_unified_tool_loop(
 
         # Build assistant message with tool_calls for the conversation
         assistant_msg = {"role": "assistant", "content": content or None}
-        # Only include tool_calls that will actually be executed (not skipped duplicates)
-        # to avoid dangling tool_calls with no matching tool result messages
+        # Only include tool_calls that will actually be executed (not skipped
+        # duplicates or unreadable calls) to avoid dangling tool_calls with no
+        # matching tool result messages. Native calls: the filtered list holds
+        # the message's own call objects, in order (an id match would let a
+        # dropped call that reuses a kept call's id back in).
         if message.get("tool_calls"):
-            executed_ids = {tc.get("id") for tc in new_tool_calls}
-            assistant_msg["tool_calls"] = [tc for tc in message["tool_calls"] if tc.get("id") in executed_ids]
+            assistant_msg["tool_calls"] = list(new_tool_calls)
         messages.append(assistant_msg)
 
         # Parse and validate all calls first, then execute. A batch made up
@@ -1185,7 +1220,7 @@ async def run_unified_tool_loop(
             args_str = function.get("arguments", "{}")
             try:
                 arguments = json.loads(args_str)
-            except (json.JSONDecodeError, TypeError):  # TypeError: XML fallback hands over a parsed list
+            except (ValueError, TypeError, RecursionError):  # as in _filter_new_tool_calls
                 arguments = {}
 
             call_id = tool_call.get("id", f"call_{round_num}")

@@ -150,7 +150,21 @@ limits:
   do that?" is refused again;
 
 - turn-level, not argument-level: "check my email and remind me about the
-  dentist" lets the model set any reminder that turn, with any text;
+  dentist" lets the model set any reminder that turn, with any text. The
+  exception is selfcare: on a judged turn a SELFCARE request or yes covers
+  only the action its words name (``_ACTION_WORDS``; for a yes, Jess's
+  closing question counts too, never the rest of her reply) —
+  ``selfcare_log`` with that action, and ``routine_action`` done only when
+  they name the current step's selfcare action ("I took my meds" on the
+  meds step; "done" / "next" still mark any step), since marking a meds step
+  done logs medication. "I had a long day", "I took the dog out" or "done, I
+  ran into Sam" make no gated selfcare write; "took them", "had a sandwich",
+  "went for a run" or a med by its name cost a "yes". Negation isn't parsed
+  here either ("no meds yet" names meds). ``log_meal`` isn't narrowed (it
+  logs a meal, never meds, and a photo's "log this" must keep working), and
+  the loop's own safety net (``unified_loop._detect_selfcare_action``, run
+  when the model calls no tool) reads the user's words with its own
+  patterns, outside the gate;
 - a sentence that only mentions a write still counts when it has no
   "about" ("read the mail, it says add the event to my calendar"), and some
   everyday phrases match ("I need to …" is a task phrase);
@@ -206,7 +220,9 @@ limits:
   ``routine_action`` done is refused whatever the user said and no ack is
   granted, since the whole round is judged before any of it runs. "Done,
   done" or "skip this one and mark the next done" costs a "yes" for the
-  second step; an unjudged turn isn't limited;
+  second step; an unjudged turn isn't limited. A ``selfcare_log`` whose
+  action the user's words name still runs after a move ("done, and I took
+  my meds") and may advance a matching step, as they said;
 - a reply cut off by a loop error after streaming is fingerprinted by
   ``cloud_brain`` (as strict, since whether the turn read outside content
   isn't known there); one the client keeps after the stream itself broke
@@ -517,6 +533,26 @@ FOREIGN_URL_RESULT = json.dumps(
 def _terms(text: str) -> FrozenSet[str]:
     """A word set written as one space-separated string."""
     return frozenset(text.split())
+
+
+# The words that name each selfcare action in what people say, inflections
+# included ("took my pills", "ate lunch", "drank some water", "walked"). On a
+# judged turn a SELFCARE request or yes covers only the action its words name
+# (``TurnIntent.names_action``): "I had a long day" asks for no selfcare
+# write, and "I took the dog out" logs no meds. Wider than
+# ``selfcare_manager.ACTION_KEYWORDS``, which reads step labels and reminder
+# texts; words with an everyday meaning are left out ("took my tablet to
+# work", "ran into Sam", "move the meeting", "running late"), so "went for a
+# run" costs a "yes".
+_ACTION_WORDS: Dict[str, FrozenSet[str]] = {
+    "medication": _terms("med meds medication medications medicine medicines pill pills dose doses"),
+    "meal": _terms("meal meals food breakfast lunch dinner brunch supper snack snacks ate eat eating calories"),
+    "water": _terms("water drank drink drinking hydrate hydrated hydrating hydration"),
+    "movement": _terms(
+        "movement walk walked walking jog jogged stretch stretched stretches stretching exercise exercised workout "
+        "yoga gym"
+    ),
+}
 
 
 def _rx(*alternatives: str) -> re.Pattern:
@@ -1213,6 +1249,21 @@ def _moves_routine(tool_name: str, arguments: Any) -> bool:
     return tool_name == "selfcare_log" and _action(arguments) not in GATED_TOOLS["selfcare_log"].open_actions
 
 
+def _names(words: str, action: Optional[str]) -> bool:
+    """The word string names this selfcare action (``_ACTION_WORDS``)."""
+    return action in _ACTION_WORDS and not _ACTION_WORDS[action].isdisjoint(words.split())
+
+
+def _current_step_action() -> Optional[str]:
+    """The selfcare action the routine's current step logs when it is marked
+    done (the F-006 bridge's own mapping), or None."""
+    from orchestrator.routine_manager import current_step
+    from orchestrator.selfcare_manager import _infer_selfcare_action
+
+    step = current_step()
+    return _infer_selfcare_action(step) if step is not None else None
+
+
 def outside_label(text: str) -> bool:
     """The dashboard labels this assistant turn as an announcement of a type
     outside ``TRUSTED_ANNOUNCEMENT_TYPES`` (or with no type). The label alone,
@@ -1588,6 +1639,37 @@ class TurnIntent:
             return None
         return "request" if all(v == "request" for v in found) else "confirmed"
 
+    def names_action(self, via: Optional[str], action: Optional[str]) -> Optional[str]:
+        """``via`` (a SELFCARE request or yes) when words name ``action``
+        (``_ACTION_WORDS``): the user's own, or — when the message opens with
+        a yes to Jess's selfcare question ("yes, I took them") — that
+        question's (``_question_names``). None otherwise, and for no action."""
+        if via is None or action not in _ACTION_WORDS:
+            return None
+        self._prepare()
+        if _names(self._words or "", action):
+            return via
+        if self.confirms(SELFCARE) and self._question_names(action):
+            return "confirmed"
+        return None
+
+    def _question_names(self, action: str) -> bool:
+        """Jess's closing question names ``action`` — the question itself,
+        or the sentence before it when the question's object is "it" /
+        "that" ("You're due for your meds. Want me to log it?"), as
+        ``_ask_is_about`` reads it. Never the rest of her message, which may
+        relay what a tool read ("The pharmacy says your pills are ready.
+        Want me to log lunch?")."""
+        if self._ask is None:
+            self._ask = closing_sentences(self._assistant_before)
+        if not self._ask:
+            return False
+        ask = word_string(self._ask[-1])
+        if _names(ask, action):
+            return True
+        before = word_string(self._ask[-2]) if len(self._ask) > 1 else ""
+        return _pronoun_after_verb(ask, SELFCARE) and _names(before, action)
+
     def user_urls(self) -> Set[str]:
         if self._user_urls is None:
             self._user_urls = urls_in_text(self._user_text, strip_trailing_punct=True)
@@ -1664,7 +1746,17 @@ def _decide(
         # selfcare_log the F-006 bridge advanced, would mark a step nobody
         # prompted (the meds step included).
         return "untrusted_content", action if action in spec.write_actions else None
-    via = turn.via_for_all(needs)
+    if tool_name == "selfcare_log":
+        # Only the action the user's words name: "I had a long day" or "done,
+        # I ran into Sam" must not log meds.
+        via = turn.names_action(turn.via_for_all(needs), action)
+    elif tool_name == "routine_action":
+        # "done" / "next" ask for the step; selfcare words ("I took my meds")
+        # only for a step whose selfcare action they name — marking a meds
+        # step done logs medication (the F-006 bridge).
+        via = turn.via_for(_fs(ROUTINE)) or turn.names_action(turn.via_for(_fs(SELFCARE)), _current_step_action())
+    else:
+        via = turn.via_for_all(needs)
     if via is None and ack_grant and turn.take_ack(tool_name, arguments):
         via = "acknowledged"
     if via is not None:
