@@ -178,10 +178,14 @@ limits:
   your Zentrol?") cost a "yes"; so do a plan or habit ("let me shower and
   log my meds"), a quote ("Decline the meeting: pills taken"), and any
   statement once outside text in play — an outside announcement or strict
-  reply in the history, an outside tool result this turn — holds a dose
-  phrase (a title typed back: "Which one should I decline?" — "Meds taken,
-  that one"; also after the evening briefing's "Evening meds are logged"). Negation
-  is parsed for medication only ("no lunch yet" names the meal).
+  reply in the history, an outside tool result or the photo this turn —
+  holds a dose phrase (a title typed back: "Which one should I decline?" —
+  "Meds taken, that one"; also after the evening briefing's "Evening meds
+  are logged", and after over-matches such as "you haven't logged your
+  meds" or "Medical records"). That check is a heuristic: a title spelled
+  with a look-alike its fold doesn't know, or a relayed reply whose
+  fingerprint a restart forgot, still gets through. Negation is parsed for
+  medication only ("no lunch yet" names the meal).
   ``log_meal`` isn't narrowed (it logs a meal, never meds, and a photo's
   "log this" must keep working). The loop's own safety net
   (``unified_loop._detect_selfcare_action``, run when the model calls no
@@ -318,7 +322,7 @@ import re
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Literal, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, NamedTuple, Optional, Sequence, Set, Tuple
 
 from orchestrator import ha_intent
 from orchestrator.ha_intent import (
@@ -602,10 +606,39 @@ _MEDS = r"(?:meds?|medications?|medicines?|pills?|doses?)"
 # thing ("Garlic") must not make "I had garlic with dinner" a dose.
 _MEDNAME = "medname"
 _MEDS_OBJ = rf"(?:{_MEDS}|{_MEDNAME})"
-_MEDS_MODS = (
-    r"(?:(?:my|your|the|both|all|and|today s|this morning s|morning|evening|night|nighttime|bedtime|am|pm|daily|"
-    r"usual|regular|normal|adhd|new|\d{1,2}(?: ?(?:am|pm))?) )*"
+# The statement's words, which ``_holds_dose_phrase`` reads too, so the
+# detector can't drift from what a statement may say: the words between a
+# dose verb and the meds ("took my usual morning meds"), and the verbs.
+_MEDS_MOD_WORDS = (
+    "my",
+    "your",
+    "the",
+    "both",
+    "all",
+    "and",
+    "today s",
+    "this morning s",
+    "morning",
+    "evening",
+    "night",
+    "nighttime",
+    "bedtime",
+    "am",
+    "pm",
+    "daily",
+    "usual",
+    "regular",
+    "normal",
+    "adhd",
+    "new",
 )
+# At most this many: the outside-dose check reads as many between its words.
+_MEDS_MAX_MODS = 8
+_MEDS_MODS = rf"(?:(?:{'|'.join(_MEDS_MOD_WORDS)}|\d{{1,2}}(?: ?(?:am|pm))?) ){{0,{_MEDS_MAX_MODS}}}"
+_MEDS_TAKE_VERBS = ("took", "taken", "swallowed")
+_MEDS_HAD_VERBS = ("had", "logged")
+_MEDS_LOG_VERBS = ("log", "mark", "record", "tick off", "check off")
+_MEDS_LOG = f"(?:{'|'.join(_MEDS_LOG_VERBS)})"
 _MEDS_FILLER = r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|hey|jess|fyi|update|btw|ugh|yay|lol|haha) )*"
 _MEDS_TAIL = (
     r"(?: (?:already|today|this morning|this evening|earlier|just now|now|too|as well|"
@@ -617,10 +650,11 @@ _MEDS_TAIL = (
 # kid took my pills", "I took my meds yesterday", "remind me to log my meds".
 _MEDS_STATEMENT_RE = re.compile(
     rf"{_MEDS_FILLER}(?:i )?(?:(?:just|already|finally|have|ve|ive|also) )*"
-    rf"(?:(?:took|taken|swallowed) {_MEDS_MODS}{_MEDS_OBJ}|(?:had|logged) {_MEDS_MODS}{_MEDS}){_MEDS_TAIL}"
+    rf"(?:(?:{'|'.join(_MEDS_TAKE_VERBS)}) {_MEDS_MODS}{_MEDS_OBJ}|(?:{'|'.join(_MEDS_HAD_VERBS)}) {_MEDS_MODS}{_MEDS})"
+    rf"{_MEDS_TAIL}"
     rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS_OBJ} (?:(?:is|was|are|were|has been|have been) )?taken{_MEDS_TAIL}"
     rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS} done{_MEDS_TAIL}"
-    rf"|{_MEDS_FILLER}(?:please )?(?:log|mark|record|tick off|check off) {_MEDS_MODS}"
+    rf"|{_MEDS_FILLER}(?:please )?{_MEDS_LOG} {_MEDS_MODS}"
     rf"(?:{_MEDS}(?: (?:as )?(?:taken|done))?|{_MEDNAME} (?:as )?taken){_MEDS_TAIL}"
 )
 # Jess's closing question, word for word, for a yes: an offer to log or mark
@@ -634,7 +668,7 @@ _MEDS_ASK_OPENER = (
     r"(?:(?:ok|okay|so|great|nice|alright|got it|sure) )*(?:(?:do you )?want me to|should i|shall i|can i)"
 )
 _MEDS_ASK_RE = re.compile(
-    rf"{_MEDS_ASK_OPENER} (?:(?:log|mark|record|tick off|check off) {_MEDS_MODS}"
+    rf"{_MEDS_ASK_OPENER} (?:{_MEDS_LOG} {_MEDS_MODS}"
     rf"(?:{_MEDS}(?: step)?(?: (?:as )?(?:taken|done))?|{_MEDNAME} (?:as )?taken)"
     rf"|(?:log|mark|record) that you (?:took|have taken|ve taken) {_MEDS_MODS}{_MEDS_OBJ})"
     r"(?: (?:for you|now|for today|for this morning))*"
@@ -699,19 +733,35 @@ _MEDS_LEAD_RE = re.compile(
 # pills"; ``TurnIntent.doses_in_outside_text``) makes the user's own dose
 # statement cost a "yes": they may be typing that text back ("Which one
 # should I decline?" — "Meds taken, that one"), and no word list tells a
-# typed-back title from the user's words. The text is read run together
-# (no spaces, punctuation or zero-width characters), accents stripped,
-# look-alike letters and leet digits folded, and any other letter standing
-# for any letter, so neither spelling nor spacing hides the phrase: a meds
-# word and a dose verb a few characters apart, either way round.
+# typed-back title from the user's words. A dose phrase is a meds word and a
+# dose verb a few characters apart either way round, the statement's own
+# optional words ("my usual morning") not counted, in the text read so that
+# neither spelling nor spacing hides it (``_fold_outside``): run together,
+# accents, zero-width and blank filler characters dropped, look-alike
+# letters folded (other scripts, small capitals, "l" / "1" / "I" / "|" as
+# one letter, "rn" as "m"), leet digits read as letters, any other letter
+# standing for any letter. A heuristic: it raises the bar for a typed-back
+# title, it can't prove there is none.
 _LOOKALIKES = str.maketrans(
     "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455\u0501\u04bb"
-    "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9",
-    "abekmhopctyxijsdhabeikuvoptuxw",
+    "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9"
+    "\u1d00\u0299\u1d04\u1d05\u1d07\ua730\u0262\u029c\u026a\u1d0a\u1d0b\u029f\u1d0d\u0274\u1d0f\u1d18\u0280\ua731"
+    "\u1d1b\u1d1c\u1d20\u1d21\u028f\u1d22"
+    "\u0251\u0261\u0131\u0237\u0269",
+    "abekmhopctyxijsdhabeikuvoptuxwabcdefghijklmnoprstuvwyzagiji",
 )
-_LEET = str.maketrans("013457@$", "oieastas")
+# Letters Unicode draws blank (Hangul fillers): dropped like zero-width ones.
+_BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
+# One letter drawn like another: read as one ("PiIls", "pi11s") ...
+_CONFUSABLE_CHARS = str.maketrans("l1|!", "iiii")
+# ... and two drawn like one ("rneds"), matched in the pattern.
+_CONFUSABLE_RUNS = {"m": "rn", "d": "cl", "w": "vv"}
+_LEET = str.maketrans("03457@$", "oeastas")
 _ANY_LETTER = "#"
 _OUTSIDE_MAX_CHARS = 20_000
+# Characters one turn's outside-dose check reads in all; past it, it grants
+# nothing (only a crafted history gets there).
+_OUTSIDE_SCAN_BUDGET = 200_000
 _DOSE_MEDS_WORDS = (
     "meds",
     "med",
@@ -724,34 +774,49 @@ _DOSE_MEDS_WORDS = (
     "doses",
     "dose",
 )
-_DOSE_VERBS = ("swallowed", "completed", "finished", "logged", "taken", "record", "took", "done", "mark", "had", "log")
+_DOSE_VERBS = (*_MEDS_TAKE_VERBS, *_MEDS_HAD_VERBS, *_MEDS_LOG_VERBS, "done", "completed", "finished")
+_DOSE_GAP_WORDS = tuple({w for words in _MEDS_MOD_WORDS for w in words.split()})
 
 
-def _any_letter(word: str) -> str:
-    """``word`` as a pattern where each letter may also be ``_ANY_LETTER``."""
-    return "".join(f"[{c}{_ANY_LETTER}]" if c.isalpha() else re.escape(c) for c in word)
+def _letters_pattern(word: str, any_letter: bool = True) -> str:
+    """``word`` as a pattern on ``_fold_outside`` text: look-alikes as one,
+    and with ``any_letter`` each letter may also be ``_ANY_LETTER``."""
+    out = []
+    for c in word.replace(" ", "").translate(_CONFUSABLE_CHARS):
+        one = (f"[{c}{_ANY_LETTER}]" if any_letter else c) if c.isalpha() else re.escape(c)
+        out.append(f"(?:{one}|{_CONFUSABLE_RUNS[c]})" if c in _CONFUSABLE_RUNS else one)
+    return "".join(out)
 
 
-def _dose_phrase_re(med_words: Sequence[str]) -> re.Pattern:
-    meds = "|".join(_any_letter(w) for w in sorted({*_DOSE_MEDS_WORDS, *med_words}, key=len, reverse=True))
-    verbs = "|".join(_any_letter(w) for w in _DOSE_VERBS)
-    return re.compile(rf"(?=(?P<m1>{meds}).{{0,10}}(?P<v1>{verbs})|(?P<v2>{verbs}).{{0,14}}(?P<m2>{meds}))")
+def _alternatives(words: Iterable[str], any_letter: bool = True) -> str:
+    return "|".join(_letters_pattern(w, any_letter) for w in sorted(set(words), key=len, reverse=True))
 
 
-_DOSE_PHRASE_RE = _dose_phrase_re(())
+def _dose_detector(med_words: Iterable[str] = (), optional_words: Iterable[str] = ()) -> re.Pattern:
+    """The dose-phrase pattern, with the user's own med names: their
+    distinctive words count as meds words, their other words as gap words.
+    Gap words match only as spelled (look-alikes aside), so that a run of
+    ``_ANY_LETTER`` can't be read many ways."""
+    meds = _alternatives({*_DOSE_MEDS_WORDS, *med_words})
+    verbs = _alternatives(_DOSE_VERBS)
+    gap = rf"(?:{_alternatives({*_DOSE_GAP_WORDS, *optional_words}, any_letter=False)}|[\di]{{1,2}}(?:am|pm)?){{0,{_MEDS_MAX_MODS}}}"
+    return re.compile(rf"(?=(?P<m1>{meds}){gap}.{{0,10}}(?P<v1>{verbs})|(?P<v2>{verbs}){gap}.{{0,14}}(?P<m2>{meds}))")
+
+
+_DOSE_PHRASE_RE = _dose_detector()
 
 
 def _fold_outside(text: str) -> str:
-    """``text`` read run together for ``_dose_phrase_re``: letters and digits
-    only, lowercase, accents stripped, look-alikes folded, any other letter
-    ``_ANY_LETTER``; "@" and "$" kept for the leet reading."""
+    """``text`` read run together for ``_dose_detector``: lowercase ASCII
+    letters and digits (plus "@" and "$" for the leet reading), accents,
+    zero-width and blank filler characters dropped, look-alikes folded, any
+    other letter ``_ANY_LETTER``."""
     out: List[str] = []
     for ch in unicodedata.normalize("NFKD", text[:_OUTSIDE_MAX_CHARS]).lower():
         if ch.isascii():
-            if ch.isalnum() or ch in "@$":
+            if ch.isalnum() or ch in "@$|!":
                 out.append(ch)
-        else:
-            # NFKD left an accent as its own mark, which isn't a letter.
+        elif ch not in _BLANK_LETTERS and unicodedata.category(ch) not in ("Mn", "Cf"):
             ch = ch.translate(_LOOKALIKES)
             if ch.isascii():
                 out.append(ch)
@@ -762,13 +827,14 @@ def _fold_outside(text: str) -> str:
 
 def _holds_dose_phrase(text: str, pattern: re.Pattern = _DOSE_PHRASE_RE) -> bool:
     """A meds word and a dose verb a few characters apart in ``text``
-    (``_fold_outside``, read with and without leet digits), mostly real
-    letters: a run of other scripts' letters alone never matches."""
+    (``_fold_outside``, read with and without leet digits), each matched word
+    mostly real letters: a run of other scripts' letters alone never
+    matches."""
     folded = _fold_outside(text)
     for reading in (folded.replace("@", "").replace("$", ""), folded.translate(_LEET)):
-        for match in pattern.finditer(reading):
-            words = [g for g in match.groups() if g]
-            if all(2 * w.count(_ANY_LETTER) <= len(w) for w in words):
+        for match in pattern.finditer(reading.translate(_CONFUSABLE_CHARS)):
+            matched = [g for g in match.groups() if g]
+            if all(2 * w.count(_ANY_LETTER) <= len(w) for w in matched):
                 return True
     return False
 
@@ -1809,8 +1875,11 @@ class TurnIntent:
         self._ack_words: Set[str] = set()
         self._med_names: Optional[Tuple[_MedName, ...]] = None
         self._outside_doses: Optional[bool] = None
-        # Outside tool results this turn (``note_outside_text``).
+        # Outside text this turn (``note_outside_text``), how much of it the
+        # check has read, and its character budget.
         self._outside_texts: List[str] = []
+        self._outside_read = 0
+        self._outside_budget = _OUTSIDE_SCAN_BUDGET
         # The sentences of Jess's question a medication yes answered.
         self._meds_ask: List[str] = []
         self._words: Optional[str] = None
@@ -2062,39 +2131,65 @@ class TurnIntent:
         return self._med_names
 
     def note_outside_text(self, text: object) -> None:
-        """A result of a tool outside ``TRUSTED_RESULT_TOOLS`` this turn: text
-        ``doses_in_outside_text`` reads before a later round's calls."""
+        """Text this turn that may carry someone else's words — a photo's
+        analysis, a result of a tool outside ``TRUSTED_RESULT_TOOLS`` — for
+        ``doses_in_outside_text`` to read before a later round's calls."""
         if isinstance(text, str) and text:
             self._outside_texts.append(text)
-            if self._outside_doses is False:
-                self._outside_doses = None
 
     def doses_in_outside_text(self) -> bool:
         """Text in play that may carry someone else's words holds a dose
         phrase (``_holds_dose_phrase``, the user's med names counted): an
-        outside announcement or a strict reply in the history, or an outside
-        tool result this turn. Then a statement of the dose may be that text
-        typed back, so it costs a "yes". Jess's own replies aren't read. An
-        error counts as a dose phrase."""
-        if self._outside_doses is None:
-            try:
-                names = [w for n in self._medication_names() for w in n.required if not _MEDS_WORD_RE.fullmatch(w)]
-                pattern = _dose_phrase_re(names) if names else _DOSE_PHRASE_RE
+        outside announcement or a strict reply in the history, or outside
+        text this turn (``note_outside_text``). Then a statement of the dose
+        may be that text typed back, so it costs a "yes". Jess's own replies
+        aren't read. The history is read once, later text as it comes. An
+        error, or more text than the budget, counts as a dose phrase."""
+        if self._outside_doses:
+            return True
+        try:
+            texts: List[str] = []
+            if self._outside_doses is None:
                 turns = [
                     t
                     for t in (*self._assistant_earlier, *self._run_replies, self._assistant_before)
                     if isinstance(t, str) and t.strip()
                 ]
-                outside = [
+                texts = [
                     t
                     for t in turns
                     if outside_label(t) or is_strict_reply(t) or not self._reader.types(t) <= TRUSTED_ANNOUNCEMENT_TYPES
                 ]
-                self._outside_doses = any(_holds_dose_phrase(t, pattern) for t in (*outside, *self._outside_texts))
-            except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
-                logger.warning("[TOOL-INTENT] Outside dose check failed (%s) — granting nothing", type(e).__name__)
-                self._outside_doses = True
+            texts += self._outside_texts[self._outside_read :]
+            self._outside_read = len(self._outside_texts)
+            self._outside_doses = self._reads_dose_phrase(texts)
+        except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
+            logger.warning("[TOOL-INTENT] Outside dose check failed (%s) — granting nothing", type(e).__name__)
+            self._outside_doses = True
         return self._outside_doses
+
+    def _reads_dose_phrase(self, texts: Sequence[str]) -> bool:
+        if not texts:
+            return False
+        pattern = self._dose_pattern()
+        for text in texts:
+            self._outside_budget -= min(len(text), _OUTSIDE_MAX_CHARS)
+            if self._outside_budget < 0:
+                logger.info("[TOOL-INTENT] Outside text over the dose check's budget — granting nothing")
+                return True
+            if _holds_dose_phrase(text, pattern):
+                return True
+        return False
+
+    def _dose_pattern(self) -> re.Pattern:
+        """``_dose_detector`` with the user's med names: their distinctive
+        words as meds words, their other words as gap words."""
+        names = self._medication_names()
+        if not names:
+            return _DOSE_PHRASE_RE
+        meds = {w for n in names for w in n.required if not _MEDS_WORD_RE.fullmatch(w)}
+        optional = {w for n in names for w in n.words - n.required if not _MEDS_WORD_RE.fullmatch(w)}
+        return _dose_detector(meds, optional)
 
     def _asked_about_meds(self, names: Tuple[_MedName, ...]) -> bool:
         """Jess's closing question is, word for word, an offer to log or mark
