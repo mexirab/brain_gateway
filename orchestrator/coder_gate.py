@@ -86,6 +86,7 @@ import httpx
 
 from orchestrator import brain_slot, shared, state_store
 from orchestrator.config import settings as _settings
+from orchestrator.json_depth import loads_bounded
 from orchestrator.metrics import (
     CODER_ADMITTED,
     CODER_PREEMPTED_TOTAL,
@@ -100,7 +101,10 @@ GATE_MODELS_PATH = "/api/coder/v1/models"
 GATE_PATHS = frozenset({GATE_CHAT_PATH, GATE_MODELS_PATH})
 
 MAX_BODY_BYTES = 2 * 1024 * 1024  # a full 262K-token context is ~1 MB of text
-MAX_BYTES_PER_MINUTE = 32 * 1024 * 1024  # per token: JSON parsing runs on the event loop
+# Checked before json.loads (json_depth). A tool schema nests two levels per
+# MAX_SCHEMA_DEPTH step under body -> tools -> function -> parameters: ~55.
+MAX_BODY_DEPTH = 128
+MAX_BYTES_PER_MINUTE = 32 * 1024 * 1024  # per token: json.loads holds the GIL the event loop needs
 MAX_ADMITTED_TOTAL = 4  # requests waiting or running, all tokens together
 MAX_REJECTIONS = 20  # filter refusals before a token is revoked (real Qwen Code never trips it)
 MAX_MESSAGES = 4000
@@ -564,7 +568,7 @@ def _clean_arguments(arguments: str, dropped: List[str]) -> str:
     try:
         if len(arguments) > MAX_ARGUMENTS_CHARS:
             raise ValueError("too long")
-        value = json.loads(arguments) if arguments.strip() else {}
+        value = loads_bounded(arguments, MAX_ARGUMENTS_DEPTH) if arguments.strip() else {}
         if not isinstance(value, dict) or not _json_depth_ok(value, MAX_ARGUMENTS_DEPTH):
             raise ValueError("not a shallow object")
         return json.dumps(value)

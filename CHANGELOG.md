@@ -4,6 +4,36 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Deep JSON refused before parsing, not caught after (2026-12-04)
+
+Branch `claude/vibrant-kilby-960978`. Test reliability; no change for well-formed input.
+
+### Why
+
+Four places parsed outside JSON with `json.loads` and caught `RecursionError` for deeply nested input. On Python 3.10/3.11 (CI and the orchestrator image run 3.11) a garbage collection can start on an allocation deep inside the C parser; finalizers then run with no recursion headroom and fail as "Exception ignored" errors, which pytest turns into test failures. Whether that happens depends on allocation counts, so any unrelated change could flip one of these tests (it flaked the dead-man's switch test, fixed separately).
+
+### What
+
+- New `orchestrator/json_depth.py`: `json_nesting_ok(text, limit)` counts array/object nesting outside strings (strings skipped with the json module's own C string scanner) and stops where the parser must (end of the top-level value, an unreadable string). `loads_bounded(text, limit)` checks, then parses; too deep is a `ValueError` like any bad JSON. A realistic 2 MB coder body costs what `json.loads` does (~5 ms); a hostile one made of tiny strings or `{}` costs ~0.3-0.4 s (up to 15x).
+- Used before every parse at: coder gate tool-call arguments (limit 32) and the coder chat and session-mint bodies (limit 128; tool schemas nest ~55), the research helper's Context7 replies and tool arguments (64), and the voiceprint file (16). `RecursionError` stays in each `except` as a backstop.
+- The coder chat route runs the decode, depth check, parse and request filter in a worker thread (`asyncio.to_thread`), and the research helper parses Context7 replies the same way, so a hostile body can't hold Jess's event loop for the check's whole run.
+- The coder routes now decode the body as UTF-8 (BOM allowed) before parsing. `json.loads(bytes)` also accepted UTF-16/32, whose bytes could hide brackets from the check; such bodies are now `400 bad_json`.
+- Tests assert the parser never saw the deep document (`_helpers.spy_json_loads`), instead of depending on the GC. `test_json_depth.py` checks the rule against the stdlib's pure-Python decoder, instrumented to count depth.
+
+### Not changed
+
+Most dashboard routes and `unified_loop`'s tool-argument parsing still parse first and catch (or don't catch) `RecursionError` after; a deep body there is a 500 with a traceback for any token holder. Left for a follow-up.
+
+### Upgrade
+
+Nothing required.
+
+### Files
+
+`orchestrator/json_depth.py` (new), `coder_gate.py`, `routes_coder.py`, `research_helper.py`, `voice_match.py`; `tests/_helpers.py`, `tests/test_json_depth.py` (new), `test_coder_gate.py`, `test_research_helper.py`, `test_voice_match.py`; `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `.claude/skills/unit-test/SKILL.md`.
+
+---
+
 ## [Unreleased] — Dead-man's switch: refuse deeply nested heartbeat bodies before parsing (2026-12-04)
 
 `monitoring/deadman/jupiter_deadman.py` now refuses a `/heartbeat` body nested more than 32 deep (`MAX_JSON_DEPTH`) before `json.loads` runs; it gets the same 400 / `bad_request` as other bad JSON. Catching `RecursionError` after the parse wasn't enough on Python 3.10/3.11: a garbage collection that starts deep inside the parser runs finalizers with no recursion headroom, so they fail as "Exception ignored" errors. That made `test_deeply_nested_body_is_a_bad_request` flake on CI (Python 3.11). The body is now decoded as UTF-8 before both the check and the parse (a UTF-16/32 body could hide its brackets from a byte-level check), so a non-UTF-8 body is a 400; Alertmanager sends UTF-8. A real Watchdog webhook nests 4 deep. Nothing to install: the switch is not on Saturn yet. Files: `monitoring/deadman/jupiter_deadman.py`, `orchestrator/tests/test_jupiter_deadman.py`.
