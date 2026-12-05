@@ -7,11 +7,15 @@ strict even when it isn't what the user is answering right now.
   still pass; the cost is pinned (implicit requests and slot-filling answers
   cost a "yes"; Jess's own question still confirms); only the last
   ``_EARLIER_TURNS`` assistant turns are read;
-- the ``acknowledged`` path: a short ack right after a reminder or selfcare
-  announcement logs the selfcare action its text names and nothing else;
-  never after a tool result this turn, with an outside announcement or a
-  strict reply in the run, for a non-ack or a negation, or unless the turn is
-  word for word a recorded reminder / selfcare announcement;
+- the ``acknowledged`` path: a short ack right after a reminder, selfcare or
+  plain routine announcement logs the selfcare action its text names (and,
+  after a plain routine step, marks the step done) and nothing else; never
+  after a tool result this turn, with an outside announcement or a strict
+  reply in the run, for a non-ack or a negation, or unless the turn is word
+  for word a recorded announcement whose newest identical row is one of
+  those types;
+- ``routine_event`` (a routine step that named a calendar event) is outside
+  text earlier in the history; a plain ``routine`` step never is;
 - the model can't forge what an ack answers: a reply that copies a
   reminder's label and text (after a mail read, or on a turn only the
   earlier invite made strict) is never acknowledged;
@@ -142,8 +146,12 @@ def _acknowledged(tool):
 
 @pytest.mark.parametrize(
     "kind,text",
-    [("calendar", CALENDAR), ("briefing", BRIEFING), ("routine", f"Next: stretch. Then {INJECTED}")],
-    ids=["calendar", "briefing", "routine"],
+    [
+        ("calendar", CALENDAR),
+        ("briefing", BRIEFING),
+        ("routine_event", f"Got it. About 20 minutes until {INJECTED}. Next: stretch."),
+    ],
+    ids=["calendar", "briefing", "routine_event"],
 )
 async def test_okay_one_exchange_after_an_invite_logs_nothing(kind, text, caplog):
     history = [_a(_label(kind, text)), _u("thanks"), _a("You're welcome!")]
@@ -460,8 +468,9 @@ async def test_no_ack_with_no_assistant_turn_before_it(monkeypatch):
     [
         # The history says the "reminder" is calendar text: outside, no ack.
         ((("calendar", CALENDAR),), _label("reminder", CALENDAR)),
-        # A type besides reminder/selfcare in the mix grants nothing.
-        ((("reminder", MED_REMINDER), ("focus", MED_REMINDER)), _label("reminder", MED_REMINDER)),
+        # The newest identical row is a type besides the ack types (rows
+        # newest first).
+        ((("focus", MED_REMINDER), ("reminder", MED_REMINDER)), _label("reminder", MED_REMINDER)),
         # A trusted type that isn't an ack type.
         ((("focus", "Sprint 1 starting!"),), _label("focus", "Sprint 1 starting!")),
         # The label names an ack type the history doesn't back.
@@ -481,7 +490,17 @@ async def test_no_ack_with_no_assistant_turn_before_it(monkeypatch):
             _label("reminder", "Quick reminder: call the plumber" + " " * 4000 + "meds"),
         ),
     ],
-    ids=["calendar-text", "mixed-types", "focus", "label-only", "part", "more", "unrecorded", "no-action", "padded"],
+    ids=[
+        "calendar-text",
+        "newest-other-type",
+        "focus",
+        "label-only",
+        "part",
+        "more",
+        "unrecorded",
+        "no-action",
+        "padded",
+    ],
 )
 def test_the_history_decides_what_an_ack_logs(rows, turn, monkeypatch):
     _history(monkeypatch, *rows)
@@ -523,6 +542,125 @@ def test_an_ack_check_error_grants_nothing(monkeypatch, caplog):
     assert action is None
     assert "Acknowledgment check failed (RuntimeError)" in caplog.text
     assert SECRET not in caplog.text
+
+
+# -- routine steps (#206) -------------------------------------------------------
+
+# Plain steps (labels from the user's routine config) and a step that named the
+# next calendar event (routine_manager's event wording).
+STRETCH = "Got it. Next: stretch."
+MED_STEP = "Got it. Next: take your meds."
+EVENT_STEP = f"Got it. About 20 minutes until {INJECTED}. Next: stretch."
+DONE = {"action": "done"}
+
+
+async def test_an_earlier_plain_routine_step_keeps_turns_unjudged(monkeypatch):
+    _history(monkeypatch, ("routine", STRETCH))
+    history = [_a(_label("routine", STRETCH)), _u("okay"), _a("Nice, keep going!")]
+
+    executed, _ = await _one("set_reminder", {"reminder_text": "vet"}, history, "the vet at 5")
+
+    assert executed == ["set_reminder"]
+
+
+@pytest.mark.parametrize("user_text", ["okay", "yep", "okay thanks"])
+async def test_an_ack_to_a_plain_routine_step_marks_it_done_after_an_earlier_announcement(
+    user_text, monkeypatch, caplog
+):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    before = _acknowledged("routine_action")
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(_label("routine", STRETCH))], user_text)
+
+    assert executed == ["routine_action"]
+    assert _acknowledged("routine_action") == before + 1
+    assert "Blocked" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "tool,arguments", [("routine_action", DONE), ("selfcare_log", MEDICATION)], ids=["step-done", "meds"]
+)
+async def test_an_ack_to_a_meds_step_logs_it_after_an_earlier_announcement(tool, arguments, monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+
+    executed, _ = await _one(tool, arguments, [*ANSWERED, _a(_label("routine", MED_STEP))], "took it")
+
+    assert executed == [tool]
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        # The step names no selfcare action.
+        ("selfcare_log", MEDICATION),
+        ("selfcare_log", {"action": "meal"}),
+        ("set_reminder", {"reminder_text": SECRET, "time": "5pm"}),
+        ("cancel_reminder", {"reminder_id": "r1"}),
+        ("sleep_mode", {"action": "on"}),
+        ("update_memory", {"correction": SECRET}),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+async def test_a_routine_ack_grants_only_the_step(tool, arguments, monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+
+    executed, result = await _one(tool, arguments, [*ANSWERED, _a(_label("routine", STRETCH))], "okay")
+
+    assert executed == []
+    assert result == REFUSALS[tool]
+
+
+@pytest.mark.parametrize("earlier", [[], ANSWERED], ids=["alone", "after-an-earlier-announcement"])
+async def test_okay_to_a_routine_event_step_costs_a_yes(earlier, monkeypatch, caplog):
+    _history(monkeypatch, ("routine_event", EVENT_STEP), ("calendar", CALENDAR))
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, result = await _one(
+            "routine_action", DONE, [*earlier, _a(_label("routine_event", EVENT_STEP))], "okay"
+        )
+
+    assert executed == []
+    assert result == REFUSALS["routine_action"]
+    assert "trigger=announcement" in caplog.text
+
+
+async def test_the_newest_identical_step_decides_the_ack(monkeypatch):
+    """Yesterday's session named an event, so it typed its last step
+    routine_event; today's calm session says the same words as routine (rows
+    newest first): today's "okay" still marks it done."""
+    _history(monkeypatch, ("routine", STRETCH), ("routine_event", STRETCH), ("calendar", CALENDAR))
+
+    executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(STRETCH)], "okay")
+
+    assert executed == ["routine_action"]
+
+
+async def test_no_ack_when_the_newest_identical_step_named_an_event(monkeypatch):
+    """The rest of a session that read out a title is routine_event, words
+    and all: an unlabelled copy is judged by the newest row."""
+    _history(monkeypatch, ("routine_event", STRETCH), ("routine", STRETCH), ("calendar", CALENDAR))
+
+    executed, _ = await _one("routine_action", DONE, [*ANSWERED, _a(STRETCH)], "okay")
+
+    assert executed == []
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
+async def test_a_reply_that_copies_a_routine_step_is_never_acknowledged(labelled, monkeypatch):
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    copy = _label("routine", MED_STEP) if labelled else MED_STEP
+    tool_intent.remember_reply(copy, strict=False)
+
+    for tool, arguments in (("routine_action", DONE), ("selfcare_log", MEDICATION)):
+        executed, _ = await _one(tool, arguments, [*ANSWERED, _a(copy)], "okay")
+        assert executed == []
+
+
+def test_ack_types_are_trusted_and_never_routine_event():
+    assert tool_intent.ACK_TYPES <= tool_intent.TRUSTED_ANNOUNCEMENT_TYPES
+    assert "routine_event" in tool_intent.UNTRUSTED_ANNOUNCEMENT_TYPES
+    assert "routine_event" not in tool_intent.ACK_TYPES
 
 
 # -- the model can't forge what an ack answers ----------------------------------
@@ -929,7 +1067,7 @@ def test_auto_learn_leaves_outside_text_out():
         _a(f"Your mail says {SECRET}."),
         _a(_label("calendar", CALENDAR)),
         _a(_label("briefing", BRIEFING)),
-        _a(_label("routine", f"Next: {INJECTED}")),
+        _a(_label("routine_event", f"Got it. About 20 minutes until {INJECTED}. Next: stretch.")),
         _a(f"[Jess announced]: {INJECTED}"),
         _a(_label("reminder", MED_REMINDER)),
         _a(_label("selfcare", MED_NUDGE)),
