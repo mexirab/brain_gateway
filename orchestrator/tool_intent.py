@@ -155,16 +155,30 @@ limits:
   only the action its words name (``_ACTION_WORDS``; for a yes, Jess's
   closing question counts too, never the rest of her reply) —
   ``selfcare_log`` with that action, and ``routine_action`` done only when
-  they name the current step's selfcare action ("I took my meds" on the
-  meds step; "done" / "next" still mark any step), since marking a meds step
-  done logs medication. "I had a long day", "I took the dog out" or "done, I
-  ran into Sam" make no gated selfcare write; "took them", "had a sandwich",
-  "went for a run" or a med by its name cost a "yes". Negation isn't parsed
-  here either ("no meds yet" names meds). ``log_meal`` isn't narrowed (it
-  logs a meal, never meds, and a photo's "log this" must keep working), and
-  the loop's own safety net (``unified_loop._detect_selfcare_action``, run
-  when the model calls no tool) reads the user's words with its own
-  patterns, outside the gate;
+  they name the current step's selfcare action ("done" / "next" still mark
+  any step but the meds step). "I had a long day", "I took the dog out" or
+  "done, I ran into Sam" make no gated selfcare write; "took them", "had a
+  sandwich", "went for a run" or a med not in the meds list cost a "yes". A
+  medication write (``selfcare_log`` medication, or ``routine_action`` done
+  on a step whose F-006 action is medication — marking it logs medication)
+  needs, read as allow-lists (``TurnIntent.meds_via``): a clause that is,
+  whole, a statement of the dose, with no question and nothing in any clause
+  that makes it no dose (``_MEDS_NOT_RE``); on the meds step a whole "done"
+  right after the routine's own prompt or nudge for that step; a bare yes to
+  Jess's question when it is, word for word, an offer to log or mark the
+  meds or a "did you take your meds?"; or the ack. The user's own med names
+  count as a meds word; a ``detail`` stays in the words that asked. So
+  "took my meds?", "I took my meds when I woke up", "took my meds, gym
+  next", "next" on the meds step, a "done" to another question, "yes, this
+  morning" or a yes to an offer worded another way cost a "yes". Negation
+  is parsed for medication only ("no lunch yet" names the meal).
+  ``log_meal`` isn't narrowed (it logs a meal, never meds, and a photo's
+  "log this" must keep working). The loop's own safety net
+  (``unified_loop._detect_selfcare_action``, run when the model calls no
+  tool) goes through this gate on a judged turn (``source="safety_net"``:
+  never a blocked turn); what it catches there and the gate refuses is
+  dropped silently (the nudge comes later). On other turns it still logs
+  from its own context-free patterns ("I took it easy" logs meds);
 - a sentence that only mentions a write still counts when it has no
   "about" ("read the mail, it says add the event to my calendar"), and some
   everyday phrases match ("I need to …" is a task phrase);
@@ -280,9 +294,9 @@ limits:
   reached the screen.
 
 ``TOOL_INTENT_GATE`` = ``enforce`` (default) | ``shadow`` (count + log "would
-block", still execute) | ``off``. Only the model-steered chat loop uses this;
-routes, jobs and the selfcare safety net (driven by the user's own words)
-never pass through it.
+block", still execute) | ``off``. Only the model-steered chat loop uses this
+(and, on a judged turn, its selfcare safety net); routes and jobs never pass
+through it.
 """
 
 from __future__ import annotations
@@ -294,7 +308,7 @@ import re
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from orchestrator import ha_intent
 from orchestrator.ha_intent import (
@@ -387,6 +401,10 @@ def _fs(*items: str) -> FrozenSet[str]:
 ACK_TYPES = frozenset({"reminder", "selfcare", "routine"})
 # The ack type whose answer may also be ``routine_action`` done.
 _ACK_ROUTINE = "routine"
+# A step prompt or nudge a done-answer on the meds step may follow: the
+# session's own wording, announced as ``routine`` or — after a step that named
+# a calendar event — ``routine_event`` (``routine_manager._session_type``).
+_STEP_TYPES = frozenset({_ACK_ROUTINE, "routine_event"})
 # How routine_manager prompts a plain step, as word strings ({} = the step's
 # label): the whole announcement ("Got it. Next: stretch.", "Almost done.
 # Last thing: stretch."), or the end of the first one, after a greeting and
@@ -553,6 +571,123 @@ _ACTION_WORDS: Dict[str, FrozenSet[str]] = {
         "yoga gym"
     ),
 }
+
+# A medication write — ``selfcare_log`` medication, or ``routine_action`` done
+# on a step that logs medication (the F-006 bridge) — is the write the gate
+# exists for: a fake "meds taken" stops the meds nudge. On a judged turn it
+# needs more than meds named (``TurnIntent.meds_via``), read as allow-lists,
+# never as "a meds word somewhere": a whole clause states the dose
+# (``_MEDS_STATEMENT_RE``: "I took my morning meds", "meds taken", "log my
+# meds"), with no question and nothing in any clause that makes it no dose
+# (``_MEDS_NOT_RE``); on the meds step, a done-answer right after the
+# routine's own prompt or nudge for that step; a yes to Jess's question that
+# is, word for word, an offer to log or mark the meds or a "did you take your
+# meds?" (``_MEDS_ASK_RE`` …); or the ack path. The user's own medication
+# names (``calculator.medication_name_tokens``) read as a meds word.
+_MEDS = r"(?:meds?|medications?|medicines?|pills?|doses?)"
+_MEDS_MODS = (
+    r"(?:(?:my|your|the|both|all|and|today s|this morning s|morning|evening|night|nighttime|bedtime|am|pm|daily|"
+    r"usual|regular|normal|adhd|new|\d{1,2}(?: ?(?:am|pm))?) )*"
+)
+_MEDS_FILLER = r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|hey|jess|fyi|update) )*"
+_MEDS_TAIL = (
+    r"(?: (?:already|today|this morning|this evening|earlier|just now|now|too|as well|"
+    r"at \d{1,2}(?: \d{2})?(?: ?(?:am|pm))?|with (?:breakfast|lunch|dinner|food|water)|thanks|thank you|jess|please))*"
+)
+# A whole clause (``_meds_clauses``) that states the dose: "I just took my
+# pills", "had my 8am meds with breakfast", "my meds are taken", "meds done",
+# "please log my meds as taken". Never "I should have taken my meds", "my
+# kid took my pills", "I took my meds yesterday", "remind me to log my meds".
+_MEDS_STATEMENT_RE = re.compile(
+    rf"{_MEDS_FILLER}(?:i )?(?:(?:just|already|finally|have|ve|also) )*(?:took|taken|had|swallowed|logged) "
+    rf"{_MEDS_MODS}{_MEDS}{_MEDS_TAIL}"
+    rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS} (?:(?:are|were|have been) )?taken{_MEDS_TAIL}"
+    rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS} done{_MEDS_TAIL}"
+    rf"|{_MEDS_FILLER}(?:please )?(?:log|mark|record|tick off|check off) {_MEDS_MODS}{_MEDS}"
+    rf"(?: (?:as )?(?:taken|done))?{_MEDS_TAIL}"
+)
+# Jess's closing question, word for word, for a yes: an offer to log or mark
+# the meds ("Want me to log your morning meds?", "Should I mark your meds as
+# taken?", "Want me to mark the meds step done?"), a "did you take your
+# meds?", or a "want me to log it?" right after one. Never "want me to remind
+# you to take your meds?", "want me to add meds taken to your calendar?" or
+# "want me to log a reminder for meds?".
+_MEDS_ASK_OPENER = (
+    r"(?:(?:ok|okay|so|great|nice|alright|got it|sure) )*(?:(?:do you )?want me to|should i|shall i|can i)"
+)
+_MEDS_ASK_RE = re.compile(
+    rf"{_MEDS_ASK_OPENER} (?:log|mark|record|tick off|check off) {_MEDS_MODS}{_MEDS}(?: step)?"
+    r"(?: (?:as )?(?:taken|done))?(?: (?:for you|now|for today|for this morning))*"
+)
+_MEDS_TAKEN_ASK_RE = re.compile(
+    rf"(?:(?:so|and|also) )?(?:did|have) you (?:take|taken|had|have) {_MEDS_MODS}{_MEDS}"
+    r"(?: (?:today|yet|already|this morning))?"
+)
+_MEDS_PRONOUN_ASK_RE = re.compile(
+    rf"{_MEDS_ASK_OPENER} (?:log|mark|record) (?:it|that|them|those)(?: (?:as )?(?:taken|done))?(?: for you)?"
+)
+# In any clause, these make the message no statement of a dose: a negation
+# ("can't", "wasn't" — any "n't"), a doubt or the user's own question ("I
+# think", "if", "whether", "did I"), a deferral or another day ("about to",
+# "I'll", "after", "tomorrow", "yesterday", "last night"), a miss ("forgot",
+# "out of"), a reminder, or the meds being changed rather than taken ("had my
+# meds changed", "refilled", "pharmacy").
+_MEDS_NOT_RE = re.compile(
+    r"\b(?:\w+n t|cannot|cant|wasnt|wont|isnt|doesnt|dont|havent|hadnt|didnt|couldnt|shouldnt|wouldnt|"
+    r"yet|soon|forgot|forget|forgotten|skip|skipped|skipping|missed|out of|"
+    r"about to|going to|gonna|ll|will|until|after|before|once|when|tonight|tomorrow|yesterday|last night|"
+    r"in a (?:bit|minute|sec|second|moment)|"
+    r"did i|have i|had i|should|would|could|wish|if|whether|unless|except|"
+    r"think|maybe|probably|might|guess|wonder|doubt|remember|"
+    r"remind|reminder|reminders|"
+    r"changed|adjusted|refill|refilled|switched|increased|lowered|reduced|upped|renewed|prescription|prescribed|"
+    r"pharmacy|delivered)\b"
+)
+# A done-answer on the meds step, the whole message ("done", "okay, took
+# them", "already did"): counted only right after the routine's own prompt or
+# nudge for that step (``TurnIntent._follows_step_prompt``).
+_MEDS_STEP_ANSWER_RE = re.compile(
+    r"(?:(?:ok|okay|yes|yep|yeah|alright|all right) )?"
+    r"(?:done|all done|finished|did it|i m done|i am done|i did it|i finished|took it|taken|done with it)"
+    r"(?: (?:thanks|thank you|jess))*"
+)
+# Clause ends for ``_MEDS_STATEMENT_RE`` and ``_MEDS_NOT_RE``; a clause that
+# isn't a statement whole is tried again split at "and" / "then" / "but".
+_MEDS_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?\n]+|\s[-–—]\s")
+_MEDS_JOIN_SPLIT_RE = re.compile(r"\b(?:and|then|but|plus)\b")
+_MEDS_RUN_RE = re.compile(r"\bmeds(?: meds)+\b")
+# "Had my meds" is a statement, though "had" can open a question.
+_MEDS_QUESTION_STARTS = _terms(
+    "is are was were do does did can could will would should has have what which who whom whose when where why how "
+    "any anything"
+)
+
+
+def _as_meds(words: str, names: FrozenSet[str]) -> str:
+    """The word string with the user's own medication names read as "meds"."""
+    if not names or not words:
+        return words
+    return _MEDS_RUN_RE.sub("meds", " ".join("meds" if w in names else w for w in words.split()))
+
+
+def _meds_clauses(lowered: str, names: FrozenSet[str]) -> List[str]:
+    return [w for w in (_as_meds(word_string(c), names) for c in _MEDS_CLAUSE_SPLIT_RE.split(lowered)) if w]
+
+
+def _states_meds(lowered: str, names: FrozenSet[str]) -> bool:
+    """A clause of the message states the dose (``_MEDS_STATEMENT_RE``), whole
+    or split at "and" / "then" / "but"."""
+    for clause in _MEDS_CLAUSE_SPLIT_RE.split(lowered):
+        words = _as_meds(word_string(clause), names)
+        if not words:
+            continue
+        if _MEDS_STATEMENT_RE.fullmatch(words):
+            return True
+        for part in _MEDS_JOIN_SPLIT_RE.split(words):
+            part = part.strip()
+            if part and _MEDS_STATEMENT_RE.fullmatch(part):
+                return True
+    return False
 
 
 def _rx(*alternatives: str) -> re.Pattern:
@@ -1168,7 +1303,9 @@ def _is_ack(user_text: str) -> bool:
     """A short ack to an announcement, the whole message: a yes ("okay",
     "yes thanks" — ``is_affirmative``) or "done", "took it", "already did" …
     Never a yes with more after it: "yeah in a bit", "yep, haven't yet" and
-    "sure, in a minute" put the dose off."""
+    "sure, in a minute" put the dose off, and never a question ("done?")."""
+    if not isinstance(user_text, str) or "?" in user_text:
+        return False
     return is_affirmative(user_text) or bool(_ACK_RE.fullmatch(word_string(user_text)))
 
 
@@ -1237,6 +1374,17 @@ def _prompts_current_step(said: str) -> bool:
     return False
 
 
+def _nudges_current_step(said: str) -> bool:
+    """``said`` is, word for word, the routine's nudge for its current step
+    (``routine_manager._NUDGE_TEMPLATES``)."""
+    from orchestrator.routine_manager import _NUDGE_TEMPLATES, current_step_labels
+
+    for step_label in current_step_labels():
+        if said in {word_string(template.format(label=step_label)) for template in _NUDGE_TEMPLATES}:
+            return True
+    return False
+
+
 def _moves_routine(tool_name: str, arguments: Any) -> bool:
     """This call can move the active routine session: a ``routine_action``
     other than ``status`` (an ungated skip moves it too), ``start_routine``
@@ -1262,6 +1410,22 @@ def _current_step_action() -> Optional[str]:
 
     step = current_step()
     return _infer_selfcare_action(step) if step is not None else None
+
+
+def _detail_fits(arguments: Any, words: Set[str]) -> bool:
+    """A ``selfcare_log`` ``detail``, if any, is at most
+    ``_ACK_DETAIL_MAX_CHARS`` and made only of ``words`` and plain meds words
+    (``_ACK_DETAIL_WORDS``): "morning and evening meds" can't ride a morning
+    answer."""
+    detail = arguments.get("detail") if isinstance(arguments, dict) else None
+    if detail is None or detail == "":
+        return True
+    if not isinstance(detail, str) or len(detail) > _ACK_DETAIL_MAX_CHARS:
+        return False
+    found = set(word_string(detail).split())
+    # A detail with no a–z / 0–9 word at all ("💊") says nothing the check can
+    # read: refused, like one naming another med.
+    return bool(found) and found <= words | _ACK_DETAIL_WORDS
 
 
 def outside_label(text: str) -> bool:
@@ -1458,6 +1622,9 @@ class TurnIntent:
         self._ack: Optional[str] = None
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
+        self._med_names: Optional[FrozenSet[str]] = None
+        # The sentences of Jess's question a medication yes answered.
+        self._meds_ask: List[str] = []
         self._words: Optional[str] = None
         self._sentences: List[str] = []
         self._question = False
@@ -1587,15 +1754,7 @@ class TurnIntent:
             return kind == _ACK_ROUTINE and action == "done"
         if tool_name != "selfcare_log" or action is None or action != self.acknowledged_action():
             return False
-        detail = arguments.get("detail")
-        if detail is None or detail == "":
-            return True
-        if not isinstance(detail, str) or len(detail) > _ACK_DETAIL_MAX_CHARS:
-            return False
-        words = set(word_string(detail).split())
-        # A detail with no a–z / 0–9 word at all ("💊") says nothing the
-        # check can read: refused, like one naming another med.
-        return bool(words) and words <= self._ack_words | _ACK_DETAIL_WORDS
+        return _detail_fits(arguments, self._ack_words)
 
     def confirms(self, family: str) -> bool:
         """The message opens with a yes to Jess's own question about this
@@ -1649,14 +1808,110 @@ class TurnIntent:
         self._prepare()
         if _names(self._words or "", action):
             return via
-        if self.confirms(SELFCARE) and self._question_names(action):
+        if self.confirms(SELFCARE) and self._question_says(lambda words: _names(words, action)):
             return "confirmed"
         return None
 
-    def _question_names(self, action: str) -> bool:
-        """Jess's closing question names ``action`` — the question itself,
-        or the sentence before it when the question's object is "it" /
-        "that" ("You're due for your meds. Want me to log it?"), as
+    def meds_via(self, step_answer: bool = False) -> Optional[str]:
+        """How a medication write on a judged turn is asked for: "request"
+        when a clause states the dose (``_MEDS_STATEMENT_RE``) or, with
+        ``step_answer`` (the meds step is the current one), the whole message
+        is a done-answer right after the routine's own prompt or nudge for
+        that step; "confirmed" when a bare yes (or a done-answer) answers
+        Jess's question offering to log or mark the meds, or asking whether
+        they were taken (``_asked_about_meds``). None otherwise, and always
+        with a question or ``_MEDS_NOT_RE`` / a negation in any clause."""
+        self._prepare()
+        words = self._words or ""
+        lowered = strip_howto(lower_text(self._user_text))
+        names = self._medication_names()
+        if has_negation(lowered) or any(_MEDS_NOT_RE.search(c) for c in _meds_clauses(lowered, names)):
+            return None
+        first = words.split()[:1]
+        if "?" in lowered or (bool(first) and first[0] in _MEDS_QUESTION_STARTS):
+            return None
+        done_answer = bool(_MEDS_STEP_ANSWER_RE.fullmatch(words) or _ACK_RE.fullmatch(words))
+        if step_answer and done_answer and self._follows_step_prompt():
+            return "request"
+        if _states_meds(lowered, names):
+            return "request"
+        if (is_affirmative(self._user_text) or done_answer) and self._asked_about_meds(names):
+            return "confirmed"
+        return None
+
+    def detail_words(self, via: str) -> Set[str]:
+        """The words a medication ``detail`` may use besides plain meds
+        words: the user's, plus — for a yes — the sentences of Jess's
+        question it answered."""
+        self._prepare()
+        words = set((self._words or "").split())
+        if via == "confirmed":
+            for sentence in self._meds_ask:
+                words |= set(sentence.split())
+        return words
+
+    def _medication_names(self) -> FrozenSet[str]:
+        """The user's own medication names (``calculator.medication_name_tokens``),
+        read once; none when unreadable (then only meds words count)."""
+        if self._med_names is None:
+            try:
+                from orchestrator.calculator import medication_name_tokens
+                from orchestrator.data_manager import get_medications
+
+                self._med_names = medication_name_tokens(get_medications())
+            except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
+                logger.warning("[TOOL-INTENT] Medication names unreadable (%s) — meds words only", type(e).__name__)
+                self._med_names = frozenset()
+        return self._med_names
+
+    def _asked_about_meds(self, names: FrozenSet[str]) -> bool:
+        """Jess's closing question is, word for word, an offer to log or mark
+        the meds (``_MEDS_ASK_RE``), a "did you take your meds?"
+        (``_MEDS_TAKEN_ASK_RE``), or a "want me to log it?" right after one
+        (``_MEDS_PRONOUN_ASK_RE``). Never the rest of her message."""
+        if self._ask is None:
+            self._ask = closing_sentences(self._assistant_before)
+        if not self._ask:
+            return False
+        ask = word_string(self._ask[-1])
+        read = _as_meds(ask, names)
+        if _MEDS_ASK_RE.fullmatch(read) or _MEDS_TAKEN_ASK_RE.fullmatch(read):
+            self._meds_ask = [ask]
+            return True
+        before = word_string(self._ask[-2]) if len(self._ask) > 1 else ""
+        if _MEDS_PRONOUN_ASK_RE.fullmatch(read) and _MEDS_TAKEN_ASK_RE.fullmatch(_as_meds(before, names)):
+            self._meds_ask = [before, ask]
+            return True
+        return False
+
+    def _follows_step_prompt(self) -> bool:
+        """The turn right before the user's is, word for word, the routine's
+        own prompt or nudge for the current step (``_prompts_current_step``,
+        ``_nudges_current_step``): a recorded routine announcement no loop
+        reply wrote. An error grants nothing."""
+        try:
+            last = self._assistant_run[-1] if self._assistant_run else ""
+            if not (isinstance(last, str) and last.strip()) or is_model_reply(last):
+                return False
+            label = ha_intent.announcement_label_type(last)
+            if label is not None and label not in _STEP_TYPES:
+                return False
+            body = ha_intent.strip_announcement_label(last)
+            if label is not None and is_model_reply(body):
+                return False
+            said = word_string(body)
+            if not said or len(body) > _ACK_MAX_CHARS:
+                return False
+            kind = next((k for announced, k in self._reader.index() if announced == said), None)
+            return kind in _STEP_TYPES and (_prompts_current_step(said) or _nudges_current_step(said))
+        except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
+            logger.warning("[TOOL-INTENT] Step prompt check failed (%s) — granting nothing", type(e).__name__)
+            return False
+
+    def _question_says(self, says: Callable[[str], bool]) -> bool:
+        """``says`` holds for Jess's closing question (a word string) — the
+        question itself, or the sentence before it when the question's object
+        is "it" / "that" ("You're due for your meds. Want me to log it?"), as
         ``_ask_is_about`` reads it. Never the rest of her message, which may
         relay what a tool read ("The pharmacy says your pills are ready.
         Want me to log lunch?")."""
@@ -1665,10 +1920,10 @@ class TurnIntent:
         if not self._ask:
             return False
         ask = word_string(self._ask[-1])
-        if _names(ask, action):
+        if says(ask):
             return True
         before = word_string(self._ask[-2]) if len(self._ask) > 1 else ""
-        return _pronoun_after_verb(ask, SELFCARE) and _names(before, action)
+        return _pronoun_after_verb(ask, SELFCARE) and says(before)
 
     def user_urls(self) -> Set[str]:
         if self._user_urls is None:
@@ -1746,15 +2001,28 @@ def _decide(
         # selfcare_log the F-006 bridge advanced, would mark a step nobody
         # prompted (the meds step included).
         return "untrusted_content", action if action in spec.write_actions else None
-    if tool_name == "selfcare_log":
-        # Only the action the user's words name: "I had a long day" or "done,
-        # I ran into Sam" must not log meds.
+    if tool_name == "selfcare_log" and action == "medication":
+        # The dose stated, or a yes to Jess's meds question, with a detail in
+        # the words that asked: "did I take my meds?" or "morning and evening
+        # meds" on a morning answer must not log.
+        via = turn.meds_via()
+        if via is not None and not _detail_fits(arguments, turn.detail_words(via)):
+            via = None
+    elif tool_name == "selfcare_log":
+        # Only the action the user's words name: "I had a long day" must not
+        # log anything.
         via = turn.names_action(turn.via_for_all(needs), action)
     elif tool_name == "routine_action":
-        # "done" / "next" ask for the step; selfcare words ("I took my meds")
-        # only for a step whose selfcare action they name — marking a meds
-        # step done logs medication (the F-006 bridge).
-        via = turn.via_for(_fs(ROUTINE)) or turn.names_action(turn.via_for(_fs(SELFCARE)), _current_step_action())
+        step_action = _current_step_action()
+        if step_action == "medication":
+            # Marking a meds step done logs medication (the F-006 bridge):
+            # "I finished the book" or a yes to "add a step to your routine?"
+            # must not.
+            via = turn.meds_via(step_answer=True)
+        else:
+            # "done" / "next" ask for the step; selfcare words only for a step
+            # whose selfcare action they name.
+            via = turn.via_for(_fs(ROUTINE)) or turn.names_action(turn.via_for(_fs(SELFCARE)), step_action)
     else:
         via = turn.via_for_all(needs)
     if via is None and ack_grant and turn.take_ack(tool_name, arguments):
@@ -1775,6 +2043,7 @@ def check_call(
     first_block: bool,
     trigger: str = "-",
     ack_grant: bool = False,
+    source: str = "model",
 ) -> Optional[str]:
     """Decide one model tool call. Returns the result to hand the model
     instead of running the call, or None to run it.
@@ -1789,6 +2058,10 @@ def check_call(
     routine session (``_moves_routine``, ungated ones included) is noted on
     ``turn``: after it, a judged turn refuses ``routine_action`` (open
     actions aside) and grants no ack.
+    ``source="safety_net"``: the loop's own selfcare log (it runs when the
+    model called no tool), judged the same but counted as ``via=safety_net``,
+    logged at INFO in its own words and never as a blocked turn — it is the
+    loop's guess at the user's words, not a model call steered by content.
     ``TOOL_INTENT_GATE`` shadow mode only counts and logs. A gate error
     refuses the call (enforce) rather than failing the turn."""
     refusal = _check_call(
@@ -1800,6 +2073,7 @@ def check_call(
         first_block=first_block,
         trigger=trigger,
         ack_grant=ack_grant,
+        source=source,
     )
     if refusal is None and _moves_routine(tool_name, arguments):
         turn.routine_moved = True
@@ -1816,6 +2090,7 @@ def _check_call(
     first_block: bool,
     trigger: str,
     ack_grant: bool,
+    source: str = "model",
 ) -> Optional[str]:
     """``check_call`` without the routine-move note."""
     from orchestrator import shared
@@ -1841,11 +2116,25 @@ def _check_call(
     if verdict is None:
         return None
     reason, action = verdict
-    TOOL_INTENT_DECISION.labels(tool=tool_name, result="shadow" if shadow else "blocked", via=reason).inc()
-    if first_block and not shadow:
+    net = source == "safety_net"
+    TOOL_INTENT_DECISION.labels(
+        tool=tool_name, result="shadow" if shadow else "blocked", via="safety_net" if net else reason
+    ).inc()
+    if first_block and not shadow and not net:
         TOOL_INTENT_BLOCKED_TURNS.inc()
     try:
-        _log_refusal(tool_name, action, label, reason=reason, trigger=trigger, shadow=shadow, first=first_block)
+        if net:
+            logger.info(
+                "[%s] %s the safety net's own %s (reason=%s, trigger=%s): action=%s",
+                label,
+                "Would refuse (shadow mode)" if shadow else "Refused",
+                tool_name,
+                reason,
+                trigger if isinstance(trigger, str) and _TRIGGER_RE.fullmatch(trigger) else "-",
+                action or "-",
+            )
+        else:
+            _log_refusal(tool_name, action, label, reason=reason, trigger=trigger, shadow=shadow, first=first_block)
     except Exception:  # noqa: BLE001 — logging must never undo the refusal
         logger.debug("[TOOL-INTENT] Refusal log failed", exc_info=True)
     return None if shadow else refusal

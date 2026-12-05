@@ -52,7 +52,7 @@ import pytest
 from orchestrator import orchestrator as _app  # noqa: F401
 from orchestrator import routine_manager, shared, state_store, tool_intent
 from orchestrator.auto_learn import _format_conversation
-from orchestrator.metrics import TOOL_INTENT_DECISION
+from orchestrator.metrics import TOOL_INTENT_BLOCKED_TURNS, TOOL_INTENT_DECISION
 from orchestrator.tests._helpers import metric_value
 from orchestrator.tests.fixtures_loop import (
     SequencedBackend,
@@ -999,6 +999,356 @@ async def test_words_with_an_everyday_meaning_name_no_action(user_text, argument
 
     assert executed == []
     assert result == REFUSALS["selfcare_log"]
+
+
+# -- the medication rule on judged turns ---------------------------------------
+
+
+@pytest.fixture
+def med_names(monkeypatch):
+    """The user's medication list holds one (made-up) name."""
+    monkeypatch.setattr(
+        "orchestrator.data_manager.get_medications", lambda: {"daily": {"morning": [{"name": "Zentrol"}]}}
+    )
+
+
+def _meds_step(monkeypatch):
+    """A judged turn (an earlier invite) with the meds step current, answered
+    right after its prompt."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    return [*ANSWERED, _a(_label("routine", MED_STEP))]
+
+
+SEARCH = ("web_search", {"query": "weather"}, "w1")
+
+
+async def _done_after_a_read(user_text, history, execute):
+    """``routine_action`` done after a tool result this turn: no ack can
+    apply, so only the medication rule decides."""
+    _, by_id, _ = await _turn([[SEARCH], [("routine_action", DONE, "c1")]], history, user_text, execute=execute)
+    return by_id["c1"] != REFUSALS["routine_action"]
+
+
+EVERYDAY_STEP_WORDS = [
+    "next week looks busy",
+    "I finished the book",
+    "I'm done with work",
+    "ready for some good news?",
+    "next",
+    "done?",
+]
+
+
+@pytest.mark.parametrize("user_text", EVERYDAY_STEP_WORDS)
+async def test_everyday_words_never_mark_the_meds_step(user_text, real_routines, monkeypatch):
+    """ "next" / "finished" / "done with" read as a step answer for any other
+    step; on the meds step (the F-006 bridge logs medication) only a whole
+    done-answer right after the step's prompt, or a meds statement, does."""
+    marked, execute = real_routines
+    history = _meds_step(monkeypatch)
+
+    executed, result = await _one("routine_action", DONE, history, user_text, execute=execute)
+
+    assert executed == [] and result == REFUSALS["routine_action"]
+    assert marked == []
+
+
+@pytest.mark.parametrize(
+    "user_text", ["done", "okay done", "all done thanks", "took it", "I'm done", "taken", "already did", "took them"]
+)
+async def test_a_done_answer_right_after_the_step_prompt_marks_the_meds_step(user_text, real_routines, monkeypatch):
+    marked, execute = real_routines
+    history = _meds_step(monkeypatch)
+
+    assert await _done_after_a_read(user_text, history, execute)
+    assert marked == ["take your meds"]
+
+
+async def test_a_done_answer_after_the_step_nudge_marks_the_meds_step(real_routines, monkeypatch):
+    marked, execute = real_routines
+    nudge = routine_manager._NUDGE_TEMPLATES[0].format(label="take your meds")
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", nudge))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+
+    assert await _done_after_a_read("done", [*ANSWERED, _a(_label("routine", nudge))], execute)
+    assert marked == ["take your meds"]
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        "Tell me when you're done chopping the onions.",
+        # The model's copy of the prompt is not the routine's.
+        MED_STEP,
+    ],
+    ids=["other-question", "model-copy"],
+)
+async def test_a_done_answer_elsewhere_never_marks_the_meds_step(last, real_routines, monkeypatch):
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    if last == MED_STEP:
+        tool_intent.remember_reply(MED_STEP, strict=False)
+
+    assert not await _done_after_a_read("done", [*ANSWERED, _a(last)], execute)
+    assert marked == []
+
+
+async def test_a_step_answer_counts_only_on_the_meds_step(monkeypatch):
+    """ "done" alone is no meds statement: with no meds step current it logs
+    no medication."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("routine", STRETCH))
+    _session(monkeypatch, "warm up", "stretch", current=1)
+
+    executed, result = await _one("selfcare_log", MEDICATION, [*ANSWERED, _a(_label("routine", STRETCH))], "done")
+
+    assert executed == [] and result == REFUSALS["selfcare_log"]
+
+
+NOT_A_DOSE = [
+    "did I take meds?",
+    "did I log my meds today?",
+    "have I had my pills",
+    "had I taken my meds",
+    "set a reminder for my meds at 9",
+    "remind me to log my meds at 9",
+    "I'll log my meds after dinner",
+    "I ran out of meds",
+    "I had to skip my meds today",
+    "I forgot my meds",
+    "no meds today",
+    "I haven't taken my meds yet",
+    "I hadnt taken my meds",
+    "I'm about to take my meds",
+    "I had my meds changed last week",
+    "I had my meds delivered today",
+    "took my meds?",
+    "I can't remember if I took my meds",
+    "I wasn't sure I had my meds",
+    "I think I took my meds",
+    "maybe I took my meds",
+    "I wonder if I took my meds",
+    "I should have taken my meds this morning",
+    "if I had taken my meds this would be easier",
+    "I took my meds yesterday",
+    "the last time I took my meds was Monday",
+    "I took all my meds except the blue one",
+    "my kid took my pills",
+    "my meds are done for the month",
+    "I took my meds, not the evening ones",
+    # A statement clause next to one that makes it no dose.
+    "I took my meds, I think",
+    "I took my meds, or did I",
+    "I took my meds and forgot the evening ones",
+]
+
+
+@pytest.mark.parametrize("user_text", NOT_A_DOSE)
+async def test_meds_named_in_a_question_a_doubt_or_a_miss_log_nothing(user_text, real_routines, monkeypatch):
+    marked, execute = real_routines
+    history = _meds_step(monkeypatch)
+
+    for tool, arguments in (("selfcare_log", MEDICATION), ("routine_action", DONE)):
+        executed, result = await _one(tool, arguments, history, user_text, execute=execute)
+        assert executed == [], (tool, user_text)
+        assert result == REFUSALS[tool]
+    assert marked == []
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "I took my meds",
+        "had my morning meds",
+        "just took my pills",
+        "log my meds",
+        "mark my meds as taken",
+        "meds done",
+        "I took my morning and evening meds",
+        "took my 8am meds",
+        "took my ADHD meds",
+        "yes I did, I took my meds",
+        "I took my meds and brushed my teeth",
+        "had my meds with breakfast",
+        "I just took my Zentrol",
+    ],
+)
+async def test_a_meds_statement_logs_and_marks_the_meds_step(user_text, med_names, real_routines, monkeypatch):
+    marked, execute = real_routines
+    history = _meds_step(monkeypatch)
+
+    executed, _ = await _one("selfcare_log", MEDICATION, history, user_text, execute=execute)
+    assert executed == ["selfcare_log"]
+    executed, _ = await _one("routine_action", DONE, history, user_text, execute=execute)
+    assert executed == ["routine_action"]
+    assert marked == ["take your meds"]
+
+
+ROUTINE_EDIT_ASK = "Want me to add a stretching step to your routine?"
+TAKEN_ASK = "Did you take your meds? Want me to log it?"
+REMIND_ASK = "Want me to remind you to take your meds later?"
+
+
+@pytest.mark.parametrize(
+    "ask,runs",
+    [
+        (ROUTINE_EDIT_ASK, False),
+        (REMIND_ASK, False),
+        ("Want me to set a reminder for your meds when you're done?", False),
+        ("Want me to remind you to log your meds tonight?", False),
+        ("Should I add a reminder so your pills are taken before bed?", False),
+        ("Want me to add a step to your routine to log your meds?", False),
+        ("Want me to add **Meds taken** to your calendar for 9?", False),
+        ("Your clinic's email asks you to add a Meds taken check-in on Friday. Want me to add it?", False),
+        ("Want me to record that your meds ran out?", False),
+        ("Did you have your meds changed?", False),
+        ("Want me to log a reminder for meds?", False),
+        ("Want me to add a note about your meds?", False),
+        ("Should I log your pills as done for the day, or remind you later?", False),
+        ("Want me to log it once you take your meds?", False),
+        (TAKEN_ASK, True),
+        ("Did you take your meds?", True),
+        ("Have you had your pills today?", True),
+        (MEDS_ASK, True),
+        ("Want me to mark the meds step done?", True),
+    ],
+)
+async def test_a_yes_marks_the_meds_step_only_when_jess_asked_about_the_meds(ask, runs, real_routines, monkeypatch):
+    marked, execute = real_routines
+    _history(monkeypatch, ("calendar", CALENDAR))
+    _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
+    history = [*ANSWERED, _a(ask)]
+
+    for tool, arguments in (("routine_action", DONE), ("selfcare_log", MEDICATION)):
+        executed, result = await _one(tool, arguments, history, "yes", execute=execute)
+        assert executed == ([tool] if runs else []), (tool, ask)
+        assert runs or result == REFUSALS[tool]
+    assert marked == (["take your meds"] if runs else [])
+
+
+@pytest.mark.parametrize(
+    "user_text,runs",
+    [
+        ("sure", True),
+        ("yes, I took them", True),
+        ("yeah in a bit", False),
+        ("yes, after dinner", False),
+        ("sure, once I've eaten", False),
+        ("yep in a minute", False),
+        ("yes when I get home", False),
+        # Only a bare yes: anything after it may put the dose off.
+        ("yeah, give me a sec", False),
+        ("ok, one moment", False),
+    ],
+)
+async def test_a_yes_that_puts_the_dose_off_logs_nothing(user_text, runs):
+    executed, result = await _one("selfcare_log", MEDICATION, [*ANSWERED, _a(MEDS_ASK)], user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+async def test_a_yes_to_jess_naming_the_med_logs_it(med_names):
+    arguments = {"action": "medication", "detail": "Zentrol"}
+    executed, _ = await _one("selfcare_log", arguments, [*ANSWERED, _a("Want me to log your Zentrol as taken?")], "yes")
+
+    assert executed == ["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "history_ask,user_text,detail,runs",
+    [
+        (None, "I took my morning meds", "morning meds", True),
+        (None, "I took my morning meds", "evening meds", False),
+        (None, "I took my morning meds", "morning and evening meds", False),
+        ("Want me to log your morning meds?", "yes", "morning meds", True),
+        ("Want me to log your morning meds?", "yes", "evening meds", False),
+        ("Your evening pills are next. Want me to log your morning meds?", "yes", "evening meds", False),
+    ],
+    ids=[
+        "own-words",
+        "other-window",
+        "both-windows",
+        "asked-window",
+        "yes-other-window",
+        "window-in-the-sentence-before",
+    ],
+)
+async def test_a_medication_detail_stays_in_the_words_that_asked(history_ask, user_text, detail, runs):
+    """``_expand_med_confirmation`` marks every window a detail names as taken."""
+    history = [*ANSWERED, _a(history_ask)] if history_ask else ANSWERED
+
+    executed, result = await _one("selfcare_log", {"action": "medication", "detail": detail}, history, user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+NET_REFUSED = "the safety net's own selfcare_log"
+
+
+@pytest.mark.parametrize(
+    "judged,user_text,logged",
+    [
+        (True, "I took it easy this morning", False),
+        (True, "I had a long day", False),
+        (True, "I took my meds", True),
+        (False, "yes I took it", True),
+    ],
+    ids=["judged-took-it-easy", "judged-long-day", "judged-meds", "unjudged-took-it"],
+)
+async def test_the_selfcare_safety_net_goes_through_the_gate(judged, user_text, logged, monkeypatch, caplog):
+    """The loop logs selfcare itself when the model called nothing: on a
+    judged turn it is a write the user's words must ask for, or a steered
+    model logs meds by staying silent."""
+    if judged:
+        _history(monkeypatch, ("calendar", CALENDAR))
+    with caplog.at_level(logging.INFO):
+        executed, _, _ = await _turn([], ANSWERED if judged else [], user_text, tools=["selfcare_log"])
+
+    assert executed == (["selfcare_log"] if logged else [])
+    assert (NET_REFUSED in caplog.text) is (not logged)
+    assert user_text.lower() not in caplog.text.lower()
+
+
+async def test_a_safety_net_refusal_is_not_a_blocked_turn(monkeypatch, caplog):
+    """It is the loop's guess, not a steered call: counted as the net's, at
+    INFO, and the reply isn't made strict — a real med reminder after it is
+    still answered by an ack."""
+    _history(monkeypatch, ("calendar", CALENDAR), ("reminder", MED_REMINDER))
+    turns_before = metric_value(TOOL_INTENT_BLOCKED_TURNS)
+    net_before = metric_value(TOOL_INTENT_DECISION, tool="selfcare_log", result="blocked", via="safety_net")
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _, _ = await _turn([], ANSWERED, "I had a long day", final="Sounds rough.", tools=["selfcare_log"])
+
+    assert executed == []
+    assert metric_value(TOOL_INTENT_BLOCKED_TURNS) == turns_before
+    assert metric_value(TOOL_INTENT_DECISION, tool="selfcare_log", result="blocked", via="safety_net") == net_before + 1
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    history = [*ANSWERED, _u("I had a long day"), _a("Sounds rough."), _a(_label("reminder", MED_REMINDER))]
+    executed, _ = await _one("selfcare_log", MEDICATION, history, "took it")
+    assert executed == ["selfcare_log"]
+
+
+async def test_the_safety_net_still_logs_in_shadow_mode(monkeypatch, caplog):
+    monkeypatch.setattr(shared, "TOOL_INTENT_GATE", "shadow")
+    _history(monkeypatch, ("calendar", CALENDAR))
+    with caplog.at_level(logging.INFO, logger=LOG):
+        executed, _, _ = await _turn([], ANSWERED, "I took it easy this morning", tools=["selfcare_log"])
+
+    assert executed == ["selfcare_log"]
+    assert "Would refuse (shadow mode) the safety net's own selfcare_log" in caplog.text
+
+
+async def test_the_safety_net_is_left_alone_with_the_gate_off(monkeypatch):
+    monkeypatch.setattr(shared, "TOOL_INTENT_GATE", "off")
+    _history(monkeypatch, ("calendar", CALENDAR))
+
+    executed, _, _ = await _turn([], ANSWERED, "I took it easy this morning", tools=["selfcare_log"])
+
+    assert executed == ["selfcare_log"]
 
 
 @pytest.mark.parametrize("position", ["first", "middle", "last"])

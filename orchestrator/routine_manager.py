@@ -236,8 +236,14 @@ async def start_routine(routine_id: str, triggered_by: str = "user") -> str:
     return announcement
 
 
-async def advance_step(action: str = "done") -> str:
-    """Handle routine actions: done, skip, pause, resume, stop, status."""
+async def advance_step(action: str = "done", *, log_step_selfcare: bool = True) -> str:
+    """Handle routine actions: done, skip, pause, resume, stop, status.
+
+    ``log_step_selfcare=False``: a done records no selfcare action for the
+    step. The forward bridge (``selfcare_log`` → this) passes it when the
+    step's own action is another than the one it logged — a meal log on a
+    "Breakfast and meds" step must not record medication.
+    """
     global _active_session
 
     if action in ("pause",):
@@ -272,15 +278,16 @@ async def advance_step(action: str = "done") -> str:
         # evening_meds step via routine_action("done") also suppresses the
         # scheduled selfcare nudge that would otherwise fire later. Reverse
         # direction of log_selfcare → advance_step.
-        try:
-            from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
+        if log_step_selfcare:
+            try:
+                from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
 
-            mark_selfcare_from_routine_step(step)
-        except Exception as e:
-            # ERROR not warning: if this fires the selfcare/routine contract
-            # has drifted — structural bug, needs to page. Matches the log
-            # level on the reverse-direction bridge in selfcare_manager.
-            logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
+                mark_selfcare_from_routine_step(step)
+            except Exception as e:
+                # ERROR not warning: if this fires the selfcare/routine contract
+                # has drifted — structural bug, needs to page. Matches the log
+                # level on the reverse-direction bridge in selfcare_manager.
+                logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
 
     # Cancel current nudge
     _cancel_nudge()

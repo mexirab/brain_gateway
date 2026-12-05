@@ -2033,7 +2033,8 @@ TOOL_INTENT_TOOLS = (
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
-    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs)",
+    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs); "
+    "via=safety_net: the loop's own selfcare log, refused",
     ["tool", "result", "via"],
 )
 for _t in TOOL_INTENT_TOOLS:
@@ -2045,6 +2046,10 @@ for _t in TOOL_INTENT_TOOLS:
 # (tool_intent.TurnIntent.acknowledges).
 for _t in ("selfcare_log", "routine_action"):
     TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via="acknowledged")
+# The loop's own selfcare log (unified_loop's safety net), refused on a judged
+# turn: never a blocked turn.
+for _r in ("blocked", "shadow"):
+    TOOL_INTENT_DECISION.labels(tool="selfcare_log", result=_r, via="safety_net")
 TOOL_INTENT_DECISION.labels(tool="look_it_up", result="allowed", via="user_url")
 for _r in ("blocked", "shadow"):
     TOOL_INTENT_DECISION.labels(tool="look_it_up", result=_r, via="foreign_url")

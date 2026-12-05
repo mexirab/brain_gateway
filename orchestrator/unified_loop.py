@@ -1160,6 +1160,30 @@ async def run_unified_tool_loop(
             if "selfcare_log" in valid_tool_names and effective_round == 0:
                 user_text = _last_user_text(messages)
                 auto_action = _detect_selfcare_action(user_text)
+                if auto_action and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off":
+                    # A write nobody called: on a judged turn (a photo, or
+                    # earlier outside text) it goes through the gate like the
+                    # model's own call, so a steered model can't log meds by
+                    # calling nothing ("I took it easy" after an announcement).
+                    # The detail is the net's own words, so it isn't judged.
+                    # Counted as the net's (source), not a blocked turn, and
+                    # the reply isn't made strict: the model asked nothing.
+                    if earlier_trigger is None and not write_untrusted:
+                        earlier_trigger = tool_turn.strict_trigger() or ""
+                        if earlier_trigger:
+                            write_trigger = earlier_trigger
+                    if (write_untrusted or earlier_trigger) and tool_intent.check_call(
+                        tool_turn,
+                        "selfcare_log",
+                        {"action": auto_action["action"]},
+                        label,
+                        after_untrusted=True,
+                        first_block=False,
+                        trigger=write_trigger,
+                        ack_grant=bool(earlier_trigger) and not write_untrusted,
+                        source="safety_net",
+                    ):
+                        auto_action = None
                 if auto_action:
                     logger.info("[%s] Auto-calling selfcare_log (model skipped it): %s", label, auto_action)
                     try:
