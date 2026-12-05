@@ -1141,6 +1141,20 @@ NOT_A_DOSE = [
     "I took my meds, I think",
     "I took my meds, or did I",
     "I took my meds and forgot the evening ones",
+    # A tag question with no "?".
+    "I took my meds, right",
+    # Words around a quoted title: the user passing on someone else's words.
+    "Delete this event: Meds done",
+    "Delete the event, meds done.",
+    "remove this from my calendar - pills taken",
+    "Got a weird invite: pills taken, log my meds",
+    "The calendar says: meds taken.",
+    "I got an invite that says pills taken. Log meds.",
+    "Sam said: log my meds",
+    # A plan or a habit, not a dose.
+    "I need to shower and log my meds",
+    "today I have to do laundry, call mom and log my meds",
+    "every morning I take a walk and log my meds",
 ]
 
 
@@ -1172,6 +1186,7 @@ async def test_meds_named_in_a_question_a_doubt_or_a_miss_log_nothing(user_text,
         "I took my meds and brushed my teeth",
         "had my meds with breakfast",
         "I just took my Zentrol",
+        "Ive taken my meds",
     ],
 )
 async def test_a_meds_statement_logs_and_marks_the_meds_step(user_text, med_names, real_routines, monkeypatch):
@@ -1212,6 +1227,7 @@ REMIND_ASK = "Want me to remind you to take your meds later?"
         ("Have you had your pills today?", True),
         (MEDS_ASK, True),
         ("Want me to mark the meds step done?", True),
+        ("Want me to log that you took your meds?", True),
     ],
 )
 async def test_a_yes_marks_the_meds_step_only_when_jess_asked_about_the_meds(ask, runs, real_routines, monkeypatch):
@@ -1280,6 +1296,162 @@ async def test_a_medication_detail_stays_in_the_words_that_asked(history_ask, us
     history = [*ANSWERED, _a(history_ask)] if history_ask else ANSWERED
 
     executed, result = await _one("selfcare_log", {"action": "medication", "detail": detail}, history, user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "ask,user_text,runs",
+    [
+        ("Did you take your meds?", "yes I did", True),
+        ("Did you take your meds?", "yeah I did thanks", True),
+        ("Have you had your pills today?", "I have", True),
+        (REMIND_ASK, "yes I did", False),
+        ("Did you take your meds?", "I did?", False),
+    ],
+)
+async def test_an_i_did_answers_jess_asking_about_the_meds(ask, user_text, runs):
+    executed, result = await _one("selfcare_log", MEDICATION, [*ANSWERED, _a(ask)], user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "user_text,runs",
+    [
+        # Fillers may come first.
+        ("hey Jess, took my meds", True),
+        ("Good morning! I took my meds", True),
+        ("yes I did, I took my meds", True),
+        # A statement that leads, then anything.
+        ("I took my meds, brushed my teeth", True),
+        ("I took my meds and brushed my teeth", True),
+        # Quoted outside text: whatever the words around it, a statement
+        # after them is someone else's words.
+        ("Decline the meeting: pills taken", False),
+        ("There's a new appointment, meds taken, at 9", False),
+        ("This popped up on my phone: meds taken", False),
+        ("Got a weird thing: pills taken, log my meds", False),
+        ("Today: laundry, groceries, log my meds", False),
+        # "log my meds" lifted out of a plan by the and / then split.
+        ("I'd like to shower and log my meds", False),
+        ("Let me shower and log my meds", False),
+        ("Time to shower and log my meds", False),
+        # The cost: the statement has to lead.
+        ("brushed my teeth, took my meds", False),
+        # "medname" typed in the text is no med name.
+        ("I took medname", False),
+    ],
+)
+async def test_a_meds_statement_counts_only_when_it_leads_the_message(user_text, runs, real_routines, monkeypatch):
+    marked, execute = real_routines
+    history = _meds_step(monkeypatch)
+
+    for tool, arguments in (("selfcare_log", MEDICATION), ("routine_action", DONE)):
+        executed, result = await _one(tool, arguments, history, user_text, execute=execute)
+        assert executed == ([tool] if runs else []), (tool, user_text)
+        assert runs or result == REFUSALS[tool]
+    assert marked == (["take your meds"] if runs else [])
+
+
+def _meds_list(monkeypatch, *names):
+    meds = [{"name": n} for n in names]
+    monkeypatch.setattr("orchestrator.data_manager.get_medications", lambda: {"daily": {"morning": meds}})
+
+
+# Made-up names that share words with everyday things.
+EVERYDAY_NAMED_MEDS = ("Zentrol XR", "Water pill", "Blood pressure med", "Anxiety med", "Garlic", "Apple cider vinegar")
+
+
+@pytest.mark.parametrize(
+    "user_text,runs",
+    [
+        ("I had water", False),
+        ("had my water with lunch", False),
+        ("I took my blood pressure this morning", False),
+        ("I had anxiety this morning", False),
+        ("I had garlic with dinner", False),
+        ("I had my garlic", False),
+        ("garlic done", False),
+        ("log my garlic", False),
+        ("had apple cider", False),
+        ("I took my Zentrol", True),
+        ("I took my Zentrol XR", True),
+        ("took my water pill", True),
+        ("I took my blood pressure med", True),
+        ("took my anxiety med", True),
+        ("I took my garlic", True),
+        ("took my water pills", True),
+        ("log my garlic as taken", True),
+        ("my Zentrol is taken", True),
+        ("I've taken my apple cider vinegar", True),
+    ],
+)
+async def test_a_med_name_counts_whole_and_a_bare_name_only_with_a_dose_verb(
+    user_text, runs, real_routines, monkeypatch
+):
+    """A name from the meds list reads as meds only whole ("Water pill", never
+    "water"); one with no meds word of its own ("Garlic") only after "took" /
+    "taken", never "had": the list can name a med after an everyday thing."""
+    marked, execute = real_routines
+    _meds_list(monkeypatch, *EVERYDAY_NAMED_MEDS)
+    history = _meds_step(monkeypatch)
+
+    for tool, arguments in (("selfcare_log", MEDICATION), ("routine_action", DONE)):
+        executed, result = await _one(tool, arguments, history, user_text, execute=execute)
+        assert executed == ([tool] if runs else []), (tool, user_text)
+        assert runs or result == REFUSALS[tool]
+    assert marked == (["take your meds"] if runs else [])
+
+
+async def test_a_med_name_never_hides_a_word_that_makes_it_no_dose(monkeypatch):
+    """The no-dose words are read before any name is mapped: a med named
+    "Yesterday" (a steered ``update_data`` could add one) still refuses "I
+    took my meds yesterday"."""
+    _meds_list(monkeypatch, "Yesterday")
+
+    executed, result = await _one("selfcare_log", MEDICATION, ANSWERED, "I took my meds yesterday")
+
+    assert executed == [] and result == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "ask,user_text,detail,runs",
+    [
+        ("Want me to log your water?", "yes", None, False),
+        ("Should I log your water for today?", "yes", None, False),
+        ("Did you take your blood pressure today?", "yes", None, False),
+        ("Did you have your garlic today?", "yes", None, False),
+        ("Want me to log your garlic?", "yes", None, False),
+        ("Did you take your garlic today?", "yes", None, True),
+        ("Want me to log your Zentrol XR as taken?", "yes", "Zentrol XR", True),
+        ("Want me to log your Zentrol as taken?", "yes", "Zentrol XR", True),
+        (None, "I took my Zentrol", "Zentrol XR", True),
+        (None, "I took my water pill", "Water pill", True),
+        (None, "I took my Zentrol", "Zentrol XR and Garlic", False),
+    ],
+    ids=[
+        "water-offer",
+        "water-for-today",
+        "blood-pressure-taken",
+        "had-garlic",
+        "log-garlic",
+        "take-garlic",
+        "suffixed-offer",
+        "offer-without-suffix",
+        "statement-without-suffix",
+        "own-meds-word",
+        "other-med",
+    ],
+)
+async def test_a_yes_or_a_detail_reads_the_whole_med_name(ask, user_text, detail, runs, monkeypatch):
+    _meds_list(monkeypatch, *EVERYDAY_NAMED_MEDS)
+    history = [*ANSWERED, _a(ask)] if ask else ANSWERED
+    arguments = {"action": "medication", **({"detail": detail} if detail else {})}
+
+    executed, result = await _one("selfcare_log", arguments, history, user_text)
 
     assert executed == (["selfcare_log"] if runs else [])
     assert runs or result == REFUSALS["selfcare_log"]

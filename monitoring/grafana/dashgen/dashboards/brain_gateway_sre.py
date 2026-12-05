@@ -831,11 +831,12 @@ def build() -> dict:
                     "allowed (ack)",
                 ),
                 (
-                    'sum(increase(bgw_tool_intent_decision_total{result="shadow"}[1h])) or vector(0)',
+                    'sum(increase(bgw_tool_intent_decision_total{result="shadow",via!="safety_net"}[1h])) or vector(0)',
                     "would block (shadow mode)",
                 ),
                 (
-                    'sum(increase(bgw_tool_intent_decision_total{result="blocked",via="safety_net"}[1h])) or vector(0)',
+                    'sum(increase(bgw_tool_intent_decision_total{result=~"blocked|shadow",via="safety_net"}[1h])) '
+                    "or vector(0)",
                     "safety net's own selfcare log refused",
                 ),
             ],
@@ -848,7 +849,8 @@ def build() -> dict:
             "sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs "
             "from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never "
             "ran and the model was told to ask. 'safety net's own selfcare log refused' = the loop's automatic "
-            "selfcare log (the model called no tool) on such a turn, not a model call and not a blocked turn. A burst can mean injected content; 'allowed after a yes' climbing "
+            "selfcare log (the model called no tool) refused on such a turn, or would be in shadow mode: not a model call "
+            "and not a blocked turn; the allowed series include the net's allowed logs. A burst can mean injected content; 'allowed after a yes' climbing "
             "with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers "
             "Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, "
             "selfcare or plain routine announcement logged the selfcare action it names or marked the routine's "

@@ -161,16 +161,22 @@ limits:
   sandwich", "went for a run" or a med not in the meds list cost a "yes". A
   medication write (``selfcare_log`` medication, or ``routine_action`` done
   on a step whose F-006 action is medication — marking it logs medication)
-  needs, read as allow-lists (``TurnIntent.meds_via``): a clause that is,
-  whole, a statement of the dose, with no question and nothing in any clause
-  that makes it no dose (``_MEDS_NOT_RE``); on the meds step a whole "done"
+  needs, read as allow-lists (``TurnIntent.meds_via``): the message's first
+  clause that says anything is, whole, a statement of the dose, with no
+  question and nothing in any clause that makes it no dose
+  (``_MEDS_NOT_RE``); on the meds step a whole "done"
   right after the routine's own prompt or nudge for that step; a bare yes to
   Jess's question when it is, word for word, an offer to log or mark the
-  meds or a "did you take your meds?"; or the ack. The user's own med names
-  count as a meds word; a ``detail`` stays in the words that asked. So
-  "took my meds?", "I took my meds when I woke up", "took my meds, gym
-  next", "next" on the meds step, a "done" to another question, "yes, this
-  morning" or a yes to an offer worded another way cost a "yes". Negation
+  meds or a "did you take your meds?"; or the ack. A whole name from the
+  user's meds list counts as a meds word, and a name with no meds word of
+  its own ("Garlic", not "Water pill") only with "took" / "taken"; a
+  ``detail`` stays in the words that asked (and the whole name of a med they
+  name). So "took my meds?", "I took my meds when I woke up", "took my
+  meds, going to the gym after", "I had my Garlic", "next" on the meds step,
+  a "done" to another question, "yes, this morning", "brushed my teeth,
+  took my meds" or a yes to an offer worded another way ("Want me to log
+  your Zentrol?") cost a "yes"; so do a plan or habit ("let me shower and
+  log my meds") and a quote ("Decline the meeting: pills taken"). Negation
   is parsed for medication only ("no lunch yet" names the meal).
   ``log_meal`` isn't narrowed (it logs a meal, never meds, and a photo's
   "log this" must keep working). The loop's own safety net
@@ -308,7 +314,7 @@ import re
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Literal, NamedTuple, Optional, Sequence, Set, Tuple
 
 from orchestrator import ha_intent
 from orchestrator.ha_intent import (
@@ -582,9 +588,16 @@ _ACTION_WORDS: Dict[str, FrozenSet[str]] = {
 # (``_MEDS_NOT_RE``); on the meds step, a done-answer right after the
 # routine's own prompt or nudge for that step; a yes to Jess's question that
 # is, word for word, an offer to log or mark the meds or a "did you take your
-# meds?" (``_MEDS_ASK_RE`` …); or the ack path. The user's own medication
-# names (``calculator.medication_name_tokens``) read as a meds word.
+# meds?" (``_MEDS_ASK_RE`` …); or the ack path. A whole name from the
+# user's meds list reads as a meds word (``_med_name_patterns``).
 _MEDS = r"(?:meds?|medications?|medicines?|pills?|doses?)"
+# A name from the meds list reads as "meds" when it carries its own meds word
+# ("Water pill", "Blood pressure med"), else as "medname", which only a dose
+# verb takes ("took my Zentrol", "Zentrol taken", "log my Zentrol as
+# taken"), never "had", "done" or a bare "log": a med named for an everyday
+# thing ("Garlic") must not make "I had garlic with dinner" a dose.
+_MEDNAME = "medname"
+_MEDS_OBJ = rf"(?:{_MEDS}|{_MEDNAME})"
 _MEDS_MODS = (
     r"(?:(?:my|your|the|both|all|and|today s|this morning s|morning|evening|night|nighttime|bedtime|am|pm|daily|"
     r"usual|regular|normal|adhd|new|\d{1,2}(?: ?(?:am|pm))?) )*"
@@ -594,33 +607,37 @@ _MEDS_TAIL = (
     r"(?: (?:already|today|this morning|this evening|earlier|just now|now|too|as well|"
     r"at \d{1,2}(?: \d{2})?(?: ?(?:am|pm))?|with (?:breakfast|lunch|dinner|food|water)|thanks|thank you|jess|please))*"
 )
-# A whole clause (``_meds_clauses``) that states the dose: "I just took my
-# pills", "had my 8am meds with breakfast", "my meds are taken", "meds done",
-# "please log my meds as taken". Never "I should have taken my meds", "my
+# The message's first clause that says anything (``_states_meds``), whole,
+# states the dose: "I just took my pills", "had my 8am meds with breakfast",
+# "my meds are taken", "meds done", "please log my meds as taken". Never "I should have taken my meds", "my
 # kid took my pills", "I took my meds yesterday", "remind me to log my meds".
 _MEDS_STATEMENT_RE = re.compile(
-    rf"{_MEDS_FILLER}(?:i )?(?:(?:just|already|finally|have|ve|also) )*(?:took|taken|had|swallowed|logged) "
-    rf"{_MEDS_MODS}{_MEDS}{_MEDS_TAIL}"
-    rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS} (?:(?:are|were|have been) )?taken{_MEDS_TAIL}"
+    rf"{_MEDS_FILLER}(?:i )?(?:(?:just|already|finally|have|ve|ive|also) )*"
+    rf"(?:(?:took|taken|swallowed) {_MEDS_MODS}{_MEDS_OBJ}|(?:had|logged) {_MEDS_MODS}{_MEDS}){_MEDS_TAIL}"
+    rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS_OBJ} (?:(?:is|was|are|were|has been|have been) )?taken{_MEDS_TAIL}"
     rf"|{_MEDS_FILLER}{_MEDS_MODS}{_MEDS} done{_MEDS_TAIL}"
-    rf"|{_MEDS_FILLER}(?:please )?(?:log|mark|record|tick off|check off) {_MEDS_MODS}{_MEDS}"
-    rf"(?: (?:as )?(?:taken|done))?{_MEDS_TAIL}"
+    rf"|{_MEDS_FILLER}(?:please )?(?:log|mark|record|tick off|check off) {_MEDS_MODS}"
+    rf"(?:{_MEDS}(?: (?:as )?(?:taken|done))?|{_MEDNAME} (?:as )?taken){_MEDS_TAIL}"
 )
 # Jess's closing question, word for word, for a yes: an offer to log or mark
 # the meds ("Want me to log your morning meds?", "Should I mark your meds as
-# taken?", "Want me to mark the meds step done?"), a "did you take your
-# meds?", or a "want me to log it?" right after one. Never "want me to remind
+# taken?", "Want me to mark the meds step done?", "Want me to log that you
+# took your meds?"), a "did you take your meds?", or a "want me to log it?"
+# right after one. Never "want me to remind
 # you to take your meds?", "want me to add meds taken to your calendar?" or
 # "want me to log a reminder for meds?".
 _MEDS_ASK_OPENER = (
     r"(?:(?:ok|okay|so|great|nice|alright|got it|sure) )*(?:(?:do you )?want me to|should i|shall i|can i)"
 )
 _MEDS_ASK_RE = re.compile(
-    rf"{_MEDS_ASK_OPENER} (?:log|mark|record|tick off|check off) {_MEDS_MODS}{_MEDS}(?: step)?"
-    r"(?: (?:as )?(?:taken|done))?(?: (?:for you|now|for today|for this morning))*"
+    rf"{_MEDS_ASK_OPENER} (?:(?:log|mark|record|tick off|check off) {_MEDS_MODS}"
+    rf"(?:{_MEDS}(?: step)?(?: (?:as )?(?:taken|done))?|{_MEDNAME} (?:as )?taken)"
+    rf"|(?:log|mark|record) that you (?:took|have taken|ve taken) {_MEDS_MODS}{_MEDS_OBJ})"
+    r"(?: (?:for you|now|for today|for this morning))*"
 )
 _MEDS_TAKEN_ASK_RE = re.compile(
-    rf"(?:(?:so|and|also) )?(?:did|have) you (?:take|taken|had|have) {_MEDS_MODS}{_MEDS}"
+    rf"(?:(?:so|and|also) )?(?:did|have) you "
+    rf"(?:(?:take|taken) {_MEDS_MODS}{_MEDS_OBJ}|(?:had|have) {_MEDS_MODS}{_MEDS})"
     r"(?: (?:today|yet|already|this morning))?"
 )
 _MEDS_PRONOUN_ASK_RE = re.compile(
@@ -630,8 +647,12 @@ _MEDS_PRONOUN_ASK_RE = re.compile(
 # ("can't", "wasn't" — any "n't"), a doubt or the user's own question ("I
 # think", "if", "whether", "did I"), a deferral or another day ("about to",
 # "I'll", "after", "tomorrow", "yesterday", "last night"), a miss ("forgot",
-# "out of"), a reminder, or the meds being changed rather than taken ("had my
-# meds changed", "refilled", "pharmacy").
+# "out of"), a reminder, the meds being changed rather than taken ("had my
+# meds changed", "refilled", "pharmacy"), a plan or habit ("I need to shower
+# and log my meds", "every morning I … log my meds"), or the words around
+# something quoted ("Delete this event: Meds done", "the invite says pills
+# taken", "Sam said: log my meds"). Read on the user's own words, before any
+# med name is mapped, so a name can't hide one.
 _MEDS_NOT_RE = re.compile(
     r"\b(?:\w+n t|cannot|cant|wasnt|wont|isnt|doesnt|dont|havent|hadnt|didnt|couldnt|shouldnt|wouldnt|"
     r"yet|soon|forgot|forget|forgotten|skip|skipped|skipping|missed|out of|"
@@ -641,8 +662,16 @@ _MEDS_NOT_RE = re.compile(
     r"think|maybe|probably|might|guess|wonder|doubt|remember|"
     r"remind|reminder|reminders|"
     r"changed|adjusted|refill|refilled|switched|increased|lowered|reduced|upped|renewed|prescription|prescribed|"
-    r"pharmacy|delivered)\b"
+    r"pharmacy|delivered|stop|stopped|quit|"
+    r"need|needs|have to|has to|had to|got to|gotta|want to|wanna|wants to|try|trying|tried|supposed|must|"
+    r"plan|plans|planned|planning|every|usually|always|often|sometimes|normally|typically|generally|"
+    r"event|events|invite|invites|invited|invitation|calendar|email|emails|mail|message|messages|text|texts|"
+    r"title|titled|called|named|say|says|said|reads|subject|spam|delete|remove|cancel|quote|quoted|wrote|"
+    r"notification|list|todo|to do)\b"
 )
+# A tag question with no "?" closing a clause ("I took my meds, right"): the
+# user checking, not stating.
+_MEDS_TAG_RE = re.compile(r"\b(?:(?<!all )right|correct|huh|eh|innit|or what|or not)$")
 # A done-answer on the meds step, the whole message ("done", "okay, took
 # them", "already did"): counted only right after the routine's own prompt or
 # nudge for that step (``TurnIntent._follows_step_prompt``).
@@ -651,11 +680,23 @@ _MEDS_STEP_ANSWER_RE = re.compile(
     r"(?:done|all done|finished|did it|i m done|i am done|i did it|i finished|took it|taken|done with it)"
     r"(?: (?:thanks|thank you|jess))*"
 )
+# Also a yes to Jess's meds question, the whole message: "yes I did", "I have".
+_MEDS_DID_RE = re.compile(r"(?:(?:yes|yeah|yep|yup) )?i (?:did|have)(?: (?:thanks|thank you|jess))*")
 # Clause ends for ``_MEDS_STATEMENT_RE`` and ``_MEDS_NOT_RE``; a clause that
 # isn't a statement whole is tried again split at "and" / "then" / "but".
+# Clauses that say nothing themselves ("hey Jess", "yes I did", "thanks")
+# may come before the statement.
+_MEDS_LEAD_RE = re.compile(
+    r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|all right|sure|great|oh|hey|hi|hello|jess|fyi|update|"
+    r"good morning|morning|good evening|evening|thanks|thank you|i did|i have|already did|done|all done) ?)+"
+)
 _MEDS_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?\n]+|\s[-–—]\s")
 _MEDS_JOIN_SPLIT_RE = re.compile(r"\b(?:and|then|but|plus)\b")
-_MEDS_RUN_RE = re.compile(r"\bmeds(?: meds)+\b")
+# "Zentrol XR med" reads "medname med": one med, a meds word.
+_MEDS_RUN_RE = re.compile(rf"\b(?:meds|{_MEDNAME})(?: (?:{_MEDNAME}|meds?|medications?|medicines?|pills?|doses?))+\b")
+_MEDS_WORD_RE = re.compile(_MEDS)
+_MED_NAME_WORD_RE = re.compile(r"[a-z]{4,}")
+_TYPED_MEDNAME_RE = re.compile(rf"\b{_MEDNAME}\b")
 # "Had my meds" is a statement, though "had" can open a question.
 _MEDS_QUESTION_STARTS = _terms(
     "is are was were do does did can could will would should has have what which who whom whose when where why how "
@@ -663,30 +704,92 @@ _MEDS_QUESTION_STARTS = _terms(
 )
 
 
-def _as_meds(words: str, names: FrozenSet[str]) -> str:
-    """The word string with the user's own medication names read as "meds"."""
-    if not names or not words:
-        return words
-    return _MEDS_RUN_RE.sub("meds", " ".join("meds" if w in names else w for w in words.split()))
+class _MedName(NamedTuple):
+    """One name from the meds list, as ``_med_name_patterns`` reads it."""
+
+    pattern: re.Pattern
+    read_as: str  # "meds", or ``_MEDNAME`` for a name with no meds word of its own
+    required: FrozenSet[str]
+    words: FrozenSet[str]
 
 
-def _meds_clauses(lowered: str, names: FrozenSet[str]) -> List[str]:
-    return [w for w in (_as_meds(word_string(c), names) for c in _MEDS_CLAUSE_SPLIT_RE.split(lowered)) if w]
-
-
-def _states_meds(lowered: str, names: FrozenSet[str]) -> bool:
-    """A clause of the message states the dose (``_MEDS_STATEMENT_RE``), whole
-    or split at "and" / "then" / "but"."""
-    for clause in _MEDS_CLAUSE_SPLIT_RE.split(lowered):
-        words = _as_meds(word_string(clause), names)
-        if not words:
+def _med_name_patterns(names: Sequence[str], generic: FrozenSet[str]) -> Tuple[_MedName, ...]:
+    """The meds list's names as patterns on the word string: every
+    distinctive word (4+ letters, not ``generic``) and meds word of the name,
+    in order; the rest optional ("Zentrol XR" matches "zentrol" and "zentrol
+    xr"; "Blood pressure med" never "blood pressure"). A name with no
+    distinctive word ("Fish oil", "Vitamin D3") is left out, as in the
+    calculator's dose-word check. Longest names first."""
+    out: List[_MedName] = []
+    for name in names:
+        tokens = word_string(name).split()
+        if not tokens:
             continue
+        meds_word = any(_MEDS_WORD_RE.fullmatch(t) for t in tokens)
+        distinctive = [
+            not _MEDS_WORD_RE.fullmatch(t) and bool(_MED_NAME_WORD_RE.fullmatch(t)) and t not in generic for t in tokens
+        ]
+        if not any(distinctive):
+            continue
+        need = {t for t, d in zip(tokens, distinctive, strict=True) if d or _MEDS_WORD_RE.fullmatch(t)}
+        body = "".join(_med_name_word(t) + " " if t in need else f"(?:{_med_name_word(t)} )?" for t in tokens)
+        out.append(
+            _MedName(
+                pattern=re.compile(r"(?<!\S)" + body),
+                read_as="meds" if meds_word else _MEDNAME,
+                required=frozenset(need),
+                words=frozenset(tokens),
+            )
+        )
+    out.sort(key=lambda n: -len(n.words))
+    return tuple(out)
+
+
+def _med_name_word(token: str) -> str:
+    """A name word as a pattern; a meds word in either number ("Water pill"
+    matches "water pills")."""
+    return re.escape(token.rstrip("s")) + "s?" if _MEDS_WORD_RE.fullmatch(token) else re.escape(token)
+
+
+def _collapse_meds_run(match: re.Match[str]) -> str:
+    return _MEDNAME if all(w == _MEDNAME for w in match.group(0).split()) else "meds"
+
+
+def _as_meds(words: str, names: Tuple[_MedName, ...]) -> str:
+    """The word string with the user's own medication names read as "meds"
+    (or "medname", ``_MEDNAME``). A "medname" typed in the text is no name."""
+    if not words:
+        return words
+    text = _TYPED_MEDNAME_RE.sub("med name", words) + " "
+    for name in names:
+        text = name.pattern.sub(name.read_as + " ", text)
+    return _MEDS_RUN_RE.sub(_collapse_meds_run, text.strip())
+
+
+def _meds_clauses(lowered: str) -> List[str]:
+    """The message's clauses as word strings, no med name mapped."""
+    return [w for w in (word_string(c) for c in _MEDS_CLAUSE_SPLIT_RE.split(lowered)) if w]
+
+
+def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> bool:
+    """The message's first clause that says anything (past "hey Jess", "yes
+    I did", ``_MEDS_LEAD_RE``) states the dose (``_MEDS_STATEMENT_RE``), whole
+    or, split at "and" / "then" / "but", as its first part that says
+    anything ("I took my meds and brushed my teeth", never "let me shower and
+    log my meds"). A later clause or part never counts: "Decline the
+    meeting: pills taken" quotes someone else's words, whatever the words
+    around the quote."""
+    for clause in _meds_clauses(lowered):
+        if _MEDS_LEAD_RE.fullmatch(clause):
+            continue
+        words = _as_meds(clause, names)
         if _MEDS_STATEMENT_RE.fullmatch(words):
             return True
         for part in _MEDS_JOIN_SPLIT_RE.split(words):
             part = part.strip()
-            if part and _MEDS_STATEMENT_RE.fullmatch(part):
-                return True
+            if part and not _MEDS_LEAD_RE.fullmatch(part):
+                return bool(_MEDS_STATEMENT_RE.fullmatch(part))
+        return False
     return False
 
 
@@ -1622,7 +1725,7 @@ class TurnIntent:
         self._ack: Optional[str] = None
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
-        self._med_names: Optional[FrozenSet[str]] = None
+        self._med_names: Optional[Tuple[_MedName, ...]] = None
         # The sentences of Jess's question a medication yes answered.
         self._meds_ask: List[str] = []
         self._words: Optional[str] = None
@@ -1825,7 +1928,9 @@ class TurnIntent:
         words = self._words or ""
         lowered = strip_howto(lower_text(self._user_text))
         names = self._medication_names()
-        if has_negation(lowered) or any(_MEDS_NOT_RE.search(c) for c in _meds_clauses(lowered, names)):
+        if has_negation(lowered) or any(
+            _MEDS_NOT_RE.search(c) or _MEDS_TAG_RE.search(c) for c in _meds_clauses(lowered)
+        ):
             return None
         first = words.split()[:1]
         if "?" in lowered or (bool(first) and first[0] in _MEDS_QUESTION_STARTS):
@@ -1835,36 +1940,41 @@ class TurnIntent:
             return "request"
         if _states_meds(lowered, names):
             return "request"
-        if (is_affirmative(self._user_text) or done_answer) and self._asked_about_meds(names):
+        yes = is_affirmative(self._user_text) or done_answer or bool(_MEDS_DID_RE.fullmatch(words))
+        if yes and self._asked_about_meds(names):
             return "confirmed"
         return None
 
     def detail_words(self, via: str) -> Set[str]:
         """The words a medication ``detail`` may use besides plain meds
         words: the user's, plus — for a yes — the sentences of Jess's
-        question it answered."""
+        question it answered, plus the whole name of a med those words name
+        ("took my Zentrol" lets ``detail`` say "Zentrol XR")."""
         self._prepare()
         words = set((self._words or "").split())
         if via == "confirmed":
             for sentence in self._meds_ask:
                 words |= set(sentence.split())
+        for name in self._medication_names():
+            if name.required <= words:
+                words |= name.words
         return words
 
-    def _medication_names(self) -> FrozenSet[str]:
-        """The user's own medication names (``calculator.medication_name_tokens``),
-        read once; none when unreadable (then only meds words count)."""
+    def _medication_names(self) -> Tuple[_MedName, ...]:
+        """The user's own medication names (``_med_name_patterns``), read
+        once; none when unreadable (then only meds words count)."""
         if self._med_names is None:
             try:
-                from orchestrator.calculator import medication_name_tokens
+                from orchestrator.calculator import GENERIC_NAME_WORDS, medication_names
                 from orchestrator.data_manager import get_medications
 
-                self._med_names = medication_name_tokens(get_medications())
+                self._med_names = _med_name_patterns(medication_names(get_medications()), GENERIC_NAME_WORDS)
             except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
                 logger.warning("[TOOL-INTENT] Medication names unreadable (%s) — meds words only", type(e).__name__)
-                self._med_names = frozenset()
+                self._med_names = ()
         return self._med_names
 
-    def _asked_about_meds(self, names: FrozenSet[str]) -> bool:
+    def _asked_about_meds(self, names: Tuple[_MedName, ...]) -> bool:
         """Jess's closing question is, word for word, an offer to log or mark
         the meds (``_MEDS_ASK_RE``), a "did you take your meds?"
         (``_MEDS_TAKEN_ASK_RE``), or a "want me to log it?" right after one
@@ -2043,7 +2153,7 @@ def check_call(
     first_block: bool,
     trigger: str = "-",
     ack_grant: bool = False,
-    source: str = "model",
+    source: Literal["model", "safety_net"] = "model",
 ) -> Optional[str]:
     """Decide one model tool call. Returns the result to hand the model
     instead of running the call, or None to run it.
@@ -2090,7 +2200,7 @@ def _check_call(
     first_block: bool,
     trigger: str,
     ack_grant: bool,
-    source: str = "model",
+    source: Literal["model", "safety_net"] = "model",
 ) -> Optional[str]:
     """``check_call`` without the routine-move note."""
     from orchestrator import shared
