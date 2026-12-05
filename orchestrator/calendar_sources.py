@@ -523,8 +523,13 @@ _facade = CalendarFacade()
 
 
 def get_calendar(http_client: Optional[httpx.AsyncClient] = None) -> CalendarFacade:
-    """The merged calendar. ``http_client`` is accepted for call-site compatibility."""
+    """The merged calendar. ``http_client`` is accepted for call-site compatibility.
+
+    The Google client is built only while CALENDAR_GOOGLE_ENABLED is on: with
+    it off, nothing here touches the Google token (see google_auth).
+    """
     if http_client is not None:
         get_caldav_client(http_client=http_client)
-        get_google_client(http_client=http_client)
+        if shared.CALENDAR_GOOGLE_ENABLED:
+            get_google_client(http_client=http_client)
     return _facade

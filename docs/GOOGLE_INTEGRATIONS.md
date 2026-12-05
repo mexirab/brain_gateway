@@ -2,7 +2,7 @@
 
 ## Google Calendar
 
-Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calendar_sources.py` (with self-hosted CalDAV and the work-calendar push; see `docs/CALENDAR.md`). Read while `CALENDAR_GOOGLE_ENABLED=true`; written by `create_calendar_event` only when CalDAV is off. `GoogleCalendarClient.list_window` pages through results; the OAuth token refresh runs off the event loop.
+Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calendar_sources.py` (with self-hosted CalDAV and the work-calendar push; see `docs/CALENDAR.md`). Read while `CALENDAR_GOOGLE_ENABLED=true`; written by `create_calendar_event` only when CalDAV is off. `GoogleCalendarClient.list_window` pages through results. With `CALENDAR_GOOGLE_ENABLED=false` the Google Calendar client is never built, so startup doesn't touch the Google token.
 
 **Status:** Fully deployed and configured on Jupiter. OAuth2 token generated and mounted.
 
@@ -43,6 +43,8 @@ Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calend
 - `MORNING_BRIEFING_SPEAKER` — HA media_player entity (default: media_player.bedroom_pair)
 
 **Key files:** `orchestrator/google_calendar.py`, `orchestrator/google_auth.py`, `orchestrator/google_setup.py`
+
+**OAuth token (Calendar and Gmail, `google_auth.py`):** building a client only reads `google_token.json` from disk. An expired token is refreshed at the first Google call, in a worker thread the event loop waits on for at most 15 s (`REFRESH_TIMEOUT_SECONDS`), one refresh at a time per client. Never call `creds.refresh()` on the event loop: on 2026-12-04 a blocking refresh at startup froze the orchestrator for 14 s while DNS stalled. A refresh that times out or is refused raises `GoogleTokenError` (fixed text, exception type only), so a dead token shows up as a failure ("couldn't reach your Google calendar", `Gmail error: [google] token refresh …`), never as "not configured" or an empty day. The file is rewritten (atomically, 0600) only if Google hands back a new refresh token; the weekly host cron `scripts/refresh_google_token.py` keeps the refresh token in use. Logs: INFO `[GOOGLE_AUTH] Token refreshed successfully in <s>`, WARNING `[GOOGLE_AUTH] Token refresh failed after <s>: <Type>` / `Token refresh timed out after 15s`. After re-running `google_setup.py`, restart the orchestrator: running clients keep the credentials they loaded.
 
 ## Gmail
 
