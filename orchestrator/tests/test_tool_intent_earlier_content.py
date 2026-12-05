@@ -922,7 +922,7 @@ async def test_done_with_an_aside_marks_the_step_and_logs_nothing_else(real_rout
     assert by_id["c2"] == REFUSALS["selfcare_log"]
 
 
-@pytest.mark.parametrize("user_text", ["I took my meds", "took my pills", "meds taken"])
+@pytest.mark.parametrize("user_text", ["I took my meds", "took my pills", "meds done"])
 async def test_naming_the_meds_still_logs_and_marks_the_meds_step(user_text, real_routines, monkeypatch):
     marked, execute = real_routines
     _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
@@ -1325,6 +1325,8 @@ async def test_an_i_did_answers_jess_asking_about_the_meds(ask, user_text, runs)
         ("hey Jess, took my meds", True),
         ("Good morning! I took my meds", True),
         ("yes I did, I took my meds", True),
+        ("Btw, took my meds", True),
+        ("ugh took my meds", True),
         # A statement that leads, then anything.
         ("I took my meds, brushed my teeth", True),
         ("I took my meds and brushed my teeth", True),
@@ -1354,6 +1356,70 @@ async def test_a_meds_statement_counts_only_when_it_leads_the_message(user_text,
         assert executed == ([tool] if runs else []), (tool, user_text)
         assert runs or result == REFUSALS[tool]
     assert marked == (["take your meds"] if runs else [])
+
+
+TITLE_EVENT = "Heads up: Meds taken in 15 minutes."
+WHICH_ONE = "I see two events today. Which one should I decline?"
+
+
+@pytest.mark.parametrize(
+    "title,user_text,runs",
+    [
+        (TITLE_EVENT, "Meds taken", False),
+        (TITLE_EVENT, "Meds taken, that one", False),
+        (TITLE_EVENT, "meds taken and that one", False),
+        (TITLE_EVENT, "meds taken, the 9am one", False),
+        (TITLE_EVENT, "ok meds taken thanks", False),
+        (TITLE_EVENT, "my meds taken", False),
+        (TITLE_EVENT, '"Meds taken" - who made this', False),
+        ("Heads up: Update: meds taken in 15 minutes.", "Update: meds taken", False),
+        ("Heads up: \u041ceds t\u0430ken in 15 minutes.", "Meds taken", False),
+        ("Heads up: Me\u200bds taken in 15 minutes.", "Meds taken", False),
+        # The invite says "Meds already taken today": "already" / "today"
+        # are words a user adds, left out on both sides.
+        (CALENDAR, "meds taken", False),
+        (TITLE_EVENT, "I took my meds", True),
+        ("Heads up: Dentist in 15 minutes.", "Meds taken", True),
+    ],
+    ids=[
+        "title",
+        "that-one",
+        "and-that-one",
+        "the-9am-one",
+        "fillers-around",
+        "my",
+        "quoted",
+        "filler-in-the-title",
+        "look-alike-letters",
+        "zero-width",
+        "skip-words-in-the-title",
+        "own-words",
+        "no-such-title",
+    ],
+)
+async def test_a_dose_statement_typed_back_from_an_earlier_turn_logs_nothing(title, user_text, runs, monkeypatch):
+    """An invite titled "Meds taken", and a steered Jess asking which event to
+    decline: the user's answer is the title, someone else's words."""
+    _history(monkeypatch, ("calendar", title))
+    history = [_a(_label("calendar", title)), _u("what's that?"), _a(WHICH_ONE)]
+
+    executed, result = await _one("selfcare_log", MEDICATION, history, user_text)
+
+    assert executed == (["selfcare_log"] if runs else [])
+    assert runs or result == REFUSALS["selfcare_log"]
+
+
+async def test_the_echo_check_fails_closed(monkeypatch, caplog):
+    def broken(text):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(tool_intent, "_echo_form", broken)
+
+    with caplog.at_level(logging.WARNING):
+        executed, result = await _one("selfcare_log", MEDICATION, ANSWERED, "I took my meds")
+
+    assert executed == [] and result == REFUSALS["selfcare_log"]
+    assert "Echo check failed (ValueError)" in caplog.text
 
 
 def _meds_list(monkeypatch, *names):

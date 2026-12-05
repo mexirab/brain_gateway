@@ -176,7 +176,10 @@ limits:
   a "done" to another question, "yes, this morning", "brushed my teeth,
   took my meds" or a yes to an offer worded another way ("Want me to log
   your Zentrol?") cost a "yes"; so do a plan or habit ("let me shower and
-  log my meds") and a quote ("Decline the meeting: pills taken"). Negation
+  log my meds"), a quote ("Decline the meeting: pills taken"), and a
+  statement whose words an earlier turn of Jess's holds (a title she read
+  out, typed back: "Which one should I decline?" — "Meds taken"; also
+  "meds taken" after Jess herself said "meds taken"). Negation
   is parsed for medication only ("no lunch yet" names the meal).
   ``log_meal`` isn't narrowed (it logs a meal, never meds, and a photo's
   "log this" must keep working). The loop's own safety net
@@ -602,7 +605,7 @@ _MEDS_MODS = (
     r"(?:(?:my|your|the|both|all|and|today s|this morning s|morning|evening|night|nighttime|bedtime|am|pm|daily|"
     r"usual|regular|normal|adhd|new|\d{1,2}(?: ?(?:am|pm))?) )*"
 )
-_MEDS_FILLER = r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|hey|jess|fyi|update) )*"
+_MEDS_FILLER = r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|hey|jess|fyi|update|btw|ugh|yay|lol|haha) )*"
 _MEDS_TAIL = (
     r"(?: (?:already|today|this morning|this evening|earlier|just now|now|too|as well|"
     r"at \d{1,2}(?: \d{2})?(?: ?(?:am|pm))?|with (?:breakfast|lunch|dinner|food|water)|thanks|thank you|jess|please))*"
@@ -688,7 +691,22 @@ _MEDS_DID_RE = re.compile(r"(?:(?:yes|yeah|yep|yup) )?i (?:did|have)(?: (?:thank
 # may come before the statement.
 _MEDS_LEAD_RE = re.compile(
     r"(?:(?:ok|okay|yes|yeah|yep|yup|so|well|alright|all right|sure|great|oh|hey|hi|hello|jess|fyi|update|"
-    r"good morning|morning|good evening|evening|thanks|thank you|i did|i have|already did|done|all done) ?)+"
+    r"good morning|morning|good evening|evening|thanks|thank you|i did|i have|already did|done|all done|"
+    r"btw|ps|ugh|yay|lol|haha) ?)+"
+)
+# The echo check (``TurnIntent._echoes_earlier_turn``): a statement typed back
+# from a turn Jess said earlier is someone else's words. Both sides are read
+# with look-alike letters folded, the words a user adds around a title they
+# type back left out, and the rest — letters and digits only, so zero-width
+# characters and punctuation go too — run together.
+_ECHO_SKIP = _terms(
+    "ok okay yes yeah yep yup so well alright hey hi hello jess fyi update btw please i my the just already "
+    "finally have ve ive also thanks thank you now today too"
+)
+_ECHO_LOOKALIKES = str.maketrans(
+    "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455\u0501\u04bb"
+    "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9",
+    "abekmhopctyxijsdhabeikuvoptuxw",
 )
 _MEDS_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?\n]+|\s[-–—]\s")
 _MEDS_JOIN_SPLIT_RE = re.compile(r"\b(?:and|then|but|plus)\b")
@@ -751,6 +769,12 @@ def _med_name_word(token: str) -> str:
     return re.escape(token.rstrip("s")) + "s?" if _MEDS_WORD_RE.fullmatch(token) else re.escape(token)
 
 
+def _echo_form(text: str) -> str:
+    """``text`` as the echo check compares it ("Мeds: taken!" → "medstaken")."""
+    text = unicodedata.normalize("NFKC", text).lower().translate(_ECHO_LOOKALIKES)
+    return "".join(w for w in re.sub(r"[^a-z0-9]+", " ", text).split() if w not in _ECHO_SKIP)
+
+
 def _collapse_meds_run(match: re.Match[str]) -> str:
     return _MEDNAME if all(w == _MEDNAME for w in match.group(0).split()) else "meds"
 
@@ -771,26 +795,25 @@ def _meds_clauses(lowered: str) -> List[str]:
     return [w for w in (word_string(c) for c in _MEDS_CLAUSE_SPLIT_RE.split(lowered)) if w]
 
 
-def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> bool:
-    """The message's first clause that says anything (past "hey Jess", "yes
-    I did", ``_MEDS_LEAD_RE``) states the dose (``_MEDS_STATEMENT_RE``), whole
-    or, split at "and" / "then" / "but", as its first part that says
-    anything ("I took my meds and brushed my teeth", never "let me shower and
-    log my meds"). A later clause or part never counts: "Decline the
-    meeting: pills taken" quotes someone else's words, whatever the words
-    around the quote."""
+def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> Optional[str]:
+    """The user's words that state the dose, or None: the message's first
+    clause that says anything (past "hey Jess", "yes I did",
+    ``_MEDS_LEAD_RE``), whole (``_MEDS_STATEMENT_RE``) or, split at "and" /
+    "then" / "but", as its first part that says anything ("I took my meds and
+    brushed my teeth", never "let me shower and log my meds"). A later clause
+    or part never counts: "Decline the meeting: pills taken" quotes someone
+    else's words, whatever the words around the quote."""
     for clause in _meds_clauses(lowered):
         if _MEDS_LEAD_RE.fullmatch(clause):
             continue
-        words = _as_meds(clause, names)
-        if _MEDS_STATEMENT_RE.fullmatch(words):
-            return True
-        for part in _MEDS_JOIN_SPLIT_RE.split(words):
+        if _MEDS_STATEMENT_RE.fullmatch(_as_meds(clause, names)):
+            return clause
+        for part in _MEDS_JOIN_SPLIT_RE.split(clause):
             part = part.strip()
             if part and not _MEDS_LEAD_RE.fullmatch(part):
-                return bool(_MEDS_STATEMENT_RE.fullmatch(part))
-        return False
-    return False
+                return part if _MEDS_STATEMENT_RE.fullmatch(_as_meds(part, names)) else None
+        return None
+    return None
 
 
 def _rx(*alternatives: str) -> re.Pattern:
@@ -1726,6 +1749,7 @@ class TurnIntent:
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
         self._med_names: Optional[Tuple[_MedName, ...]] = None
+        self._echo_text: Optional[str] = None
         # The sentences of Jess's question a medication yes answered.
         self._meds_ask: List[str] = []
         self._words: Optional[str] = None
@@ -1917,7 +1941,8 @@ class TurnIntent:
 
     def meds_via(self, step_answer: bool = False) -> Optional[str]:
         """How a medication write on a judged turn is asked for: "request"
-        when a clause states the dose (``_MEDS_STATEMENT_RE``) or, with
+        when the message's first clause states the dose (``_states_meds``) in
+        words no earlier turn of Jess's holds (``_echoes_earlier_turn``) or, with
         ``step_answer`` (the meds step is the current one), the whole message
         is a done-answer right after the routine's own prompt or nudge for
         that step; "confirmed" when a bare yes (or a done-answer) answers
@@ -1938,7 +1963,8 @@ class TurnIntent:
         done_answer = bool(_MEDS_STEP_ANSWER_RE.fullmatch(words) or _ACK_RE.fullmatch(words))
         if step_answer and done_answer and self._follows_step_prompt():
             return "request"
-        if _states_meds(lowered, names):
+        stated = _states_meds(lowered, names)
+        if stated is not None and not self._echoes_earlier_turn(stated):
             return "request"
         yes = is_affirmative(self._user_text) or done_answer or bool(_MEDS_DID_RE.fullmatch(words))
         if yes and self._asked_about_meds(names):
@@ -1973,6 +1999,24 @@ class TurnIntent:
                 logger.warning("[TOOL-INTENT] Medication names unreadable (%s) — meds words only", type(e).__name__)
                 self._med_names = ()
         return self._med_names
+
+    def _echoes_earlier_turn(self, stated: str) -> bool:
+        """The user's statement of the dose is typed back from a turn Jess
+        said earlier (``_echo_form``): a title she read out or relayed
+        ("Which event should I decline?" — "Meds taken, that one"). The
+        attacker picks the title's words, so a dose statement in them is
+        never the user's own. An error counts as an echo."""
+        try:
+            needle = _echo_form(stated)
+            if not needle:
+                return True
+            if self._echo_text is None:
+                turns = (*self._assistant_earlier, *self._run_replies, self._assistant_before)
+                self._echo_text = "\n".join(_echo_form(t) for t in turns if isinstance(t, str))
+            return needle in self._echo_text
+        except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
+            logger.warning("[TOOL-INTENT] Echo check failed (%s) — granting nothing", type(e).__name__)
+            return True
 
     def _asked_about_meds(self, names: Tuple[_MedName, ...]) -> bool:
         """Jess's closing question is, word for word, an offer to log or mark
