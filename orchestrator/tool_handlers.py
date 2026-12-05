@@ -2409,6 +2409,15 @@ async def _reg_look_it_up(arguments: dict) -> str:
     return await research_helper.look_it_up(arguments.get("question"), arguments.get("topic"))
 
 
+@register_tool("make_media")
+async def _reg_make_media(arguments: dict) -> str:
+    """Picture / short video on ComfyUI (media_maker.py): queues a fixed graph
+    and returns at once; the result arrives as an inbox card. Self-gates."""
+    from orchestrator import media_maker
+
+    return await media_maker.tool_make_media(arguments)
+
+
 @register_tool("spreadsheet")
 async def _reg_spreadsheet(arguments: dict) -> str:
     """Read/append/edit rows in allow-listed Grist documents (grist_client).

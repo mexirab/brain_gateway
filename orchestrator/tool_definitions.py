@@ -1673,6 +1673,49 @@ STATIC_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_media",
+            "description": (
+                "Make a new picture, or a short video (1-5 s), on the home image box when the user asks for one "
+                '("make me a picture of…", "draw…", "make a video of…", "animate this photo"). It runs in '
+                "the background: a picture takes about a minute, a video about 2 minutes per second. The result "
+                "shows up in the chat inbox. Say it's on its way; never describe it as done."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["picture", "video"]},
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "Your detailed English description from the user's request, in full sentences: the "
+                            "subject, how they look and what they do, the setting, the light, the style or kind of "
+                            "shot. Video: what moves and how the camera moves. From a photo: only what should "
+                            'happen. Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
+                        ),
+                    },
+                    "shape": {
+                        "type": "string",
+                        "enum": ["portrait", "landscape", "square"],
+                        "description": "Default portrait for people, landscape for scenes. Square is pictures only.",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "description": "Video length, default 3.",
+                    },
+                    "from_photo": {
+                        "type": "boolean",
+                        "description": "Video only: start from the photo the user just shared in chat.",
+                    },
+                },
+                "required": ["kind", "prompt"],
+            },
+        },
+    },
 ]
 
 # Expert model tool — added dynamically when enabled
@@ -1752,6 +1795,10 @@ GRIST_TOOL_NAMES: frozenset[str] = frozenset({"spreadsheet"})
 # registered and self-gates. Not in the voice subset (a lookup takes ~1 min).
 RESEARCH_TOOL_NAMES: frozenset[str] = frozenset({"look_it_up"})
 
+# Pictures + videos (media_maker.py) — hidden unless COMFYUI_ENABLED (config.py
+# forces it off on incomplete config); the handler stays registered and self-gates.
+MEDIA_TOOL_NAMES: frozenset[str] = frozenset({"make_media"})
+
 # Assembled tool-list cache. Rebuilt only when the HA tool cache refreshes
 # (every ~5 min) or a feature flag flips — get_all_tools/get_voice_tools are
 # called on every LLM round, including tool-continuation rounds. The cache key
@@ -1775,6 +1822,7 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "PAPERLESS_ENABLED", False),
         getattr(shared, "GRIST_ENABLED", False),
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
+        getattr(shared, "COMFYUI_ENABLED", False),
     )
     if key != _tools_cache_key:
         static = STATIC_TOOLS
@@ -1794,6 +1842,8 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in GRIST_TOOL_NAMES]
         if not getattr(shared, "RESEARCH_HELPER_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in RESEARCH_TOOL_NAMES]
+        if not getattr(shared, "COMFYUI_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in MEDIA_TOOL_NAMES]
         tools = [ha_tool] + static
         if shared.EXPERT_ENABLED and shared.JESS_ADVANCED:
             tools.append(_EXPERT_TOOL)
@@ -1864,6 +1914,10 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         # 27B rollback brain was not measured. ~725 chars of schema. Without
         # it, voice said "I can't look that up" 27/30 times.
         "web_search",
+        # "Make me a picture of…" is a natural spoken ask; the result lands in
+        # the chat inbox + a push, never in the reply. Hidden unless
+        # COMFYUI_ENABLED (filtered from the full list).
+        "make_media",
     }
 )
 

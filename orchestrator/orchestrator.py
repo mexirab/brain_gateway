@@ -622,6 +622,14 @@ async def _shutdown_logic():
         shared.voice_satellite_task = None
         logger.info("[orchestrator] Stopped voice satellite task")
 
+    # make_media watchers: their rows stay queued; the next start resumes them.
+    try:
+        from orchestrator import media_maker
+
+        await media_maker.shutdown()
+    except Exception as e:
+        logger.warning("[MEDIA] Stopping watchers failed: %s", type(e).__name__)
+
     # Stop progressive reply synthesis before the shared HTTP client closes
     # (a producer would otherwise fail on it and log a false chunk_failed).
     from orchestrator import audio_stream
@@ -712,6 +720,20 @@ async def _startup_logic():
         webpush_manager.init()
     except Exception as e:
         logger.error("[WEBPUSH] Startup init failed: %s", type(e).__name__, exc_info=True)
+    if _cfg.comfyui_enabled:
+        # make_media, after Web Push is up (a resumed job may deliver at once):
+        # prune old files, then pick up jobs a restart interrupted. Separate
+        # tries, so a failed prune never skips the resume.
+        from orchestrator import media_maker
+
+        try:
+            await asyncio.to_thread(media_maker.cleanup_old)
+        except Exception as e:
+            logger.error("[MEDIA] Startup prune failed: %s", type(e).__name__, exc_info=True)
+        try:
+            await media_maker.resume_pending()
+        except Exception as e:
+            logger.error("[MEDIA] Startup resume failed: %s", type(e).__name__, exc_info=True)
 
     # Pantry (F-015): a scan mid-vision when the process died can't resume —
     # flip it to failed so the review page offers Retry instead of spinning.
@@ -1442,6 +1464,13 @@ async def _startup_logic():
             inbox.cleanup_old()
         except Exception as e:
             logger.error("[INBOX] Cleanup failed: %s", type(e).__name__, exc_info=True)
+        if _cfg.comfyui_enabled:
+            try:
+                from orchestrator import media_maker
+
+                media_maker.cleanup_old()
+            except Exception as e:
+                logger.error("[MEDIA] Cleanup failed: %s", type(e).__name__, exc_info=True)
         try:
             webpush_manager.prune_stale_subscriptions()
         except Exception as e:

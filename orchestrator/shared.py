@@ -487,6 +487,9 @@ GRIST_ENABLED = settings.grist_enabled
 # Research helper (`look_it_up`) — tool_definitions hides it when off.
 RESEARCH_HELPER_ENABLED = settings.research_helper_enabled
 RESEARCH_CONTEXT7_API_KEY = settings.research_context7_api_key
+# Pictures + videos (`make_media`, media_maker.py) — config.py auto-disables it
+# on incomplete config; tool_definitions hides the tool when it is off.
+COMFYUI_ENABLED = settings.comfyui_enabled
 # Coder box gate (coder_gate.py) — routes answer 404 when off.
 CODER_ENABLED = settings.coder_enabled
 

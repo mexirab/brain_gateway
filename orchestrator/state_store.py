@@ -467,6 +467,22 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_open ON inbox_items(resolved_at, created_at);
 
+-- make_media jobs (orchestrator/media_maker.py): one row per picture/video sent
+-- to ComfyUI. status = queued | done | failed; file = basename in
+-- COMFYUI_MEDIA_DIR once done; error = a short reason code. No prompt text.
+CREATE TABLE IF NOT EXISTS media_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    prompt_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_jobs_status ON media_jobs(status, created_at);
+
 -- Web Push subscriptions (orchestrator/webpush_manager.py), one per device.
 CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     endpoint TEXT PRIMARY KEY,

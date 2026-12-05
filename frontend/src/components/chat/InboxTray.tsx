@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api } from '@/lib/api';
+import MediaCard from '@/components/chat/MediaCard';
 import { INBOX_KEY, useInbox } from '@/lib/hooks';
 import type { InboxItem, InboxResponse } from '@/lib/types';
 
@@ -35,6 +36,7 @@ const MESSAGE_ICONS: Record<string, LucideIcon> = {
   evening_briefing: Moon,
   missed_recap: AlertTriangle,
   self_audit: Activity,
+  media_failed: AlertTriangle,
 };
 
 function iconFor(item: InboxItem): LucideIcon {
@@ -51,11 +53,12 @@ function timeLabel(iso: string): string {
   return d.toDateString() === new Date().toDateString() ? time : `Yesterday ${time}`;
 }
 
-/** Actionable cards (Done/Snooze) first, then informational ones; each group
- *  keeps the server's newest-first order. A long briefing must not push the
- *  07:00 med reminder below the fold. */
+/** Actionable cards (Done/Snooze) first, then informational ones (messages,
+ *  finished pictures / videos); each group keeps the server's newest-first
+ *  order. A long briefing must not push the 07:00 med reminder below the fold. */
 function actionableFirst(items: InboxItem[]): InboxItem[] {
-  return [...items.filter((i) => i.kind !== 'message'), ...items.filter((i) => i.kind === 'message')];
+  const actionable = (i: InboxItem) => i.kind === 'reminder' || i.kind === 'selfcare';
+  return [...items.filter(actionable), ...items.filter((i) => !actionable(i))];
 }
 
 const ERROR_TEXT: Record<string, string> = {
@@ -67,7 +70,8 @@ const ERROR_TEXT: Record<string, string> = {
  * Reminders and self-care nudges waiting for a tap — the dashboard's
  * replacement for the Telegram Done / Snooze buttons. Briefing digests and
  * the missed-reminder recap land here too (kind `message`): read, then
- * "Got it" (dismiss) — there is nothing to log. Shares the `inbox`
+ * "Got it" (dismiss) — there is nothing to log. So do pictures and videos
+ * Jess made (kind `media`, MediaCard). Shares the `inbox`
  * SWR key with the nav badge, so a tap here clears the badge too.
  */
 export default function InboxTray() {
@@ -137,12 +141,24 @@ export default function InboxTray() {
         <p className="text-xs text-content-muted px-1">Can’t load reminders right now.</p>
       )}
       {items.map((item) => {
-        const Icon = iconFor(item);
         const disabled = busy === item.id;
+        if (item.kind === 'media') {
+          return (
+            <MediaCard
+              key={item.id}
+              item={item}
+              timeLabel={timeLabel(item.created_at)}
+              disabled={disabled}
+              btn={btn}
+              onDismiss={() => act(item, 'dismiss')}
+            />
+          );
+        }
+        const Icon = iconFor(item);
         if (item.kind === 'message') {
           // Informational: read, then "Got it". Full-width text with the
           // button below it (where reading ends); long digests clamp.
-          const warn = item.ref === 'missed_recap';
+          const warn = item.ref === 'missed_recap' || item.ref === 'media_failed';
           const open = expanded.has(item.id);
           const long = item.text.length > 220 || item.text.split('\n').length > 4;
           return (

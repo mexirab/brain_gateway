@@ -85,6 +85,8 @@ counts as a write):
   ``create_calendar_event``, ``sleep_mode`` on, ``selfcare_log`` / ``log_meal``
   logging and ``routine_action`` done (a fake "meds taken" stops the meds
   nudge), ``helios_power`` sleep (a hard power cut of the brain's box);
+- makes something that arrives later with a push: ``make_media`` (a picture
+  or video);
 - lists and records: ``shopping_list``, ``add_task`` / ``complete_task`` /
   ``drop_task``, ``pantry``, ``meal_plan``, ``spreadsheet`` writes, and the
   workout writes (``workout_setup``, ``modify_workout``, ``log_set``), whose
@@ -101,7 +103,7 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
 - **request**: the message asks for that kind of change. Each tool needs one
   of its families (memory, reminder, calendar, meds/projects, selfcare,
   do-not-disturb, list, task, kitchen, sheet, focus, bookmark, routine,
-  Helios, workout); ``brain_dump`` needs one per item, from where
+  Helios, workout, media); ``brain_dump`` needs one per item, from where
   ``brain_dump_manager.destination`` will send it (a reminder — category
   reminder, or a task / errand due now or today → reminder; the backlog →
   task, errands also list; anything else → memory), or the words "brain
@@ -384,6 +386,7 @@ CONTEXT = "context"
 ROUTINE = "routine"
 HELIOS = "helios"
 WORKOUT = "workout"
+MEDIA = "media"
 
 
 @dataclass(frozen=True)
@@ -479,6 +482,8 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     ),
     "modify_workout": GatedTool(_fs(WORKOUT)),
     "log_set": GatedTool(_fs(WORKOUT)),
+    # Queues GPU work and a push later; no outside text may start it.
+    "make_media": GatedTool(_fs(MEDIA)),
 }
 
 # Judged on every turn by the URL rule, not by the families.
@@ -1081,6 +1086,11 @@ def _fold(words: str, family: str) -> str:
     return _WORKOUT_FOLD_RE.sub(lambda m: m.group(0).replace(" ", ""), words) if family == WORKOUT else words
 
 
+# Media nouns for the MEDIA phrases (singular or plural).
+_MEDIA_NOUN_RX = (
+    r"(?:picture|pic|image|photo|video|clip|drawing|painting|illustration|artwork|wallpaper|portrait|animation|"
+    r"selfie|gif|cartoon|sketch)s?"
+)
 _FAMILY_PHRASES: Dict[str, re.Pattern] = {
     MEMORY: _rx(
         r"remember",
@@ -1313,6 +1323,32 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
         + r"|\b(?:reps?|\d+ sets?|sets? of|(?:last|next|this|first|final) set|lifted|lifting|worked out|working out|"
         r"\d+ (?:lbs|pounds|kg|kilos)|did \d+|deload)\b"
     ),
+    # Asking for a new picture or video in so many words. Phrases only (no
+    # verb + noun rule): "show me the photos", "log this photo as lunch" and
+    # "make sense of this image" name a photo without asking for one to be
+    # made. A creation verb, a count word, up to three describing words (no
+    # "from" / "of" / "the" … in between: "create an event from this photo",
+    # "make an appointment using the image") and a media noun that isn't part
+    # of another thing ("a video call", "a photo album"): "make me a short
+    # video", "generate a wallpaper". draw / paint / sketch skip their
+    # everyday uses ("draw my blood", "paint a bedroom", "sketch a plan").
+    MEDIA: _rx(
+        r"(?:make|create|generate|render|draw|paint|sketch|imagine)(?: me| us)? "
+        r"(?:a|an|another|some|more|one|two|three|four|five|\d+)(?: (?!(?:from|of|in|on|with|about|for|to|out|into|"
+        r"off|at|by|this|that|the|my|your|his|her|their|its|our|these|those|using|attaching|without)\b)\w+){0,3} "
+        + _MEDIA_NOUN_RX
+        + r"(?! (?:calls?|chats?|meetings?|conferences?|albums?|booths?|frames?|prints?|recordings?|transcripts?|"
+        r"folders?|links?|backups?|editors?|files?)\b)",
+        r"draw (?:me|us|something|(?:a|an|my) (?!(?:blood|bath|conclusion|line|blank|breath|card|crowd|salary|"
+        r"pension|curtains?|straw|winner|comparison|distinction|parallel)\b))",
+        r"paint (?:me|us|something|(?:a|an) (?!(?:room|bedroom|bathroom|kitchen|wall|fence|house|ceiling|door|"
+        r"deck|nail|cabinet)s?\b))",
+        r"sketch (?:me|us|something|(?:a|an) (?!(?:plan|outline|idea|proposal|budget|schedule|draft|roadmap)s?\b))",
+        r"animate",
+        r"turn (?:this|that|the|my|it)(?: \w+){0,2} into (?:a|an)(?: \w+){0,2} "
+        r"(?:video|clip|animation|gif|picture|painting|drawing|cartoon|sketch)",
+        r"bring (?:this|that|the|my|it)(?: \w+){0,2} to life",
+    ),
 }
 
 # Family verbs that are often nouns: they count unless a determiner comes
@@ -1358,6 +1394,8 @@ _FAMILY_WRITE_VERBS: Dict[str, FrozenSet[str]] = {
     MEMORY: _STORAGE_VERBS,
     FOCUS: _terms("start starting begin kick run set"),
     HELIOS: _terms("sleep shutdown hibernate suspend unplug"),
+    # None: only the MEDIA phrases count (see _FAMILY_PHRASES).
+    MEDIA: frozenset(),
 }
 _DETERMINERS = _terms(
     "a an the my your our his her their its this that these those any some every each new last latest recent one"
@@ -1400,6 +1438,10 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     WORKOUT: _terms(
         "workout workouts exercise exercises rep reps program location locations gym equipment bench dumbbell "
         "dumbbells barbell barbells machine machines squat squats deadlift deadlifts curl curls press"
+    ),
+    MEDIA: _terms(
+        "picture pictures pic pics image images photo photos video videos clip clips drawing drawings painting "
+        "paintings illustration illustrations artwork wallpaper wallpapers portrait portraits animation selfie gif"
     ),
 }
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {

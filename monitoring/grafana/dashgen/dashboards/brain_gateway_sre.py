@@ -1617,6 +1617,48 @@ def build() -> dict:
     row, y = grid_row(research_row, y, heights=[8, 8, 8])
     panels.extend(row)
 
+    # ------------------------------------------------- Pictures + Videos (make_media)
+    # make_media (media_maker.py, off by default): ComfyUI on the GPU box draws
+    # them; a watcher collects the file and posts an inbox card. Refusals before
+    # the box (busy / no_photo / unsafe / invalid / off) count here too: the
+    # tool returns them as text. Duration includes the wait in ComfyUI's queue,
+    # which other apps share.
+    r, y = row_divider("Pictures + Videos (make_media)", y)
+    panels.append(r)
+    media_row = [
+        timeseries(
+            "Jobs by Kind / Outcome (24h)",
+            [("sum by (kind, outcome) (increase(bgw_media_jobs_total[24h])) > 0", "{{kind}} {{outcome}}")],
+            unit="none",
+            description=(
+                "started/done = jobs; timeout/lost/error/bad_file = a started job that failed; "
+                "unreachable/rejected/rejected_models = ComfyUI didn't take it (rejected_models: a model file "
+                "named in .env is missing on the box); busy/no_photo/unsafe/invalid/off = refused before the "
+                "box. No data = COMFYUI_ENABLED is off or nothing was asked for."
+            ),
+        ),
+        timeseries(
+            "Queue → Stored p50 / p95 (24h)",
+            [
+                (
+                    "histogram_quantile(0.5, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+                    "{{kind}} p50",
+                ),
+                (
+                    "histogram_quantile(0.95, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+                    "{{kind}} p95",
+                ),
+            ],
+            unit="s",
+            description=(
+                "Measured on the 3090 with an idle queue: picture ~1 min, video 1 s ~2 min, 5 s ~11 min. "
+                "Deadlines: picture 20 min, video 60 min (then outcome=timeout)."
+            ),
+        ),
+    ]
+    row, y = grid_row(media_row, y, heights=[8, 8])
+    panels.extend(row)
+
     # ------------------------------------------------- Coder Box (jess-coder)
     # Sandboxed Qwen Code boxes (docs/CODER.md, off by default) reach the brain
     # only through the coder gate (coder_gate.py). Chat goes first: wait = time a

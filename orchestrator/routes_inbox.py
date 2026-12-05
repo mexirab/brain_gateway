@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 _VIA = "dashboard"
 
 
@@ -52,8 +52,8 @@ async def inbox_done(item_id: str):
     if err:
         return err
 
-    if item["kind"] == "message":
-        # Informational card: nothing to log — the tray only offers Dismiss.
+    if item["kind"] in ("message", "media"):
+        # Informational card / finished picture: nothing to log — Dismiss only.
         return JSONResponse({"ok": False, "error": "not_actionable"}, status_code=400)
 
     if item["kind"] == "reminder":
