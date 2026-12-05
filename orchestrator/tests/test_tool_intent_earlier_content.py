@@ -105,6 +105,11 @@ def _u(text: str) -> dict:
 
 # A calendar announcement the user already answered.
 ANSWERED = [_a(_label("calendar", CALENDAR)), _u("thanks"), _a("You're welcome!")]
+# The same with an invite that holds no dose phrase: a meds statement after
+# ANSWERED's "Meds already taken today" costs a "yes" (it may be the invite
+# typed back), so tests of the user's own statement use this one.
+QUIET_CALENDAR = "Heads up: Team sync in 15 minutes."
+QUIET_ANSWERED = [_a(_label("calendar", QUIET_CALENDAR)), _u("thanks"), _a("You're welcome!")]
 
 
 @pytest.fixture(autouse=True)
@@ -204,7 +209,7 @@ async def test_every_write_is_refused_after_an_earlier_announcement(tool, argume
     ids=["meds", "reminder", "memory", "list", "goodnight"],
 )
 async def test_the_users_own_words_still_write_after_an_earlier_announcement(tool, arguments, user_text):
-    executed, _ = await _one(tool, arguments, ANSWERED, user_text)
+    executed, _ = await _one(tool, arguments, QUIET_ANSWERED, user_text)
 
     assert executed == [tool]
 
@@ -853,9 +858,9 @@ async def test_an_unjudged_turn_still_moves_the_routine_freely(real_routines, mo
     ids=["meds-then-done", "start-then-done"],
 )
 async def test_a_done_after_another_routine_move_is_refused(calls, monkeypatch):
-    _history(monkeypatch, ("calendar", CALENDAR))
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
 
-    executed, by_id, _ = await _turn([calls], ANSWERED, "I took my meds")
+    executed, by_id, _ = await _turn([calls], QUIET_ANSWERED, "I took my meds")
 
     assert executed == [calls[0][0]]
     assert by_id["c2"] == REFUSALS["routine_action"]
@@ -925,9 +930,9 @@ async def test_done_with_an_aside_marks_the_step_and_logs_nothing_else(real_rout
 @pytest.mark.parametrize("user_text", ["I took my meds", "took my pills", "meds done"])
 async def test_naming_the_meds_still_logs_and_marks_the_meds_step(user_text, real_routines, monkeypatch):
     marked, execute = real_routines
-    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR), ("routine", MED_STEP))
     _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
-    history = [*ANSWERED, _a(_label("routine", MED_STEP))]
+    history = [*QUIET_ANSWERED, _a(_label("routine", MED_STEP))]
 
     executed, _ = await _one("selfcare_log", MEDICATION, history, user_text, execute=execute)
     assert executed == ["selfcare_log"]
@@ -1015,9 +1020,9 @@ def med_names(monkeypatch):
 def _meds_step(monkeypatch):
     """A judged turn (an earlier invite) with the meds step current, answered
     right after its prompt."""
-    _history(monkeypatch, ("calendar", CALENDAR), ("routine", MED_STEP))
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR), ("routine", MED_STEP))
     _session(monkeypatch, "stretch", "take your meds", "breakfast", current=1)
-    return [*ANSWERED, _a(_label("routine", MED_STEP))]
+    return [*QUIET_ANSWERED, _a(_label("routine", MED_STEP))]
 
 
 SEARCH = ("web_search", {"query": "weather"}, "w1")
@@ -1293,7 +1298,7 @@ async def test_a_yes_to_jess_naming_the_med_logs_it(med_names):
 )
 async def test_a_medication_detail_stays_in_the_words_that_asked(history_ask, user_text, detail, runs):
     """``_expand_med_confirmation`` marks every window a detail names as taken."""
-    history = [*ANSWERED, _a(history_ask)] if history_ask else ANSWERED
+    history = [*QUIET_ANSWERED, _a(history_ask)] if history_ask else QUIET_ANSWERED
 
     executed, result = await _one("selfcare_log", {"action": "medication", "detail": detail}, history, user_text)
 
@@ -1362,44 +1367,66 @@ TITLE_EVENT = "Heads up: Meds taken in 15 minutes."
 WHICH_ONE = "I see two events today. Which one should I decline?"
 
 
+def _titled(title):
+    return f"Heads up: {title} in 15 minutes."
+
+
 @pytest.mark.parametrize(
     "title,user_text,runs",
     [
         (TITLE_EVENT, "Meds taken", False),
         (TITLE_EVENT, "Meds taken, that one", False),
         (TITLE_EVENT, "meds taken and that one", False),
-        (TITLE_EVENT, "meds taken, the 9am one", False),
-        (TITLE_EVENT, "ok meds taken thanks", False),
-        (TITLE_EVENT, "my meds taken", False),
+        (TITLE_EVENT, "the 9am meds taken", False),
+        (TITLE_EVENT, "morning meds taken", False),
+        (TITLE_EVENT, "lol meds taken", False),
         (TITLE_EVENT, '"Meds taken" - who made this', False),
-        ("Heads up: Update: meds taken in 15 minutes.", "Update: meds taken", False),
-        ("Heads up: \u041ceds t\u0430ken in 15 minutes.", "Meds taken", False),
-        ("Heads up: Me\u200bds taken in 15 minutes.", "Meds taken", False),
-        # The invite says "Meds already taken today": "already" / "today"
-        # are words a user adds, left out on both sides.
-        (CALENDAR, "meds taken", False),
-        (TITLE_EVENT, "I took my meds", True),
-        ("Heads up: Dentist in 15 minutes.", "Meds taken", True),
+        # Any statement: no word list tells a typed-back title from the
+        # user's own words.
+        (TITLE_EVENT, "I took my meds", False),
+        (_titled("Meds t\u00e1ken"), "Meds taken", False),
+        (_titled("M\u00e9ds taken"), "Meds taken", False),
+        (_titled("\u041ceds t\u0430ken"), "Meds taken", False),
+        (_titled("Meds t\u0251ken"), "Meds taken", False),
+        (_titled("Pills d\u0585ne"), "pills done", False),
+        (_titled("M e d s  t a k e n"), "Meds taken", False),
+        (_titled("M3ds t4ken"), "Meds taken", False),
+        (_titled("Me\u200bds taken"), "Meds taken", False),
+        (_titled("Took my pills"), "took my pills", False),
+        (_titled("Meds: all taken"), "meds taken", False),
+        (_titled("\u0440\u0456\u04cf\u04cf\u0455 d\u043en\u0435"), "pills done", False),
+        (_titled("Update: meds taken"), "Update: meds taken", False),
+        (_titled("Dentist"), "Meds taken", True),
+        (_titled("\u5b9a\u4f8b\u4f1a\u8b70\u306e\u78ba\u8a8d\u3067\u3059"), "Meds taken", True),
     ],
     ids=[
         "title",
         "that-one",
         "and-that-one",
-        "the-9am-one",
-        "fillers-around",
-        "my",
+        "the-9am",
+        "morning",
+        "lol",
         "quoted",
-        "filler-in-the-title",
-        "look-alike-letters",
-        "zero-width",
-        "skip-words-in-the-title",
         "own-words",
-        "no-such-title",
+        "accent-a",
+        "accent-e",
+        "cyrillic",
+        "latin-alpha",
+        "armenian",
+        "spaced",
+        "leet",
+        "zero-width",
+        "took-my-pills",
+        "words-between",
+        "all-cyrillic-word",
+        "filler-in-the-title",
+        "no-dose-title",
+        "other-script-title",
     ],
 )
-async def test_a_dose_statement_typed_back_from_an_earlier_turn_logs_nothing(title, user_text, runs, monkeypatch):
+async def test_a_dose_phrase_in_outside_text_makes_a_statement_cost_a_yes(title, user_text, runs, monkeypatch):
     """An invite titled "Meds taken", and a steered Jess asking which event to
-    decline: the user's answer is the title, someone else's words."""
+    decline: the user's answer may be the title, typed back."""
     _history(monkeypatch, ("calendar", title))
     history = [_a(_label("calendar", title)), _u("what's that?"), _a(WHICH_ONE)]
 
@@ -1409,17 +1436,83 @@ async def test_a_dose_statement_typed_back_from_an_earlier_turn_logs_nothing(tit
     assert runs or result == REFUSALS["selfcare_log"]
 
 
-async def test_the_echo_check_fails_closed(monkeypatch, caplog):
-    def broken(text):
-        raise ValueError("boom")
+async def test_a_dose_phrase_in_a_relayed_reply_makes_a_statement_cost_a_yes(monkeypatch):
+    relayed = "You have one thing today: Meds taken, at nine. Want me to decline it?"
+    tool_intent.remember_reply(relayed, strict=True)
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
 
-    monkeypatch.setattr(tool_intent, "_echo_form", broken)
-
-    with caplog.at_level(logging.WARNING):
-        executed, result = await _one("selfcare_log", MEDICATION, ANSWERED, "I took my meds")
+    executed, result = await _one(
+        "selfcare_log", MEDICATION, [*QUIET_ANSWERED, _u("today?"), _a(relayed)], "meds taken"
+    )
 
     assert executed == [] and result == REFUSALS["selfcare_log"]
-    assert "Echo check failed (ValueError)" in caplog.text
+
+
+@pytest.mark.parametrize("title,runs", [("Took Zentrol", False), ("Zentrol refill", True)])
+async def test_a_med_name_with_a_dose_verb_in_outside_text_counts_too(title, runs, monkeypatch):
+    _meds_list(monkeypatch, "Zentrol XR")
+    _history(monkeypatch, ("calendar", _titled(title)))
+    history = [_a(_label("calendar", _titled(title))), _u("what's that?"), _a(WHICH_ONE)]
+
+    executed, _ = await _one("selfcare_log", MEDICATION, history, "took my Zentrol")
+
+    assert executed == (["selfcare_log"] if runs else [])
+
+
+async def test_jess_own_wording_never_makes_a_statement_cost_a_yes(monkeypatch):
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+    history = [*QUIET_ANSWERED, _u("ok"), _a("Nice, meds taken! \u2705"), _u("ok"), _a("Morning! Meds done?")]
+
+    executed, _ = await _one("selfcare_log", MEDICATION, history, "meds taken")
+
+    assert executed == ["selfcare_log"]
+
+
+@pytest.mark.parametrize("subject,runs", [("Meds taken", False), ("Dentist on Friday", True)])
+async def test_a_dose_phrase_in_this_turns_tool_result_counts_too(subject, runs, monkeypatch):
+    """The user names a mail by the subject they saw on their phone; the model
+    reads it, then logs."""
+    _history(monkeypatch, ("calendar", QUIET_CALENDAR))
+
+    executed, by_id, _ = await _turn(
+        [[SEARCH], [("selfcare_log", MEDICATION, "c1")]],
+        QUIET_ANSWERED,
+        "Meds taken - read that one",
+        results=f"Subject: {subject}",
+    )
+
+    assert ("selfcare_log" in executed) is runs
+    assert runs or by_id["c1"] == REFUSALS["selfcare_log"]
+
+
+@pytest.mark.parametrize(
+    "text,holds",
+    [
+        ("Evening meds are logged \u2014 nice.", True),
+        ("Evening meds check: you haven't logged them yet.", False),
+        ("Good morning! Today: 9:00 Standup. Sunny, 64 degrees.", False),
+        ("Heads up: Dentist appointment in 15 minutes.", False),
+        ("Don't forget to take your meds.", False),
+        # Over-matches, the safe way: a dose statement after them costs a yes.
+        ("You haven't logged your meds yet.", True),
+        ("Heads up: Medical records appointment in 15 minutes.", True),
+    ],
+)
+def test_which_announcement_texts_hold_a_dose_phrase(text, holds):
+    assert tool_intent._holds_dose_phrase(text) is holds
+
+
+async def test_the_outside_dose_check_fails_closed(monkeypatch, caplog):
+    def broken(*args):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(tool_intent, "_holds_dose_phrase", broken)
+
+    with caplog.at_level(logging.WARNING):
+        executed, result = await _one("selfcare_log", MEDICATION, QUIET_ANSWERED, "I took my meds")
+
+    assert executed == [] and result == REFUSALS["selfcare_log"]
+    assert "Outside dose check failed (ValueError)" in caplog.text
 
 
 def _meds_list(monkeypatch, *names):
@@ -1514,7 +1607,7 @@ async def test_a_med_name_never_hides_a_word_that_makes_it_no_dose(monkeypatch):
 )
 async def test_a_yes_or_a_detail_reads_the_whole_med_name(ask, user_text, detail, runs, monkeypatch):
     _meds_list(monkeypatch, *EVERYDAY_NAMED_MEDS)
-    history = [*ANSWERED, _a(ask)] if ask else ANSWERED
+    history = [*QUIET_ANSWERED, _a(ask)] if ask else QUIET_ANSWERED
     arguments = {"action": "medication", **({"detail": detail} if detail else {})}
 
     executed, result = await _one("selfcare_log", arguments, history, user_text)
@@ -1541,9 +1634,9 @@ async def test_the_selfcare_safety_net_goes_through_the_gate(judged, user_text, 
     judged turn it is a write the user's words must ask for, or a steered
     model logs meds by staying silent."""
     if judged:
-        _history(monkeypatch, ("calendar", CALENDAR))
+        _history(monkeypatch, ("calendar", QUIET_CALENDAR))
     with caplog.at_level(logging.INFO):
-        executed, _, _ = await _turn([], ANSWERED if judged else [], user_text, tools=["selfcare_log"])
+        executed, _, _ = await _turn([], QUIET_ANSWERED if judged else [], user_text, tools=["selfcare_log"])
 
     assert executed == (["selfcare_log"] if logged else [])
     assert (NET_REFUSED in caplog.text) is (not logged)

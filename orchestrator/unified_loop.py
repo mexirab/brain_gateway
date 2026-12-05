@@ -1333,6 +1333,12 @@ async def run_unified_tool_loop(
             tool_results = [await _run_one(*pc) for pc in parsed_calls]
         if any(pc[3] is None and pc[1] not in TRUSTED_RESULT_TOOLS for pc in parsed_calls):
             untrusted_seen = True
+        # A dose phrase in an outside result this turn makes the user's own
+        # dose statement cost a "yes" in later rounds (the user may have typed
+        # back a subject they saw elsewhere).
+        for pc, (_cid, _name, result) in zip(parsed_calls, tool_results, strict=True):
+            if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
+                tool_turn.note_outside_text(result)
         if not write_untrusted:
             for pc in parsed_calls:
                 if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:

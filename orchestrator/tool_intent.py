@@ -176,10 +176,11 @@ limits:
   a "done" to another question, "yes, this morning", "brushed my teeth,
   took my meds" or a yes to an offer worded another way ("Want me to log
   your Zentrol?") cost a "yes"; so do a plan or habit ("let me shower and
-  log my meds"), a quote ("Decline the meeting: pills taken"), and a
-  statement whose words an earlier turn of Jess's holds (a title she read
-  out, typed back: "Which one should I decline?" — "Meds taken"; also
-  "meds taken" after Jess herself said "meds taken"). Negation
+  log my meds"), a quote ("Decline the meeting: pills taken"), and any
+  statement once outside text in play — an outside announcement or strict
+  reply in the history, an outside tool result this turn — holds a dose
+  phrase (a title typed back: "Which one should I decline?" — "Meds taken,
+  that one"; also after the evening briefing's "Evening meds are logged"). Negation
   is parsed for medication only ("no lunch yet" names the meal).
   ``log_meal`` isn't narrowed (it logs a meal, never meds, and a photo's
   "log this" must keep working). The loop's own safety net
@@ -694,20 +695,84 @@ _MEDS_LEAD_RE = re.compile(
     r"good morning|morning|good evening|evening|thanks|thank you|i did|i have|already did|done|all done|"
     r"btw|ps|ugh|yay|lol|haha) ?)+"
 )
-# The echo check (``TurnIntent._echoes_earlier_turn``): a statement typed back
-# from a turn Jess said earlier is someone else's words. Both sides are read
-# with look-alike letters folded, the words a user adds around a title they
-# type back left out, and the rest — letters and digits only, so zero-width
-# characters and punctuation go too — run together.
-_ECHO_SKIP = _terms(
-    "ok okay yes yeah yep yup so well alright hey hi hello jess fyi update btw please i my the just already "
-    "finally have ve ive also thanks thank you now today too"
-)
-_ECHO_LOOKALIKES = str.maketrans(
+# Outside text in play that holds a dose phrase ("Meds taken", "took my
+# pills"; ``TurnIntent.doses_in_outside_text``) makes the user's own dose
+# statement cost a "yes": they may be typing that text back ("Which one
+# should I decline?" — "Meds taken, that one"), and no word list tells a
+# typed-back title from the user's words. The text is read run together
+# (no spaces, punctuation or zero-width characters), accents stripped,
+# look-alike letters and leet digits folded, and any other letter standing
+# for any letter, so neither spelling nor spacing hides the phrase: a meds
+# word and a dose verb a few characters apart, either way round.
+_LOOKALIKES = str.maketrans(
     "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455\u0501\u04bb"
     "\u03b1\u03b2\u03b5\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9",
     "abekmhopctyxijsdhabeikuvoptuxw",
 )
+_LEET = str.maketrans("013457@$", "oieastas")
+_ANY_LETTER = "#"
+_OUTSIDE_MAX_CHARS = 20_000
+_DOSE_MEDS_WORDS = (
+    "meds",
+    "med",
+    "medications",
+    "medication",
+    "medicines",
+    "medicine",
+    "pills",
+    "pill",
+    "doses",
+    "dose",
+)
+_DOSE_VERBS = ("swallowed", "completed", "finished", "logged", "taken", "record", "took", "done", "mark", "had", "log")
+
+
+def _any_letter(word: str) -> str:
+    """``word`` as a pattern where each letter may also be ``_ANY_LETTER``."""
+    return "".join(f"[{c}{_ANY_LETTER}]" if c.isalpha() else re.escape(c) for c in word)
+
+
+def _dose_phrase_re(med_words: Sequence[str]) -> re.Pattern:
+    meds = "|".join(_any_letter(w) for w in sorted({*_DOSE_MEDS_WORDS, *med_words}, key=len, reverse=True))
+    verbs = "|".join(_any_letter(w) for w in _DOSE_VERBS)
+    return re.compile(rf"(?=(?P<m1>{meds}).{{0,10}}(?P<v1>{verbs})|(?P<v2>{verbs}).{{0,14}}(?P<m2>{meds}))")
+
+
+_DOSE_PHRASE_RE = _dose_phrase_re(())
+
+
+def _fold_outside(text: str) -> str:
+    """``text`` read run together for ``_dose_phrase_re``: letters and digits
+    only, lowercase, accents stripped, look-alikes folded, any other letter
+    ``_ANY_LETTER``; "@" and "$" kept for the leet reading."""
+    out: List[str] = []
+    for ch in unicodedata.normalize("NFKD", text[:_OUTSIDE_MAX_CHARS]).lower():
+        if ch.isascii():
+            if ch.isalnum() or ch in "@$":
+                out.append(ch)
+        else:
+            # NFKD left an accent as its own mark, which isn't a letter.
+            ch = ch.translate(_LOOKALIKES)
+            if ch.isascii():
+                out.append(ch)
+            elif ch.isalpha():
+                out.append(_ANY_LETTER)
+    return "".join(out)
+
+
+def _holds_dose_phrase(text: str, pattern: re.Pattern = _DOSE_PHRASE_RE) -> bool:
+    """A meds word and a dose verb a few characters apart in ``text``
+    (``_fold_outside``, read with and without leet digits), mostly real
+    letters: a run of other scripts' letters alone never matches."""
+    folded = _fold_outside(text)
+    for reading in (folded.replace("@", "").replace("$", ""), folded.translate(_LEET)):
+        for match in pattern.finditer(reading):
+            words = [g for g in match.groups() if g]
+            if all(2 * w.count(_ANY_LETTER) <= len(w) for w in words):
+                return True
+    return False
+
+
 _MEDS_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?\n]+|\s[-–—]\s")
 _MEDS_JOIN_SPLIT_RE = re.compile(r"\b(?:and|then|but|plus)\b")
 # "Zentrol XR med" reads "medname med": one med, a meds word.
@@ -767,12 +832,6 @@ def _med_name_word(token: str) -> str:
     """A name word as a pattern; a meds word in either number ("Water pill"
     matches "water pills")."""
     return re.escape(token.rstrip("s")) + "s?" if _MEDS_WORD_RE.fullmatch(token) else re.escape(token)
-
-
-def _echo_form(text: str) -> str:
-    """``text`` as the echo check compares it ("Мeds: taken!" → "medstaken")."""
-    text = unicodedata.normalize("NFKC", text).lower().translate(_ECHO_LOOKALIKES)
-    return "".join(w for w in re.sub(r"[^a-z0-9]+", " ", text).split() if w not in _ECHO_SKIP)
 
 
 def _collapse_meds_run(match: re.Match[str]) -> str:
@@ -1749,7 +1808,9 @@ class TurnIntent:
         self._ack_action: Optional[str] = None
         self._ack_words: Set[str] = set()
         self._med_names: Optional[Tuple[_MedName, ...]] = None
-        self._echo_text: Optional[str] = None
+        self._outside_doses: Optional[bool] = None
+        # Outside tool results this turn (``note_outside_text``).
+        self._outside_texts: List[str] = []
         # The sentences of Jess's question a medication yes answered.
         self._meds_ask: List[str] = []
         self._words: Optional[str] = None
@@ -1941,8 +2002,9 @@ class TurnIntent:
 
     def meds_via(self, step_answer: bool = False) -> Optional[str]:
         """How a medication write on a judged turn is asked for: "request"
-        when the message's first clause states the dose (``_states_meds``) in
-        words no earlier turn of Jess's holds (``_echoes_earlier_turn``) or, with
+        when the message's first clause states the dose (``_states_meds``)
+        and no outside text in play holds a dose phrase
+        (``doses_in_outside_text``) or, with
         ``step_answer`` (the meds step is the current one), the whole message
         is a done-answer right after the routine's own prompt or nudge for
         that step; "confirmed" when a bare yes (or a done-answer) answers
@@ -1963,8 +2025,7 @@ class TurnIntent:
         done_answer = bool(_MEDS_STEP_ANSWER_RE.fullmatch(words) or _ACK_RE.fullmatch(words))
         if step_answer and done_answer and self._follows_step_prompt():
             return "request"
-        stated = _states_meds(lowered, names)
-        if stated is not None and not self._echoes_earlier_turn(stated):
+        if _states_meds(lowered, names) is not None and not self.doses_in_outside_text():
             return "request"
         yes = is_affirmative(self._user_text) or done_answer or bool(_MEDS_DID_RE.fullmatch(words))
         if yes and self._asked_about_meds(names):
@@ -2000,23 +2061,40 @@ class TurnIntent:
                 self._med_names = ()
         return self._med_names
 
-    def _echoes_earlier_turn(self, stated: str) -> bool:
-        """The user's statement of the dose is typed back from a turn Jess
-        said earlier (``_echo_form``): a title she read out or relayed
-        ("Which event should I decline?" — "Meds taken, that one"). The
-        attacker picks the title's words, so a dose statement in them is
-        never the user's own. An error counts as an echo."""
-        try:
-            needle = _echo_form(stated)
-            if not needle:
-                return True
-            if self._echo_text is None:
-                turns = (*self._assistant_earlier, *self._run_replies, self._assistant_before)
-                self._echo_text = "\n".join(_echo_form(t) for t in turns if isinstance(t, str))
-            return needle in self._echo_text
-        except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
-            logger.warning("[TOOL-INTENT] Echo check failed (%s) — granting nothing", type(e).__name__)
-            return True
+    def note_outside_text(self, text: object) -> None:
+        """A result of a tool outside ``TRUSTED_RESULT_TOOLS`` this turn: text
+        ``doses_in_outside_text`` reads before a later round's calls."""
+        if isinstance(text, str) and text:
+            self._outside_texts.append(text)
+            if self._outside_doses is False:
+                self._outside_doses = None
+
+    def doses_in_outside_text(self) -> bool:
+        """Text in play that may carry someone else's words holds a dose
+        phrase (``_holds_dose_phrase``, the user's med names counted): an
+        outside announcement or a strict reply in the history, or an outside
+        tool result this turn. Then a statement of the dose may be that text
+        typed back, so it costs a "yes". Jess's own replies aren't read. An
+        error counts as a dose phrase."""
+        if self._outside_doses is None:
+            try:
+                names = [w for n in self._medication_names() for w in n.required if not _MEDS_WORD_RE.fullmatch(w)]
+                pattern = _dose_phrase_re(names) if names else _DOSE_PHRASE_RE
+                turns = [
+                    t
+                    for t in (*self._assistant_earlier, *self._run_replies, self._assistant_before)
+                    if isinstance(t, str) and t.strip()
+                ]
+                outside = [
+                    t
+                    for t in turns
+                    if outside_label(t) or is_strict_reply(t) or not self._reader.types(t) <= TRUSTED_ANNOUNCEMENT_TYPES
+                ]
+                self._outside_doses = any(_holds_dose_phrase(t, pattern) for t in (*outside, *self._outside_texts))
+            except Exception as e:  # noqa: BLE001 — a gate bug must not fail the chat turn
+                logger.warning("[TOOL-INTENT] Outside dose check failed (%s) — granting nothing", type(e).__name__)
+                self._outside_doses = True
+        return self._outside_doses
 
     def _asked_about_meds(self, names: Tuple[_MedName, ...]) -> bool:
         """Jess's closing question is, word for word, an offer to log or mark

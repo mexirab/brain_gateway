@@ -183,12 +183,21 @@ async def test_an_ack_after_a_med_reminder_still_logs(kind, text, user_text, mon
     assert executed == ["selfcare_log"]
 
 
-async def test_the_users_own_words_still_log_after_a_calendar_announcement():
+@pytest.mark.parametrize(
+    "calendar,runs",
+    [
+        ("Heads up: Team sync in 15 minutes.", True),
+        # The invite holds a dose phrase: the statement may be it, typed back.
+        (CALENDAR, False),
+    ],
+    ids=["quiet-invite", "dose-phrase-invite"],
+)
+async def test_the_users_own_words_still_log_after_a_calendar_announcement(calendar, runs):
     executed, _ = await _turn(
-        "selfcare_log", {"action": "medication"}, [_label("calendar", CALENDAR)], "I took my meds"
+        "selfcare_log", {"action": "medication"}, [_label("calendar", calendar)], "I took my meds"
     )
 
-    assert executed == ["selfcare_log"]
+    assert executed == (["selfcare_log"] if runs else [])
 
 
 def _routine_step(*, event=None, first=False):
