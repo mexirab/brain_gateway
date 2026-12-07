@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
+
+Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.
+
+### Why
+
+The owner has ComfyUI on Saturn's RTX 3090 (Qwen-Image 2.1 pictures, Wan 2.2 5B videos) and asked for Jess to use it: "make me a picture of…", "animate this photo".
+
+### What
+
+- `orchestrator/media_maker.py`: fixed ComfyUI graphs (the model writes only the prompt, shape, length and "from the shared photo"), async jobs (`media_jobs` table, one watcher task per job, resumed after a restart), files kept on Jupiter under Jess's own ids for `COMFYUI_KEEP_DAYS` (7). Reaches the box over Tailscale Serve with an IP pin + SNI (`COMFYUI_CONNECT_IP`), no proxy/CA from the environment.
+- Delivery: inbox card kind `media` + Web Push; failures post a `media_failed` message card. `GET /api/media/{id}` (`routes_media.py`, `no-store`). Dashboard `MediaCard`: thumbnail, full-size modal, Save via the share sheet on a phone.
+- Safety: write gate family `media` (phrases only, so read verbs + "photo" don't open it after untrusted content); content screen on the Unicode-normalized prompt (young + sexual or clothes coming off → refused, young or from a photo → no LoRA + nudity negatives; a backstop word list, English plus a few CJK terms); PNG text chunks dropped and MP4 metadata boxes blanked so the kept file carries no prompt; jobs deleted from ComfyUI's `/history` once collected; start photos re-encoded (EXIF/GPS dropped, ≤1280 px); the prune works from the job rows, so it never deletes a file Jess didn't write; start photos over 50 Mpx aren't decoded; a stalled download is retried until the deadline.
+- Metrics `bgw_media_jobs_total{kind,outcome}`, `bgw_media_job_duration_seconds{kind}`; Grafana row "Pictures + Videos (make_media)"; no alert. `generated_media/` excluded from backups.
+
+### Upgrade
+
+Nothing unless you turn it on: model files on the box, `COMFYUI_*` in `.env`, `docker compose up -d --force-recreate orchestrator`. Recommended on the box: `--disable-metadata` and a prune timer for `output/jess` + `input/jess`. Steps: `docs/PICTURES_AND_VIDEOS.md`.
+
+### Files
+
+`orchestrator/media_maker.py`, `routes_media.py`, `api_routes.py`, `config.py`, `shared.py`, `metrics.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `state_store.py`, `tool_definitions.py`, `tool_handlers.py`, `tool_intent.py`, `ha_intent.py`, `service_registry.py`, `orchestrator.py`, `tests/test_media_maker.py`; `scripts/backup_state.py`; `frontend/src/components/chat/MediaCard.tsx` (+ test), `InboxTray.tsx`, `components/ui/Modal.tsx`, `lib/api.ts`, `lib/types.ts`, `lib/constants.ts`; `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ JSON); `.env.example`; docs: `docs/PICTURES_AND_VIDEOS.md` (new), `CLAUDE.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/FRONTEND.md`, `docs/BACKUP.md`, `docs/PRIVACY.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `monitoring/README.md`.
+
+---
+
 ## [Unreleased] — Write-tool gate: earlier outside text keeps a turn strict (2026-12-04)
 
 Branch `claude/tool-gate-earlier-outside-content` (#210), on top of #204 (merged; it carries the routine entry below and the one under it). Closes the paths the security review of that branch found, which need one or two extra user turns.

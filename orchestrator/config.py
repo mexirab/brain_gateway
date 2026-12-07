@@ -661,6 +661,32 @@ class Settings(BaseSettings):
     # without one at a low rate limit.
     research_context7_api_key: str = ""
 
+    # -- Pictures + short videos (media_maker.py, `make_media` tool) ---------------
+    # ComfyUI on another box draws them from fixed graphs; the model fills in only
+    # the prompt, shape and length. Default off. docs/PICTURES_AND_VIDEOS.md.
+    comfyui_enabled: bool = False
+    # e.g. https://<box>.<tailnet>.ts.net:8188 (ComfyUI has no login: tailnet only)
+    comfyui_url: str = ""
+    # Optional: connect to this IP instead of resolving the URL's host name
+    # (containers can't resolve Tailscale MagicDNS names). TLS still checks the
+    # certificate against the URL's host name.
+    comfyui_connect_ip: str = ""
+    # Picture graph = Qwen-Image 2.1 family; this is the diffusion model file in
+    # ComfyUI's models/diffusion_models. Empty = no pictures.
+    comfyui_picture_model: str = ""
+    # Optional LoRA in models/loras, applied to every picture at this strength.
+    comfyui_picture_lora: str = ""
+    comfyui_picture_lora_strength: float = 1.0
+    # Video graph = Wan 2.2 TI2V 5B (Comfy-Org repackaged files). Empty = no videos.
+    comfyui_video_model: str = "wan2.2_ti2v_5B_fp16.safetensors"
+    # Jobs waiting at once; one more is refused with "wait for the others".
+    comfyui_max_pending: int = 3
+    # Finished files, served to the dashboard by /api/media/{id}; pruned after
+    # comfyui_keep_days. The inbox card is gone after 24 h and nothing else
+    # shows a file, so a week is plenty (Save keeps one on the phone).
+    comfyui_media_dir: str = "/app/data/generated_media"
+    comfyui_keep_days: int = 7
+
     # -- Coder box gate (coder_gate.py, docs/internal/CODER_PLAN.md) --------------
     # Model access for sandboxed Qwen Code boxes on coder-net. Off = the gate's
     # routes answer 404; the coder-net guard in BearerAuthMiddleware stays on.
@@ -1308,6 +1334,72 @@ class Settings(BaseSettings):
                 "[CONFIG] GRIST_ENABLED=true but %s; disabling the spreadsheet tool.", problem
             )
             object.__setattr__(self, "grist_enabled", False)
+        return self
+
+    @model_validator(mode="after")
+    def validate_comfyui_config(self) -> "Settings":
+        """Auto-disable `make_media` on incomplete ComfyUI config and clamp its
+        knobs. Loud error log, never raises (same rule as Grist / Paperless)."""
+        import ipaddress
+        import logging
+        import math
+
+        log = logging.getLogger(__name__)
+        object.__setattr__(self, "comfyui_max_pending", min(max(self.comfyui_max_pending, 1), 10))
+        object.__setattr__(self, "comfyui_keep_days", min(max(self.comfyui_keep_days, 1), 3650))
+        strength = self.comfyui_picture_lora_strength
+        if not math.isfinite(strength):
+            log.error("[CONFIG] COMFYUI_PICTURE_LORA_STRENGTH is not a finite number; using 1.0.")
+            strength = 1.0
+        object.__setattr__(self, "comfyui_picture_lora_strength", min(max(strength, -5.0), 5.0))
+        if not self.comfyui_enabled:
+            return self
+
+        import os.path
+        from pathlib import PurePosixPath
+
+        import httpx
+
+        try:
+            url = httpx.URL(self.comfyui_url) if self.comfyui_url else None
+        except (httpx.InvalidURL, ValueError, TypeError):
+            url = None
+        media_raw = os.path.normpath(self.comfyui_media_dir or ".")
+        if media_raw.startswith("/"):
+            media_raw = "/" + media_raw.lstrip("/")  # normpath keeps a leading "//" (same folder on Linux)
+        media = PurePosixPath(media_raw)
+        data = PurePosixPath("/app/data")
+        problem = None
+        if url is None or url.scheme not in ("http", "https") or not url.host:
+            problem = "COMFYUI_URL is missing or not an http(s) URL"
+        elif url.path not in ("", "/") or url.query or url.fragment:
+            # httpx's join() would drop a path prefix: requests must go to the root.
+            problem = "COMFYUI_URL must be the server root (no path)"
+        elif not (self.comfyui_picture_model.strip() or self.comfyui_video_model.strip()):
+            problem = "neither COMFYUI_PICTURE_MODEL nor COMFYUI_VIDEO_MODEL is set"
+        elif not media.is_absolute() or media == data or media in data.parents:
+            problem = "COMFYUI_MEDIA_DIR must be an absolute folder of its own, not /app/data or above it"
+        elif self.comfyui_connect_ip:
+            try:
+                ipaddress.ip_address(self.comfyui_connect_ip)
+            except ValueError:
+                problem = "COMFYUI_CONNECT_IP is not an IP address"
+        if problem:
+            log.error("[CONFIG] COMFYUI_ENABLED=true but %s; disabling make_media.", problem)
+            object.__setattr__(self, "comfyui_enabled", False)
+            return self
+        if url.scheme == "http":
+            target = self.comfyui_connect_ip or url.host
+            try:
+                ip = ipaddress.ip_address(target)
+                private = ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+            except ValueError:
+                private = target == "localhost"
+            if not private:
+                log.warning(
+                    "[CONFIG] COMFYUI_URL is plain http to a host off loopback and the tailnet: prompts and "
+                    "photos travel unencrypted."
+                )
         return self
 
     @model_validator(mode="after")

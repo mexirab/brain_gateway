@@ -416,6 +416,23 @@ Sandboxed research helper (`orchestrator/research_helper.py`; behaviour in `TECH
 | `RESEARCH_HELPER_ENABLED` | `false` | Enable `look_it_up`. When off it is removed from the LLM schema (`RESEARCH_TOOL_NAMES`, part of the tool-cache key), the `_RESEARCH_GUIDANCE` line and the `look_it_up` mentions in IMPORTANT RULES are dropped from the prompt, and the handler (still registered) answers "turned off" (`result=disabled`). Exposed as `shared.RESEARCH_HELPER_ENABLED`. Turning it on sends technical questions off the box — see `docs/PRIVACY.md`. |
 | `RESEARCH_CONTEXT7_API_KEY` | (empty) | Optional Context7 key (`ctx7sk…`) for the `library_docs` source, sent as a bearer header to `context7.com` only. Works without one at a low rate limit (`bgw_research_source_calls_total{tool="library_docs",result="rate_limited"}`). Exposed as `shared.RESEARCH_CONTEXT7_API_KEY`. |
 
+## Pictures + videos (`make_media` tool)
+
+ComfyUI on a GPU box draws them (`orchestrator/media_maker.py`; runbook, model files and box setup: `docs/PICTURES_AND_VIDEOS.md`). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`. `validate_comfyui_config` (`config.py`) clamps the numbers and, on an incomplete setup, logs `[CONFIG] COMFYUI_ENABLED=true but …; disabling make_media.` and forces it off (never raises).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `COMFYUI_ENABLED` | `false` | Enable `make_media`. When off it is removed from the LLM schema (`MEDIA_TOOL_NAMES`, part of the tool-cache key) and no watcher, prune or `/api/media` file exists; the handler stays registered and self-gates. Exposed as `shared.COMFYUI_ENABLED`. Turning it on sends prompts (and start photos) to the ComfyUI box — `docs/PRIVACY.md`. |
+| `COMFYUI_URL` | (empty) | ComfyUI's server root, `http(s)://host:port`, no path (a path would be dropped). Tailnet only (ComfyUI has no login): `https://<box>.<tailnet>.ts.net:8188` via Tailscale Serve. Plain `http` off loopback / `100.64.0.0/10` logs a warning. Required. |
+| `COMFYUI_CONNECT_IP` | (empty) | IP to connect to instead of resolving `COMFYUI_URL`'s host (containers can't resolve MagicDNS): the box's Tailscale `100.x` address. The Host header and TLS (SNI + certificate check) keep the URL's name. Must be an IP. |
+| `COMFYUI_PICTURE_MODEL` | (empty) | Qwen-Image 2.1-family checkpoint in ComfyUI `models/diffusion_models`. Empty = no pictures. |
+| `COMFYUI_PICTURE_LORA` | (empty) | Optional LoRA in `models/loras`, on every picture except the content screen's safe variant. |
+| `COMFYUI_PICTURE_LORA_STRENGTH` | `1.0` | LoRA strength, clamped −5…5 (non-finite → 1.0). |
+| `COMFYUI_VIDEO_MODEL` | `wan2.2_ti2v_5B_fp16.safetensors` | Wan 2.2 TI2V 5B in `models/diffusion_models`. Empty = no videos. At least one of the two models must be set. |
+| `COMFYUI_MAX_PENDING` | `3` | Jobs in flight at once (1–10); one more is refused "busy". |
+| `COMFYUI_MEDIA_DIR` | `/app/data/generated_media` | Where Jess keeps finished files (`<id>.png\|mp4`). Absolute, its own folder: `/app/data` itself or a parent of it disables the feature. Not backed up. |
+| `COMFYUI_KEEP_DAYS` | `7` | Files and `media_jobs` rows older than this are pruned (startup + the daily `inbox_housekeeping` job), 1–3650. The inbox card itself goes after 24 h. |
+
 ## Coder box gate
 
 Brain access for sandboxed Qwen Code boxes on `coder-net` (`orchestrator/coder_gate.py`; routes + rules: `TECHNICAL_REFERENCE.md` → Coder Gate; the box itself: `docs/CODER.md`; plan: `docs/internal/CODER_PLAN.md`). Off by default; turning it on is part of the box setup (`docs/CODER.md` → Setup). `validate_coder_config` (`config.py`) replaces a non-finite number with the default, clamps every number below, and on a bad network layout logs `[CONFIG] …; coder gate disabled, coder-net guard stays on.` and forces `CODER_ENABLED` off (never raises). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`.

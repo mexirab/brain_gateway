@@ -583,14 +583,16 @@ export interface SelfcareTodayResponse {
 }
 
 // ---- Dashboard inbox (Done / Snooze cards in /chat) ---------------------
-/** `message` = informational (briefing digest, missed-reminder recap): Dismiss only. */
-export type InboxKind = 'reminder' | 'selfcare' | 'message';
+/** `message` = informational (briefing digest, missed-reminder recap): Dismiss only.
+ *  `media` = a picture / video Jess made (make_media): Dismiss only. */
+export type InboxKind = 'reminder' | 'selfcare' | 'message' | 'media';
 
 export interface InboxItem {
   id: string;
   kind: InboxKind;
   /** reminder id, the selfcare kind (medication | meal | water | movement),
-   *  or the message kind (morning_briefing | evening_briefing | missed_recap | self_audit). */
+   *  the message kind (morning_briefing | evening_briefing | missed_recap | self_audit | media_failed),
+   *  or the media id (GET /api/media/{id}). */
   ref: string;
   text: string;
   created_at: string;
