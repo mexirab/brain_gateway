@@ -4,6 +4,12 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Voice match: the three-rooms test no longer races the slot release (2026-12-07)
+
+Branch `claude/voice-match-test-race`. Test-only. `test_voice_match_rooms_score_at_once_on_the_shared_matcher` expected the third room to find the matcher's two slots full, but its fake `embed` let both earlier calls finish as soon as they met, and a finished call frees its slot at once (`VoiceMatcher._release_slot` is a done-callback). On a slow runner the third room then took a freed slot, waited alone at the barrier and timed out after 3 s (`atom-echo-third: voice match failed (TimeoutError)`, seen once on CI). The fake now keeps both calls in flight until the third has been refused (`busy`), so the third room always finds both slots taken, and the test now also fails if the third room waits in line instead of being refused. The product already behaved correctly. File: `orchestrator/tests/test_voice_satellite.py`.
+
+---
+
 ## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
 
 Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.
