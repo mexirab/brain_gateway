@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Brain: Qwen4-35B-A3B-Unbound on the RTX 5090 alone, 64K (2026-12-08)
+
+Branch `feat/qwen4-unbound-5090`. The Helios unit and the Jupiter `.env` names were changed live on 2026-12-08 (owner's "just cut over"); this records them.
+
+### Why
+
+To free the RTX PRO 5000 (GPU1) for picture/video work (ComfyUI, today on Saturn's RTX 3090). The FP8 build of nokeep's Unbound doesn't fit one 5090 (~37 GiB of non-PLE weights vs 31.8 GiB); the Q4_K_M GGUF does, at 64K with ~7 GiB free. 64K because the brain journal (2026-10-02 → 12-08) shows chat turns at p99 ≤ 25K and only one real request ever above 64K.
+
+### What
+
+- `tts/llama-server-primary.service`: Qwen4-35B-A3B-Unbound by nokeep, Q4_K_M (+ the byte-identical Q8_0 n-gram shard and the stock `mmproj-F16`, both hard links), alias `qwen4-35b-a3b-unbound-q4km`, `-c 65536`, no `-sm/-ts`. GPU lock: `CUDA_DEVICE_ORDER=PCI_BUS_ID`, `CUDA_VISIBLE_DEVICES=0` and `DeviceAllow` without `/dev/nvidia1`. Same engine, MTP, key file and sandbox.
+- `tts/llama-server-primary-qwen4-q8.service`: the previous unit (uncensored Q8_0, both GPUs, 262K) as the rollback.
+- Measured on the 5090 alone: 24.4 GiB at load, 24.6 after a photo + a 60K prompt; decode 200–330 tok/s short; prefill 7,600 tok/s at 60K; planted fact found at 60K; tool call, photo and thinking-off kwargs OK. **No Jess-level A/B** (owner's call): Unbound is a heavier retrain than the abliterated Q8 build.
+- `CODER_CONTEXT_WINDOW` default 131072 → 65536 (compose, `coder/Dockerfile`, `scripts/jess-coder`, `.env.example`) so it stays at or below the brain's `-c`.
+- Text only: dashboard architecture labels, alert descriptions (`HighVRAMUsage`, `BrainOnCPU`, tool-call alert), Prometheus template comments, Grafana baseline note, `docs/JESS_SELF_KNOWLEDGE.md`.
+
+### Upgrade
+
+Done live on Helios and Jupiter. On merge the deploy rebuilds the frontend. Coder box: Jupiter has no `jess-coder` image yet and `.env` doesn't set `CODER_CONTEXT_WINDOW`, so the first `jess-coder build` picks up 65536. Rollback (~1 min): header of `tts/llama-server-primary-qwen4-q8.service`. Keep `voxcpm-tts` disabled on Helios: its guard only refuses next to a 262K unit.
+
+### Files
+
+`tts/llama-server-primary.service`, `tts/llama-server-primary-qwen4-q8.service` (new); `docker-compose.yml`, `coder/Dockerfile`, `scripts/jess-coder`, `.env.example`; `orchestrator/tests/test_coder_box.py`; `frontend/src/lib/constants.ts`, `frontend/src/components/architecture/SystemDiagram.tsx`; `monitoring/prometheus/alert-rules.yml`, `prometheus.yml.template`, `monitoring/loki/rules/fake/helios.yml`, `monitoring/README.md`, `tts/voxcpm-tts.service` (comments), `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + regenerated `brain-gateway.json`; docs: `CLAUDE.md`, `docs/internal/QWEN4_UNBOUND.md` (new), `HELIOS_INFRASTRUCTURE.md`, `HISTORY.md`, `QWEN4_TRIAL.md`, `docs/internal/README.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/CODER.md`, `docs/VOICE_AND_TTS.md`, `docs/WORKOUTS_AND_MEALS.md`, `COMMANDS.md`, `ROADMAP.md`, `.claude/agents/{hacker,model-scout,prod-support}.md`.
+
+---
+
 ## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
 
 Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.

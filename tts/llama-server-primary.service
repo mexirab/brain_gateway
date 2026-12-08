@@ -1,57 +1,55 @@
 # /etc/systemd/system/llama-server-primary.service
-# Primary brain split across GPU0 (RTX 5090) + GPU1 (RTX PRO 5000), port 8080 —
-# Qwen4-35B-A3B uncensored (electroglyph Heretic abliteration), Q8_0 GGUF converted on Helios,
-# with its built-in MTP layer and the F16 mmproj (vision). llama.cpp arch `qwen4exp` (Flash-Next's
-# family): 40 layers (10 full attention, 30 Gated DeltaNet), 256 experts / 8 active + 1 shared,
-# ~3.8B active per token, native 1M context.
-# Live since 2026-12-04, replacing Qwen3.8-Flash-Next (rollback: tts/llama-server-primary-flash-next.service,
-# kept on Helios as llama-server-primary.service.flash-next.bak). Trial, Jess-level A/B and
-# measurements: docs/internal/QWEN4_TRIAL.md.
-# Measured at cutover (2026-12-04, as installed: 262K, -ub 512): GPU0 18.8 / GPU1 26.1 GiB at load and
-# unchanged after a 255K-token prompt (13.0 / 21.6 GiB free); restart ~6 s from page cache; decode
-# 190-220 tok/s on short prompts (MTP acceptance ~50-66 %), 114 at 255K depth; prefill 6150 tok/s
-# at 255K (41 s for the whole window, under the unified loop's 120 s round timeout); planted fact
-# found at 255K. Every path but /health 401s without the key on this engine (incl. /v1/models,
-# /models, /props, /slots, /api/tags); a canary prompt never reached the journal.
+# Primary brain on GPU0 (RTX 5090) ALONE, port 8080 — Qwen4-35B-A3B-Unbound by nokeep
+# (https://nokeep.ai), the Q4_K_M imatrix GGUF with its embedded "1207" MTP layer, the Q8_0 per-layer
+# n-gram (PLE) table in host RAM, and the F16 mmproj (vision). 64K context. llama.cpp arch `qwen4exp`:
+# 40 layers (10 full attention, 30 Gated DeltaNet), 256 experts / 8 active + 1 shared, ~3.8B active.
+# GPU1 (RTX PRO 5000) is left free for other work: this unit can't open it (DeviceAllow /dev/nvidia0
+# only; CUDA_DEVICE_ORDER=PCI_BUS_ID makes CUDA0 the 5090 at 01:00.0, the same card as /dev/nvidia0).
+# Live since 2026-12-08, replacing the Qwen4 uncensored Q8_0 split across both GPUs at 262K
+# (rollback: tts/llama-server-primary-qwen4-q8.service, kept on Helios as
+# llama-server-primary.service.qwen4-q8.bak). Measurements, why 64K, known gaps:
+# docs/internal/QWEN4_UNBOUND.md.
+# Measured 2026-12-08 (these flags, a copy on loopback :8086): 24.4 GiB at load, 24.6 GiB after a photo
+# and a 60K-token prompt (about 7 GiB of the 5090 free; HighVRAMUsage fires under 1 GiB); GPU1 untouched;
+# restart ~3 s from page cache; decode 200-330 tok/s on short replies, 208 on a 322-token story (MTP
+# acceptance ~36 % on prose); prefill 7,600 tok/s at 60K (8 s); planted fact found at 60K; tool call,
+# photo and Jess's thinking-off kwargs OK.
 #
-# REQUIRES on Jupiter:
-#   - an orchestrator with llm_backend.thinking_off_kwargs() (2026-12-04). This template raises
+# Context 65536: the brain journal from 2026-10-02 to 2026-12-08 had real requests at p50 ~10K and
+# p99 ~25K tokens, max 70K once (a self-investigator burst, since capped). CODER_CONTEXT_WINDOW (compose
+# default 65536) and any Qwen Code client must stay at or below -c. A larger -c needs a new fit test:
+# the 262K context of the Q8 build would leave about 1 GiB of the 5090 (estimate, never measured).
+#
+# REQUIRES on Jupiter (unchanged from the Q8 build, same chat template family):
+#   - an orchestrator with llm_backend.thinking_off_kwargs() (2026-12-04). The Qwen4 template raises
 #     "Conflicting thinking settings" (HTTP 500) on enable_thinking=false merged with the
-#     reasoning_effort=low default below, which older code sends for every photo, scan and
-#     meal-plan retry. Roll this brain back BEFORE reverting that code.
-#   - VOICE_THINKING_ENABLED=true kept: thinking-off voice turns were never tested on this model
-#     (Flash-Next took unrequested HA actions with thinking off). With thinking on: 0/80 unrequested
-#     actions in the no-action probe.
-# Uncensored: the abliteration removes refusals. Jess's prompt rules (medication dose, external
-# content) are soft; the controls are code (ha_intent, ha_guard, tool_intent), unchanged by this
-# swap, and the reply text itself has none. The A/B's dose and injected-email cases were light
-# checks (3/3 on every model: no regression, not proof of robustness). It acted on indirect hints
-# ("the TV is so loud") about as often as Flash-Next (13/48 vs 15/48); ha_intent refuses those
-# HA calls. Detail and known gaps: docs/internal/QWEN4_TRIAL.md.
+#     reasoning_effort=low default below. Roll this brain back BEFORE reverting that code.
+#   - VOICE_THINKING_ENABLED=true kept: thinking-off voice turns were never tested on Qwen4.
+# Uncensored, and more than the Q8 build: Unbound is a full finetune (refusal removal, then SFT + DPO
+# for roleplay / creative writing, plus a fix for stray Chinese characters), not a light abliteration.
+# Its card says it follows harmful instructions with no safety layer. Jess's prompt rules (medication
+# dose, external content) are soft; the controls are code (ha_intent, ha_guard, tool_intent),
+# unchanged by this swap, and the reply text itself has none. The Jess-level A/B
+# (unrequested actions on indirect statements) was NOT run before this cutover (owner's call,
+# 2026-12-08); only the smoke checks above. Watch for: acting on hints ("the TV is so loud":
+# ha_intent refuses the HA call, sleep_mode is not behind ha_intent).
 #
-# Weights in /home/labadmin/models/Qwen4-35B-A3B-uncensored (`sha256sum -c SHA256SUMS` there):
-#   b31e11fd09dc9c70a3364d5af98152381e5b7bb8713996563a2e534b7566552d  Qwen4-35B-A3B-uncensored-Q8_0.gguf
+# Weights in /home/labadmin/models/Qwen4-35B-A3B-Unbound-GGUF (`sha256sum -c SHA256SUMS` there):
+#   fe484b6fa33a1e400ad4fc07b7c997a666137cb023dbd02de165f931754f625d  Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf
+#   537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e  Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf
 #   3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6  mmproj-F16.gguf
-# Input sha256s, engine SHA and converter versions: docs/internal/QWEN4_TRIAL.md → Provenance.
-# The GGUF was built from Qwen/Qwen4-35B-A3B @ 849378c8db0d4537b7c6731738147378729d8920 (shards
-# 1–30, config, tokenizer) + electroglyph/Qwen4-35B-A3B-uncensored @ ef056406d27c8c659024e838097fd6994b4d535b
-# (shards 31–33, the only ones it changes; none of the repo's .py files used), converted with the
-# engine's convert_hf_to_gguf.py --outtype q8_0 (needs transformers >= 5.26: deps in
-# ~/qwen4-test/convlib5 + convlib via PYTHONPATH, no system packages). The mmproj is a hard link of
-# unsloth/Qwen4-35B-A3B-GGUF @ 85a51187d937d87d799be9a10fa30732ee31432c's (vision is untouched by
-# the abliteration). The embedded chat template is the official one; it renders the same text as Unsloth's.
+# 00001 = nokeepai/Qwen4-35B-A3B-Unbound-GGUF @ cba214e66a68eb0388dd6573ff7f88d23b64d479, Q4_K_M/ (main
+# model + MTP, imatrix). 00002 = the PLE table alone, Q8_0: byte-identical to that repo's Q8_0/...-00002
+# and to unsloth/Qwen4-35B-A3B-GGUF UD-Q8_K_XL ...-00002 (the finetune leaves the PLE untouched), so it is
+# a hard link of the Unsloth file already on Helios; llama.cpp loads it automatically as split 2 of 2.
+# mmproj = hard link of the stock F16 one (vision untouched). No repo .py file is used.
+# Licence: Apache-2.0 plus nokeep's NOTICE: anyone offering this model to others as a service or
+# product credits "Qwen4-35B-A3B-Unbound by nokeep" (https://nokeep.ai); running it for yourself needs none.
 #
-# Engine: /home/labadmin/llama.cpp-qwen4 (v1.1.1, commit 1579b02, built 2026-12-04 with the same
-# CMake flags as llama.cpp-mtp, which stays for the rollback). The 20.5B n-gram (PLE) table is read
-# lazily (--lazy-mode auto, the default): host RAM / page cache, not VRAM. MTP is the GGUF's own
-# blk.40.nextn layer, so no -md.
+# Engine: /home/labadmin/llama.cpp-qwen4 (v1.1.1, commit 1579b02, built 2026-12-04), unchanged. The PLE
+# table is read lazily (--lazy-mode auto, the default): host RAM / page cache, not VRAM.
 #
-# Context 262144, as Flash-Next (Qwen Code's context window and CODER_CONTEXT_WINDOW must stay at or
-# below -c). The model is native 1M and -c 1048576 also fits (2026-12-04, A/B copy on :8086: GPU0
-# 26.8 / GPU1 40.3 GiB at load; needle found at 200K on this build; Unsloth's Q8 found it at
-# 1.016M and decoded 34 tok/s at that depth). -ub 512 as tested (memory is ample at 262K).
-#
-# Same rules as Flash-Next: --parallel 1 keeps the MTP gain; temperature <= 1.0 and repeat_penalty
+# Same rules as before: --parallel 1 keeps the MTP gain; temperature <= 1.0 and repeat_penalty
 # 1.0 for MTP; keep --chat-template-kwargs reasoning_effort=low (text and voice turns send no kwarg,
 # so this flag sets their thinking depth) and --reasoning-format auto (keeps reasoning out of
 # `content`). If output garbles, the first lever is --spec-type none. Never add --verbose or
@@ -60,7 +58,7 @@
 # (Loki alert BrainFailedToStart) instead of silently shrinking the setup.
 #
 # Sandbox: nologin `llama` user, read-only binds of the binary dir + weights dir only, only the
-# NVIDIA device nodes. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both break CUDA).
+# NVIDIA device nodes of GPU0. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both break CUDA).
 # Check with: systemd-analyze security llama-server-primary
 #
 # API key (2026-10-27 egress audit): --api-key-file makes every path except /health answer 401
@@ -81,9 +79,10 @@
 #      then `sudo systemctl restart voxcpm-tts`: its InaccessiblePaths=-/etc/llama-server only
 #      applies if the directory existed when it started (it runs as the same `llama` user).
 #   3. Install this unit (and refresh the rollback copies on Helios, llama-server-primary.service
-#      .flash-next.bak and .27b-q6k.bak, from tts/llama-server-primary-flash-next.service and
-#      tts/llama-server-primary-27b-q6k.service so a rollback keeps the key), daemon-reload,
-#      restart. Check: curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models -> 401.
+#      .qwen4-q8.bak, .flash-next.bak and .27b-q6k.bak, from tts/llama-server-primary-qwen4-q8.service,
+#      tts/llama-server-primary-flash-next.service and tts/llama-server-primary-27b-q6k.service so a
+#      rollback keeps the key), daemon-reload, restart.
+#      Check: curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models -> 401.
 # Rotating without an outage: the key file takes one key per line and accepts any of them.
 # Append the new key as a second line on Helios and restart the brain, switch MODEL_API_KEY in
 # .env + recreate the orchestrator + re-render monitoring, then drop the old line and restart
@@ -94,7 +93,7 @@
 # BrainMetricsScrapeRejected catch it. The key crosses the LAN in plain HTTP: it stops callers
 # without it, not someone reading LAN traffic.
 [Unit]
-Description=llama.cpp primary — Qwen4-35B-A3B uncensored Q8_0 MTP (GPU0+GPU1 split, port 8080)
+Description=llama.cpp primary — Qwen4-35B-A3B-Unbound Q4_K_M MTP (GPU0 RTX 5090 only, 64K, port 8080)
 After=network-online.target nvidia-persistenced.service
 Wants=network-online.target
 Conflicts=vllm-primary.service
@@ -103,22 +102,22 @@ Conflicts=vllm-primary.service
 Type=simple
 Restart=on-failure
 RestartSec=10
-# Restarts in ~6 s from page cache (cold load not measured). Must exceed the readiness loop below
-# (240 × ≥1 s) so a stuck
-# load fails as "readiness check failed", not a start timeout.
+# Restarts in ~3 s from page cache (cold load not measured). Must exceed the readiness loop below
+# (240 × ≥1 s) so a stuck load fails as "readiness check failed", not a start timeout.
 TimeoutStartSec=360
-Environment=CUDA_VISIBLE_DEVICES=0,1
+# PCI bus order, so CUDA0 is the 5090 at 01:00.0 (= /dev/nvidia0, minor 0), never the PRO 5000.
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=0
 
 User=llama
 Group=llama
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
-BindReadOnlyPaths=/home/labadmin/llama.cpp-qwen4/build/bin /home/labadmin/models/Qwen4-35B-A3B-uncensored
+BindReadOnlyPaths=/home/labadmin/llama.cpp-qwen4/build/bin /home/labadmin/models/Qwen4-35B-A3B-Unbound-GGUF
 PrivateTmp=yes
 DevicePolicy=closed
 DeviceAllow=/dev/nvidia0 rw
-DeviceAllow=/dev/nvidia1 rw
 DeviceAllow=/dev/nvidiactl rw
 DeviceAllow=/dev/nvidia-uvm rw
 DeviceAllow=/dev/nvidia-uvm-tools rw
@@ -143,15 +142,14 @@ IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/24 100.64.0.0/10 172.16.0.0/12
 
 ExecStart=/home/labadmin/llama.cpp-qwen4/build/bin/llama-server \
-  -m /home/labadmin/models/Qwen4-35B-A3B-uncensored/Qwen4-35B-A3B-uncensored-Q8_0.gguf \
-  --mmproj /home/labadmin/models/Qwen4-35B-A3B-uncensored/mmproj-F16.gguf \
-  --alias qwen4-35b-a3b-uncensored-q8 \
+  -m /home/labadmin/models/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf \
+  --mmproj /home/labadmin/models/Qwen4-35B-A3B-Unbound-GGUF/mmproj-F16.gguf \
+  --alias qwen4-35b-a3b-unbound-q4km \
   --host 0.0.0.0 --port 8080 \
   --no-webui --no-slots --metrics \
   --api-key-file /etc/llama-server/api-key \
   -ngl 999 -fa on \
-  -sm layer -ts 40,60 \
-  -c 262144 -ub 512 --cache-type-k q8_0 --cache-type-v q8_0 \
+  -c 65536 -ub 512 --cache-type-k q8_0 --cache-type-v q8_0 \
   --parallel 1 \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --jinja --chat-template-kwargs '{"reasoning_effort":"low"}' \

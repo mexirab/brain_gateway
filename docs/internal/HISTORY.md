@@ -13,7 +13,8 @@ The record of past setups in the maintainer deployment: earlier brains, migratio
 | 2026-09-28 → 2026-10-02 | `RadixArk/Qwen3.8-27B-NVFP4` | vLLM 0.27.1, `vllm-primary.service` | GPU0 | llama.cpp cutover | `QWEN38_PREP_RESULTS.md`, `HELIOS_INFRASTRUCTURE.md` → `vllm-primary.service` |
 | 2026-10-02 → 2026-10-24 | DavidAU Qwen3.8-27B TURBO Q6_K MTP GGUF | llama.cpp build 11358, `llama-server-primary.service` | GPU0 | Flash-Next cutover | `HELIOS_INFRASTRUCTURE.md` → 27B Q6_K unit |
 | 2026-10-24 → 2026-12-04 | Qwen3.8-Flash-Next UD-Q3_K_XL MTP GGUF | llama.cpp build 11358, `llama-server-primary.service` (rollback copy `tts/llama-server-primary-flash-next.service`) | GPU0 + GPU1 | Qwen4 cutover | `FLASH_NEXT_TRIAL.md`, `HELIOS_INFRASTRUCTURE.md` |
-| 2026-12-04 → now | Qwen4-35B-A3B uncensored (electroglyph Heretic abliteration) Q8_0 MTP GGUF, converted on Helios | llama.cpp v1.1.1 (`~/llama.cpp-qwen4`), `llama-server-primary.service` | GPU0 + GPU1 | — (live) | `QWEN4_TRIAL.md`, `HELIOS_INFRASTRUCTURE.md` |
+| 2026-12-04 → 2026-12-08 | Qwen4-35B-A3B uncensored (electroglyph Heretic abliteration) Q8_0 MTP GGUF, converted on Helios | llama.cpp v1.1.1 (`~/llama.cpp-qwen4`), `llama-server-primary.service` (rollback copy `tts/llama-server-primary-qwen4-q8.service`) | GPU0 + GPU1, 262K | Unbound on the 5090 alone, to free GPU1 | `QWEN4_TRIAL.md`, `HELIOS_INFRASTRUCTURE.md` |
+| 2026-12-08 → now | Qwen4-35B-A3B-Unbound by nokeep, Q4_K_M imatrix GGUF (+ Q8_0 PLE shard, F16 mmproj) | llama.cpp v1.1.1, `llama-server-primary.service` | GPU0 alone, 64K | — (live) | `QWEN4_UNBOUND.md`, `HELIOS_INFRASTRUCTURE.md` |
 
 ### v6 hybrid → v7 unified loop (2026-03)
 
@@ -63,13 +64,21 @@ Model, flags and measurements: `HELIOS_INFRASTRUCTURE.md` → 27B Q6_K unit and 
 - 2026-11-23 (PR #172): the live TTS moved from Helios GPU1 to a Jupiter RTX 5080, and the context went from 64K (`-ts 44,56 -c 65536`) to 262K (`-ts 40,60 -c 262144 -ub 384`). Saturn's RTX 3090 was tried first and was too slow. `docs/VOICE_AND_TTS.md` → VoxCPM2 on Jupiter.
 - 2026-12-04: replaced by Qwen4-35B-A3B. The unit stays on Helios as `llama-server-primary.service.flash-next.bak` (repo copy `tts/llama-server-primary-flash-next.service`), with its engine `~/llama.cpp-mtp`.
 
-### Qwen4-35B-A3B uncensored (2026-12-04 → now)
+### Qwen4-35B-A3B uncensored (2026-12-04 → 2026-12-08)
 
 - Same tool quality and restraint as Flash-Next in a replay of Jess's prompt and tools (66/66, 0/80 unrequested actions), with turns about twice as fast (median 0.75 s vs 1.48 s). The owner chose the uncensored build. Trial, fit tests and provenance: `QWEN4_TRIAL.md`.
 - Shipped first (PR #202): `llm_backend.thinking_off_kwargs()`, because Qwen4's template answers HTTP 500 to a bare `enable_thinking=false` merged with the server's `reasoning_effort=low` default.
 - New engine `~/llama.cpp-qwen4` (v1.1.1); same split (`-ts 40,60`), context (262K) and rules as Flash-Next.
 - Monitoring: quiet alert `VisionRequestsFailing` (vision calls answered with an HTTP error or an empty reply).
 - **Jupiter `.env`:** `MODEL_NAME` / `FALLBACK_MODEL_NAME` / `VISION_MODEL_NAME` = `qwen4-35b-a3b-uncensored-q8` (cosmetic: llama-server ignores the request's model name).
+- 2026-12-08: replaced by Qwen4-35B-A3B-Unbound on the 5090 alone. The unit stays on Helios as `llama-server-primary.service.qwen4-q8.bak` (repo copy `tts/llama-server-primary-qwen4-q8.service`); its weights are still in `~/models/Qwen4-35B-A3B-uncensored`.
+
+### Qwen4-35B-A3B-Unbound (2026-12-08 → now)
+
+- Why: to free the RTX PRO 5000 for picture/video work. The FP8 build the owner first pointed at needs ~37 GiB of VRAM for its non-PLE weights, so it can't run on one 5090; the GGUF Q4_K_M (21.6 GiB) can.
+- Context cut from 262K to 64K: the brain journal since 2026-10-02 showed p99 ~25K tokens per request and a single 70K request (an investigator burst, since capped). `CODER_CONTEXT_WINDOW` default 131072 → 65536.
+- A heavier uncensoring finetune than the electroglyph build, and Q4 instead of Q8. Cut over on smoke checks only: the owner skipped the Jess-level A/B. Detail: `QWEN4_UNBOUND.md`.
+- **Jupiter `.env`:** the three model names = `qwen4-35b-a3b-unbound-q4km` (backup `.env.bak-qwen4-q8-20261208`).
 
 ## Where things run (migrations)
 

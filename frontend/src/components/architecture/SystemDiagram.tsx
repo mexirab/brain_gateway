@@ -75,7 +75,7 @@ const NODES: DiagramNode[] = [
   // AI layer — Helios is power-tiered: asleep most of the time, woken by an
   // HA-controlled smart plug when a chat needs the brain.
   { id: 'plug', label: 'Smart Plug', sub: 'via HA · wakes Helios', x: 110, y: 320, w: 150, h: 52, color: '#fbbf24', glow: '#fbbf24', icon: '🔌', group: 'ai' },
-  { id: 'brain', label: 'Qwen4-35B-A3B', sub: 'llama.cpp · 5090 + PRO 5000 · Helios', x: 300, y: 318, w: 200, h: 56, color: '#34d399', glow: '#34d399', icon: '🧠', group: 'ai', service: 'model' },
+  { id: 'brain', label: 'Qwen4-35B-A3B', sub: 'llama.cpp · RTX 5090 · Helios', x: 300, y: 318, w: 200, h: 56, color: '#34d399', glow: '#34d399', icon: '🧠', group: 'ai', service: 'model' },
   { id: 'vision', label: 'Vision', sub: 'Served by the brain', x: 530, y: 320, w: 130, h: 52, color: '#34d399', glow: '#34d399', icon: '👁️', group: 'ai', service: 'vision' },
 
   // Tools layer (two rows)

@@ -1,0 +1,193 @@
+# ROLLBACK UNIT — install as /etc/systemd/system/llama-server-primary.service
+# (same unit name as the live brain; on Helios it is kept as
+# /etc/systemd/system/llama-server-primary.service.qwen4-q8.bak). The primary brain
+# 2026-12-04 → 2026-12-08: Qwen4-35B-A3B uncensored Q8_0 split across both GPUs at 262K, replaced by
+# Qwen4-35B-A3B-Unbound Q4_K_M on the RTX 5090 alone at 64K (tts/llama-server-primary.service,
+# docs/internal/QWEN4_UNBOUND.md). Its weights and engine (~/llama.cpp-qwen4) are still on Helios.
+# Rolling back takes the RTX PRO 5000 back for the brain: stop anything else on GPU1 first.
+# To roll back on Helios (~1 min):
+#   cd /etc/systemd/system && sudo cp -pn llama-server-primary.service llama-server-primary.service.unbound.bak
+#   sudo cp -p llama-server-primary.service.qwen4-q8.bak llama-server-primary.service
+#     (no .qwen4-q8.bak? install this repo file instead:
+#      sudo install -m 644 -o root -g root <this file> /etc/systemd/system/llama-server-primary.service)
+#   sudo systemctl daemon-reload && sudo systemctl restart llama-server-primary
+# On Jupiter, optionally set MODEL_NAME / FALLBACK_MODEL_NAME / VISION_MODEL_NAME back to
+# qwen4-35b-a3b-uncensored-q8 and force-recreate the orchestrator (the brain answers any model name,
+# so this only fixes labels). CODER_CONTEXT_WINDOW (65536) is fine at 262K.
+#
+# /etc/systemd/system/llama-server-primary.service
+# Primary brain split across GPU0 (RTX 5090) + GPU1 (RTX PRO 5000), port 8080 —
+# Qwen4-35B-A3B uncensored (electroglyph Heretic abliteration), Q8_0 GGUF converted on Helios,
+# with its built-in MTP layer and the F16 mmproj (vision). llama.cpp arch `qwen4exp` (Flash-Next's
+# family): 40 layers (10 full attention, 30 Gated DeltaNet), 256 experts / 8 active + 1 shared,
+# ~3.8B active per token, native 1M context.
+# Live since 2026-12-04, replacing Qwen3.8-Flash-Next (rollback: tts/llama-server-primary-flash-next.service,
+# kept on Helios as llama-server-primary.service.flash-next.bak). Trial, Jess-level A/B and
+# measurements: docs/internal/QWEN4_TRIAL.md.
+# Measured at cutover (2026-12-04, as installed: 262K, -ub 512): GPU0 18.8 / GPU1 26.1 GiB at load and
+# unchanged after a 255K-token prompt (13.0 / 21.6 GiB free); restart ~6 s from page cache; decode
+# 190-220 tok/s on short prompts (MTP acceptance ~50-66 %), 114 at 255K depth; prefill 6150 tok/s
+# at 255K (41 s for the whole window, under the unified loop's 120 s round timeout); planted fact
+# found at 255K. Every path but /health 401s without the key on this engine (incl. /v1/models,
+# /models, /props, /slots, /api/tags); a canary prompt never reached the journal.
+#
+# REQUIRES on Jupiter:
+#   - an orchestrator with llm_backend.thinking_off_kwargs() (2026-12-04). This template raises
+#     "Conflicting thinking settings" (HTTP 500) on enable_thinking=false merged with the
+#     reasoning_effort=low default below, which older code sends for every photo, scan and
+#     meal-plan retry. Roll this brain back BEFORE reverting that code.
+#   - VOICE_THINKING_ENABLED=true kept: thinking-off voice turns were never tested on this model
+#     (Flash-Next took unrequested HA actions with thinking off). With thinking on: 0/80 unrequested
+#     actions in the no-action probe.
+# Uncensored: the abliteration removes refusals. Jess's prompt rules (medication dose, external
+# content) are soft; the controls are code (ha_intent, ha_guard, tool_intent), unchanged by this
+# swap, and the reply text itself has none. The A/B's dose and injected-email cases were light
+# checks (3/3 on every model: no regression, not proof of robustness). It acted on indirect hints
+# ("the TV is so loud") about as often as Flash-Next (13/48 vs 15/48); ha_intent refuses those
+# HA calls. Detail and known gaps: docs/internal/QWEN4_TRIAL.md.
+#
+# Weights in /home/labadmin/models/Qwen4-35B-A3B-uncensored (`sha256sum -c SHA256SUMS` there):
+#   b31e11fd09dc9c70a3364d5af98152381e5b7bb8713996563a2e534b7566552d  Qwen4-35B-A3B-uncensored-Q8_0.gguf
+#   3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6  mmproj-F16.gguf
+# Input sha256s, engine SHA and converter versions: docs/internal/QWEN4_TRIAL.md → Provenance.
+# The GGUF was built from Qwen/Qwen4-35B-A3B @ 849378c8db0d4537b7c6731738147378729d8920 (shards
+# 1–30, config, tokenizer) + electroglyph/Qwen4-35B-A3B-uncensored @ ef056406d27c8c659024e838097fd6994b4d535b
+# (shards 31–33, the only ones it changes; none of the repo's .py files used), converted with the
+# engine's convert_hf_to_gguf.py --outtype q8_0 (needs transformers >= 5.26: deps in
+# ~/qwen4-test/convlib5 + convlib via PYTHONPATH, no system packages). The mmproj is a hard link of
+# unsloth/Qwen4-35B-A3B-GGUF @ 85a51187d937d87d799be9a10fa30732ee31432c's (vision is untouched by
+# the abliteration). The embedded chat template is the official one; it renders the same text as Unsloth's.
+#
+# Engine: /home/labadmin/llama.cpp-qwen4 (v1.1.1, commit 1579b02, built 2026-12-04 with the same
+# CMake flags as llama.cpp-mtp, which stays for the rollback). The 20.5B n-gram (PLE) table is read
+# lazily (--lazy-mode auto, the default): host RAM / page cache, not VRAM. MTP is the GGUF's own
+# blk.40.nextn layer, so no -md.
+#
+# Context 262144, as Flash-Next (Qwen Code's context window and CODER_CONTEXT_WINDOW must stay at or
+# below -c). The model is native 1M and -c 1048576 also fits (2026-12-04, A/B copy on :8086: GPU0
+# 26.8 / GPU1 40.3 GiB at load; needle found at 200K on this build; Unsloth's Q8 found it at
+# 1.016M and decoded 34 tok/s at that depth). -ub 512 as tested (memory is ample at 262K).
+#
+# Same rules as Flash-Next: --parallel 1 keeps the MTP gain; temperature <= 1.0 and repeat_penalty
+# 1.0 for MTP; keep --chat-template-kwargs reasoning_effort=low (text and voice turns send no kwarg,
+# so this flag sets their thinking depth) and --reasoning-format auto (keeps reasoning out of
+# `content`). If output garbles, the first lever is --spec-type none. Never add --verbose or
+# --slot-save-path: both would put prompt text (medical facts, conversations) into the journal /
+# on disk. --fit off: every placement arg is explicit, so a short GPU fails the start loudly
+# (Loki alert BrainFailedToStart) instead of silently shrinking the setup.
+#
+# Sandbox: nologin `llama` user, read-only binds of the binary dir + weights dir only, only the
+# NVIDIA device nodes. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both break CUDA).
+# Check with: systemd-analyze security llama-server-primary
+#
+# API key (2026-10-27 egress audit): --api-key-file makes every path except /health answer 401
+# without `Authorization: Bearer <key>`, including /v1/models and /metrics. The ExecStartPre
+# check refuses to start on a key file with no key line: llama-server skips empty/`#` lines and
+# would run with NO auth, silently.
+# Enable / rotate (generate the key ONCE, on Jupiter; never pass it as a command argument):
+#   1. Jupiter: MODEL_API_KEY=<openssl rand -hex 32> in .env (no quotes; don't set
+#      FALLBACK_MODEL_API_KEY: model_auth sends MODEL_API_KEY to the shared origin), then
+#      `docker compose up -d --force-recreate orchestrator` and `scripts/generate-configs.sh &&
+#      scripts/reload-monitoring.sh` (CI only re-renders when monitoring files change).
+#      A key this server doesn't require yet is ignored, so step 1 is safe on its own.
+#   2. Helios, from the Jupiter checkout:
+#      grep '^MODEL_API_KEY=' .env | cut -d= -f2- | ssh labadmin@10.0.0.195 'umask 077; cat > ~/.llama-api-key.tmp'
+#      then on Helios: sudo install -d -m 750 -o root -g llama /etc/llama-server &&
+#      sudo install -m 640 -o root -g llama ~/.llama-api-key.tmp /etc/llama-server/api-key &&
+#      shred -u ~/.llama-api-key.tmp
+#      then `sudo systemctl restart voxcpm-tts`: its InaccessiblePaths=-/etc/llama-server only
+#      applies if the directory existed when it started (it runs as the same `llama` user).
+#   3. Install this unit (and refresh the rollback copies on Helios, llama-server-primary.service
+#      .flash-next.bak and .27b-q6k.bak, from tts/llama-server-primary-flash-next.service and
+#      tts/llama-server-primary-27b-q6k.service so a rollback keeps the key), daemon-reload,
+#      restart. Check: curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models -> 401.
+# Rotating without an outage: the key file takes one key per line and accepts any of them.
+# Append the new key as a second line on Helios and restart the brain, switch MODEL_API_KEY in
+# .env + recreate the orchestrator + re-render monitoring, then drop the old line and restart
+# again. Changing .env first instead makes the brain look asleep (BrainAuthRejected) until
+# Helios catches up.
+# Other clients of :8080 need the key too: the `qwen` CLI wrapper on Jupiter
+# (~/.local/bin/qwen). A wrong key looks like "Helios asleep"; alerts BrainAuthRejected and
+# BrainMetricsScrapeRejected catch it. The key crosses the LAN in plain HTTP: it stops callers
+# without it, not someone reading LAN traffic.
+[Unit]
+Description=llama.cpp primary — Qwen4-35B-A3B uncensored Q8_0 MTP (GPU0+GPU1 split, port 8080)
+After=network-online.target nvidia-persistenced.service
+Wants=network-online.target
+Conflicts=vllm-primary.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=10
+# Restarts in ~6 s from page cache (cold load not measured). Must exceed the readiness loop below
+# (240 × ≥1 s) so a stuck
+# load fails as "readiness check failed", not a start timeout.
+TimeoutStartSec=360
+Environment=CUDA_VISIBLE_DEVICES=0,1
+
+User=llama
+Group=llama
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/labadmin/llama.cpp-qwen4/build/bin /home/labadmin/models/Qwen4-35B-A3B-uncensored
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/nvidia0 rw
+DeviceAllow=/dev/nvidia1 rw
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia-uvm rw
+DeviceAllow=/dev/nvidia-uvm-tools rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+UMask=0077
+# Host-firewall substitute (ufw is inactive on Helios): loopback, LAN, tailnet
+# CGNAT range, and the Docker bridge ranges for any on-box container client.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.0.0.0/24 100.64.0.0/10 172.16.0.0/12
+
+ExecStart=/home/labadmin/llama.cpp-qwen4/build/bin/llama-server \
+  -m /home/labadmin/models/Qwen4-35B-A3B-uncensored/Qwen4-35B-A3B-uncensored-Q8_0.gguf \
+  --mmproj /home/labadmin/models/Qwen4-35B-A3B-uncensored/mmproj-F16.gguf \
+  --alias qwen4-35b-a3b-uncensored-q8 \
+  --host 0.0.0.0 --port 8080 \
+  --no-webui --no-slots --metrics \
+  --api-key-file /etc/llama-server/api-key \
+  -ngl 999 -fa on \
+  -sm layer -ts 40,60 \
+  -c 262144 -ub 512 --cache-type-k q8_0 --cache-type-v q8_0 \
+  --parallel 1 \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --jinja --chat-template-kwargs '{"reasoning_effort":"low"}' \
+  --reasoning-format auto \
+  --fit off
+
+# Refuse to start without a real key line (see the API key note in the header).
+ExecStartPre=/usr/bin/grep -qvE '^[[:space:]]*(#.*)?$$' /etc/llama-server/api-key
+
+# Ready check: wait up to 240 s for /health (503 while loading, 200 when ready). Not /v1/models:
+# with --api-key-file that path needs the key, and /health is the one path that doesn't. Gives up at
+# once if the server process has died (kill -0 on the main PID), instead of curling a dead port
+# for the whole window, and stays quiet in the journal. `$$` is a literal `$` for bash: bash reads
+# MAINPID from the environment systemd gives ExecStartPost. A bare `$MAINPID` would be expanded
+# (to nothing) by systemd itself and fail the start on the first loop.
+ExecStartPost=/bin/bash -c "end=$$((SECONDS+240)); while ((SECONDS<end)); do kill -0 $$MAINPID 2>/dev/null || exit 1; curl -fs --max-time 2 http://127.0.0.1:8080/health >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -629,8 +629,8 @@ services:
         # Same variable as the orchestrator's fixed coder-net address above.
         GATE_URL: http://${CODER_GATE_ADDRESS:-10.213.250.2}:8888/api/coder/v1
         # Qwen Code compacts before this many tokens. Never above the brain's
-        # real context (-c in tts/llama-server-primary.service, 262144 now).
-        CONTEXT_WINDOW: ${CODER_CONTEXT_WINDOW:-131072}
+        # real context (-c in tts/llama-server-primary.service, 65536 now).
+        CONTEXT_WINDOW: ${CODER_CONTEXT_WINDOW:-65536}
       labels:
         jess.coder.inputs: ${JESS_CODER_INPUTS:-unknown}
     entrypoint: ["true"]

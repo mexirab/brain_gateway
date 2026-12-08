@@ -180,7 +180,7 @@ def test_image_pins_node_and_qwen_code():
 
 def _settings() -> dict:
     raw = (_CODER / "settings.json").read_text()
-    raw = raw.replace("@GATE_URL@", "http://10.213.250.2:8888/api/coder/v1").replace("@CONTEXT_WINDOW@", "131072")
+    raw = raw.replace("@GATE_URL@", "http://10.213.250.2:8888/api/coder/v1").replace("@CONTEXT_WINDOW@", "65536")
     return json.loads(raw)
 
 
@@ -338,7 +338,7 @@ def test_image_inputs_follow_coder_files_and_settings(jc, tmp_path, monkeypatch)
     first = jc.image_inputs(jc.Config())
     (tmp_path / "coder" / "settings.json").write_text("{}")
     second = jc.image_inputs(jc.Config())
-    (tmp_path / ".env").write_text("API_TOKEN=t\nCODER_CONTEXT_WINDOW=65536\n")
+    (tmp_path / ".env").write_text("API_TOKEN=t\nCODER_CONTEXT_WINDOW=32768\n")
     third = jc.image_inputs(jc.Config())
     assert len({first, second, third}) == 3
 
