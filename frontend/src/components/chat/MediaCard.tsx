@@ -5,6 +5,7 @@ import { Check, Download, Film, ImageIcon, Play, RotateCw } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Modal } from '@/components/ui/Modal';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { ZoomableImage } from '@/components/ui/ZoomableImage';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import type { InboxItem } from '@/lib/types';
 
@@ -54,9 +55,9 @@ async function save(loaded: Loaded, name: string): Promise<void> {
  * A picture or short video Jess made (make_media → inbox kind `media`, ref =
  * media id). Loads the file once as a Blob (api.mediaBlob: one whole-file
  * fetch, so iOS plays the mp4 from a blob: URL without range requests through
- * the proxy) and shows a thumbnail; tapping it opens it full size. Save keeps
- * it (the card itself clears after a day or on "Got it"); the original also
- * stays on the ComfyUI box.
+ * the proxy) and shows a thumbnail; tapping it opens it full size, where a
+ * picture can be zoomed (ZoomableImage). Save keeps it (the card itself clears
+ * after a day or on "Got it"); the original also stays on the ComfyUI box.
  */
 export default function MediaCard({ item, timeLabel, disabled, btn, onDismiss }: Props) {
   const [state, setState] = useState<State>('loading');
@@ -196,11 +197,11 @@ export default function MediaCard({ item, timeLabel, disabled, btn, onDismiss }:
               className="mx-auto block w-auto max-w-full max-h-[calc(100dvh-12rem)] rounded-lg bg-black"
             />
           ) : (
-            // eslint-disable-next-line @next/next/no-img-element -- blob: URL
-            <img
+            // Room for the zoom buttons under it, so the dialog doesn't scroll.
+            <ZoomableImage
               src={loaded.url}
               alt={label}
-              className="mx-auto block w-auto max-w-full max-h-[calc(100dvh-12rem)] object-contain rounded-lg"
+              className="block w-auto max-w-full max-h-[calc(100dvh-16.5rem)] object-contain"
             />
           )}
         </Modal>

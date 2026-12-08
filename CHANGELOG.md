@@ -4,6 +4,23 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Zoom into a picture in chat (2026-12-08)
+
+Branch `feat/chat-photo-zoom`. Frontend only.
+
+### Why
+
+The owner asked for a magnifying glass to look at different parts of a picture Jess made, once it is open full size.
+
+### What
+
+- `frontend/src/components/ui/ZoomableImage.tsx` (new): a picture you can zoom up to 5×: magnifier buttons, a % readout and **Fit**; tap a spot to zoom in there (2.5×), tap again to fit; drag to look around (never past the picture's edge); pinch on a phone or a trackpad; ctrl + wheel zooms and a plain wheel pans once zoomed; keys `+ - 0` and arrows. `touch-action: none` and no long-press callout, so iOS zooms the picture instead of the page; 44 px buttons; no easing while moving or with reduced motion.
+- `MediaCard.tsx`: the full-size picture uses it (video unchanged).
+
+### Files
+
+`frontend/src/components/ui/ZoomableImage.tsx` + `.test.tsx` (new), `frontend/src/components/chat/MediaCard.tsx` + `.test.tsx`, `docs/FRONTEND.md`, `docs/JESS_QUICK_START.md`.
+
 ## [Unreleased] — Dashboard chat speaks up to ~2.3 min before "The rest is on screen." (2026-12-08)
 
 Branch `feat/longer-spoken-replies`.

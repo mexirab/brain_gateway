@@ -268,7 +268,7 @@ Off unless `COMFYUI_ENABLED=true` (a ComfyUI server on a GPU box: `docs/PICTURES
 | (share a photo) "Animate this photo" / "Turn this photo into a short video" | The video starts from the photo you just shared |
 | (the picture box is asleep) "Make me a picture of…" | Jess wakes it and asks you to try again in about two minutes; nothing is started yet |
 
-Tap the thumbnail for full size; **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and videos made from a real photo, never come out sexual: those are refused.
+Tap the thumbnail for full size. To look closer at a picture, tap a spot (or the magnifier) to zoom in there, drag to look around, pinch for more, and tap again or **Fit** for the whole picture. **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and videos made from a real photo, never come out sexual: those are refused.
 
 ---
 
