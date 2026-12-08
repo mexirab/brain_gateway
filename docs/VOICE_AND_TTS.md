@@ -378,14 +378,14 @@ Rollback to Qwen3-TTS: only together with the 27B brain rollback (`qwen-tts` is 
 ```bash
 sudo systemctl restart voxcpm-tts      # on Jupiter: the live voice (after the move)
 journalctl -u voxcpm-tts -f
-# Never start voxcpm-tts on Helios while the 262K brain unit is installed (its ExecStartPre refuses)
+# Keep voxcpm-tts disabled on Helios (its ExecStartPre refuses only next to a 262K brain unit, not the live 64K one)
 ```
 
 **Monitoring:** blackbox probe `service="tts-voxcpm"`, `node="jupiter"` on `http://host.docker.internal:8004/health` (blackbox has the host-gateway `extra_hosts` entry) feeds `TTSDown` (quiet Pushover; `monitoring/README.md` → TTS on Jupiter). The Qwen3-TTS :8002 probe (`service="tts"`) was removed 2026-10-24 when `qwen-tts` was disabled — restore it in `monitoring/prometheus/prometheus.yml.template` if it is re-enabled. No server-side `/metrics` yet; the GPU side comes from `nvidia-gpu-exporter` on Jupiter.
 
 ### VoxCPM2 on Jupiter (RTX 5080): move + cutover runbook
 
-**Why:** at the brain's native 262144 context, the brain needs ~42.9–43.7 GiB of Helios GPU1. VoxCPM2 (7.4 GiB fresh, up to ~9.7 GiB with ordinary texts) no longer fits beside it (measurements: header of `tts/llama-server-primary.service`). Moving the voice also stops speech from slowing the brain's decode.
+**Why (2026-11):** at its native 262144 context, the brain of the time needed ~42.9–43.7 GiB of Helios GPU1. VoxCPM2 (7.4 GiB fresh, up to ~9.7 GiB with ordinary texts) no longer fit beside it. Moving the voice also stopped speech from slowing the brain's decode. Since 2026-12-08 the brain runs on the RTX 5090 alone and GPU1 is free (`docs/internal/QWEN4_UNBOUND.md`); the voice stays on Jupiter, which is always on while Helios sleeps.
 
 **Why Jupiter:** the first target, Saturn's RTX 3090, passed every check but speed (2026-11-12): 1.75–2.1× Helios, the card 99–100 % busy at ~1.7 GHz. Two RTX 5080s went into Jupiter on 2026-11-21 (owner decision; Saturn stays as the backup box with the 3090). Jupiter is always on and already runs everything else Jess needs, so the voice adds no new box to depend on.
 
@@ -441,7 +441,7 @@ Pass lines:
    docker logs brain-orchestrator 2>&1 | grep '\[TTS\] Backend'   # confirm host.docker.internal:8004
    scp tts/llama-server-primary.service tts/voxcpm-tts.service labadmin@10.0.0.195:/tmp/
    ```
-4. Helios (`ssh labadmin@10.0.0.195`; the 64K unit is already backed up as `/etc/systemd/system/llama-server-primary.service.64k.bak`):
+4. Helios (`ssh labadmin@10.0.0.195`; the 64K unit is already backed up as `/etc/systemd/system/llama-server-primary.service.64k.bak`). Done 2026-11-23, kept as a record: `tts/llama-server-primary.service` was the 262K unit then and is the 64K Unbound unit now, so don't re-run this step:
    ```bash
    sudo systemctl disable --now voxcpm-tts
    # The new voxcpm-tts.service has an ExecStartPre guard: it refuses to start while the 262K brain

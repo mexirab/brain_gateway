@@ -472,8 +472,8 @@ def build() -> dict:
             unit="none",
             span_nulls=False,
             description="Tokens per second while actually generating (decode) and prefilling (prompt), "
-            "averaged over 15 min of busy time — idle time is excluded. Baseline (Qwen4-35B-A3B uncensored Q8_0 on "
-            "5090 + PRO 5000 with MTP, since 2026-12-04): ~180-220 decode on short prompts; Flash-Next before it ~135-180. Prefill is much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the "
+            "averaged over 15 min of busy time — idle time is excluded. Baseline (Qwen4-35B-A3B-Unbound Q4_K_M on "
+            "the 5090 alone with MTP, since 2026-12-08): ~200-330 decode on short prompts, ~210 on prose; the Qwen4 Q8 before it ~180-220. Prefill is much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the "
             "model fell back to CPU (see BrainOnCPU).",
         ),
         timeseries(
@@ -593,8 +593,8 @@ def build() -> dict:
             'and increase(llamacpp:tokens_predicted_total{job="llama-primary"}[15m]) >= 1',
             unit="none",
             thresholds=[(None, "red"), (30, "yellow"), (80, "green")],
-            description="Mean tok/s while generating. ~190-220 on Qwen4 (5090 + PRO 5000, since 2026-12-04; "
-            "Flash-Next before it ~135-180), ~114 at 255K depth; under 30 with the GPUs empty = "
+            description="Mean tok/s while generating. ~200-330 on Qwen4-Unbound (RTX 5090 alone, 64K, since "
+            "2026-12-08; the Q8 on both GPUs before it ~190-220, Flash-Next ~135-180); under 30 with the GPUs empty = "
             "running on CPU -> BrainOnCPU. 'No data' = idle or asleep.",
         ),
         stat(
