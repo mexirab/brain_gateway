@@ -360,6 +360,7 @@ Highlights:
 - **Reminders** — see + ack pending reminders from any device
 - **Selfcare today** — at-a-glance status for meals / meds / water / movement
 - **Chat by voice** — tap the mic to send a voice message (Jess answers aloud; if it didn't hear you, it says so under the box, e.g. "Didn't catch anything"), or the call button (sound-wave icon) for a hands-free conversation: talk, she answers, she listens again. Tap End to stop. Needs Helios awake; it can't tell you apart from other people talking nearby.
+- **Hear part of a reply again** — highlight words in one of Jess's chat replies (long-press on the phone) and a bar appears above the message box: **Play selection** reads just those words, **Play from here** reads from there to the end of that reply. Handy when a long spoken reply stopped at "The rest is on screen" or got cut off: highlight where she stopped and carry on. The ✕ closes the bar.
 - **Chat avatar (optional)** — tap the person icon in the chat header to show a 3D Jess who reacts while listening/thinking and lip-syncs her spoken replies. Needs a model file set up by whoever runs the box.
 - **Mobile-friendly** — works as a PWA from your phone home screen
 
