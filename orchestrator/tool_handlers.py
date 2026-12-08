@@ -2923,8 +2923,8 @@ async def _reg_modify_workout(arguments: dict) -> str:
     raw_id = arguments.get("workout_id")
     if isinstance(raw_id, float) and math.isfinite(raw_id) and raw_id.is_integer():
         raw_id = int(raw_id)
-    # Checked here with a fixed reply: a bad value must never reach int(), whose
-    # error text (the model's words) execute_tool would log.
+    # Checked here with a fixed, actionable reply instead of int()'s error text
+    # (which would quote the model's words back to it).
     text_id = str(raw_id).strip() if isinstance(raw_id, (int, str)) and not isinstance(raw_id, bool) else ""
     if not (text_id.isascii() and text_id.isdecimal() and len(text_id) < 19 and int(text_id) > 0):
         return "workout_id is required (a number: today's workout id from workout_status or generate_workout)."

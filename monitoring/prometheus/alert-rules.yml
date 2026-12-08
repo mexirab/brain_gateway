@@ -330,7 +330,7 @@ groups:
           severity: warning
         annotations:
           summary: "Jess's {{ $labels.tool }} tool is failing ({{ $value | humanizePercentage }} of calls in 1h)"
-          description: "{{ $labels.tool }} failed on {{ $value | humanizePercentage }} of its calls in the last hour (2 or more failures). `docker logs brain-orchestrator --since 1h 2>&1 | grep -i '{{ $labels.tool }}'` shows the failures; a memory tool failing alongside EmbeddingErrors is the embedding model, not the tool."
+          description: "{{ $labels.tool }} failed on {{ $value | humanizePercentage }} of its calls in the last hour (2 or more failures). `docker logs brain-orchestrator --since 1h 2>&1 | grep -i '{{ $labels.tool }}'` shows the failures (an uncaught handler error logs only its exception class, never its text: read the handler); a memory tool failing alongside EmbeddingErrors is the embedding model, not the tool."
 
       # -- Latency --------------------------------------------------------------
       # Whole chat turns, tool rounds included. Since 2026-10-25 a real-streamed
