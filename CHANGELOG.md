@@ -4,6 +4,29 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Dashboard chat speaks up to ~2.3 min before "The rest is on screen." (2026-12-08)
+
+Branch `feat/longer-spoken-replies`.
+
+### Why
+
+The owner wanted dashboard chat to speak more of a reply before cutting to the screen; 1200 chars is ~85 s of sentence-by-sentence playback.
+
+### What
+
+`SPEECH_MAX_CHARS` 1200 → 2000 (about 85 s → about 2.3 min; dashboard playback runs ~14 chars/s). Segments stay ≤ 400 chars and are synthesized while earlier ones play, so the first word comes no later. Telegram voice replies and the voice satellite keep their 1200-char caps.
+- `hooks/useScreenAwakeWhile.ts` (new): the dashboard holds a screen wake lock from the first spoken sentence to the end of the reply (5 min cap), so a 1-minute auto-lock should no longer cut a long reply (iOS pauses the audio on lock). Re-taken when the page is visible again; a refusal is logged as `[wake]` in the browser console. **Pending an iPhone check** (home-screen app, Auto-Lock 1 min): if iOS refuses the lock outside a tap, the next step is to request it inside the send/mic tap.
+
+### Upgrade
+
+None: the deploy rebuilds the frontend.
+
+### Files
+
+`frontend/src/lib/speech-text.ts`, `speech-text.test.ts`, `frontend/src/hooks/useScreenAwakeWhile.ts` + test (new), `useTTSPlayback.ts`; docs `docs/FRONTEND.md`, `docs/VOICE_AND_TTS.md`, `TECHNICAL_REFERENCE.md`.
+
+---
+
 ## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
 
 Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.

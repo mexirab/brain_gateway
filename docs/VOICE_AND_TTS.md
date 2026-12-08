@@ -522,7 +522,7 @@ How Jess *sounds* (not what she says), chosen per utterance by `orchestrator/voi
 
 The dashboard `/chat` page speaks Jess's replies, including on iOS Safari (needs a secure context for the mic — the dashboard is served over HTTPS via Tailscale Serve, tailnet-only).
 
-**Flow:** streamed reply → `lib/speech-text.ts` (strip code blocks, inline code, URLs, link targets, markdown, tables, emoji, lone surrogates; split into sentences as they complete; merge <12-char fragments; `splitLong()` cuts any segment over 400 chars — after a comma/semicolon/em dash past a third of the window, else at a space, else a hard cut that never splits a surrogate pair — so each request stays under the backend cap; spoken budget `SPEECH_MAX_CHARS` = 1200 chars (same as Telegram `TELEGRAM_VOICE_REPLY_MAX_CHARS`), then "The rest is on screen.") → `lib/speech-queue.ts` (per-segment `POST /api/tts/synthesize` while still streaming, ≤2 in flight per tab, ordered playback) → `hooks/useTTSPlayback.ts`.
+**Flow:** streamed reply → `lib/speech-text.ts` (strip code blocks, inline code, URLs, link targets, markdown, tables, emoji, lone surrogates; split into sentences as they complete; merge <12-char fragments; `splitLong()` cuts any segment over 400 chars — after a comma/semicolon/em dash past a third of the window, else at a space, else a hard cut that never splits a surrogate pair — so each request stays under the backend cap; spoken budget `SPEECH_MAX_CHARS` = 2000 chars, about 2.3 min of speech at the dashboard's ~14 chars/s (1200 ≈ 85 s until 2026-12-08; Telegram `TELEGRAM_VOICE_REPLY_MAX_CHARS` and the satellite stay at 1200), then "The rest is on screen.") → `lib/speech-queue.ts` (per-segment `POST /api/tts/synthesize` while still streaming, ≤2 in flight per tab, ordered playback) → `hooks/useTTSPlayback.ts`.
 
 **iOS autoplay:** WebKit rejects `play()` that runs seconds after the tap (`NotAllowedError` — the old hook swallowed it, so no audio on iPhone). The hook keeps ONE `HTMLAudioElement`, unlocks it by playing a tiny silent WAV synchronously inside the send/mic-stop/call/speaker-toggle/replay tap, and reuses it for every clip. The mic button unlocks on its stop tap, right after `recorder.stop()`, not its start tap, so nothing plays while iOS opens the mic (an unconfirmed suspect, see Mic button); call mode still unlocks on its start tap.
 
@@ -565,7 +565,7 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 |--------|---------|----|
 | `blocked` | `NotAllowedError` | "Tap to play" |
 | `asleep` | HTTP 503 (TTS unreachable — the TTS server on Jupiter is stopped; status name kept from the Helios era) | "Jess's voice is offline — tap to retry" |
-| `interrupted` | iOS paused the element (screen lock, call, Siri) | "Voice paused — tap to replay" |
+| `interrupted` | iOS paused the element (screen lock, call, Siri). Since 2026-12-08 a screen wake lock (Safari 16.4+, 5 min cap) should hold off auto-lock from the first spoken sentence to the end of the reply (pending an iPhone check; a refusal logs `[wake]` in the console); a manual lock, a refused lock, or auto-lock during a long think before the first sentence still lands here. Replay starts from the beginning | "Voice paused — tap to replay" |
 | `error` | other failure, 30 s client timeout | error text |
 
 **Backend:** `POST /api/tts/synthesize` (`orchestrator/routes_vision.py`) — caps 1000 chars / 2000 UTF-8 bytes, status contract in `TECHNICAL_REFERENCE.md` → Voice. Success pre-pads ~150 ms WAV silence (`TTS_SILENCE_PAD_MS`, same as `/v1/audio/speech`) and calls `shared.mark_voice_activity()`, so `reminder_manager`'s voice-session gate holds house-speaker announcements while the browser speaks (reminders: speakers only, at most ~10 min; phone push is immediate — see Reminder Voice Retry).
@@ -620,7 +620,7 @@ Continuous voice conversation in `/chat`: speak, Jess answers aloud, she listens
 - Safari normally keeps the mic permission for the page, but some setups may re-prompt each turn; dismissing the prompt ends the call.
 - Energy VAD can't tell the user from other people: anything transcribed is sent as the user's message. Steady TV-like noise is discarded; conversation in the room is not.
 - Interrupt waits for the text stream to finish before listening again.
-- A full-budget (1200-char) reply runs ~75–90 s of speech; Interrupt is a tap, not barge-in. Voice turns are normally short (the orchestrator adds a conciseness hint for voice).
+- A full-budget (2000-char, since 2026-12-08) reply runs ~2.3 min of speech (dashboard playback ~14 chars/s, measured on real replies 2026-12-01..08; slower with the soothing style), and the mic stays released until it ends; Interrupt is a tap, not barge-in. Voice turns are normally short (the orchestrator adds a conciseness hint for voice).
 - The OpenAI-compatible `/v1/audio/transcriptions` route (not used by `/chat`) still returns an unhandled 500 on STT failure.
 
 ## Reminder Voice Retry
@@ -695,7 +695,7 @@ Measured 2026-10-25 on the brain of the time (Qwen3.8 Flash-Next, `VOICE_THINKIN
 Behaviour:
 - No spoken preamble before searching: ~2 s of silence, then the answer.
 - News questions often search 2–3 times.
-- List answers (movies, events, news) can run 4–6 sentences. The dashboard TTS (`frontend/src/lib/speech-text.ts`) strips markdown and URLs and caps speech at 1200 chars; the voice satellite does the same (`voice_satellite.speakable`, 1200 chars); HA Assist has no such cleanup.
+- List answers (movies, events, news) can run 4–6 sentences. The dashboard TTS (`frontend/src/lib/speech-text.ts`) strips markdown and URLs and caps speech at 2000 chars; the voice satellite does the same (`voice_satellite.speakable`, 1200 chars); HA Assist has no such cleanup.
 
 Known limits (from the SRE and security reviews; not fixed):
 - Brave ("too many requests"), DuckDuckGo and Startpage (CAPTCHA) refuse this server's searches on most days (seen on every day with searches since at least 2026-10-14). Results come from the engines that still answer: Google CSE for general queries, Bing News for news. A burst of searches can also briefly leave news queries with no results.

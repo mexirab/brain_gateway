@@ -204,8 +204,8 @@ docker compose up -d --build --force-recreate frontend
 - `frontend/src/lib/lipsync.ts` — Offline per-clip viseme track (50 fps) for avatar lip-sync
 - `frontend/src/lib/speech-clip-bus.ts` — Pub/sub for TTS clips (`useTTSPlayback` → avatar)
 - `frontend/src/components/chat/VoiceCallBar.tsx` — Replaces the chat input during a call: phase label, Interrupt, End
-- `frontend/src/hooks/useTTSPlayback.ts` — One persistent `HTMLAudioElement` unlocked by a silent WAV inside the user tap (iOS Safari autoplay); statuses `idle|loading|speaking|blocked|asleep|interrupted|error`; 30 s per-request timeout
-- `frontend/src/lib/speech-text.ts` — Markdown/code/URL/emoji stripping, streamed sentence splitting, `splitLong()` 400-char per-request segments, 1200-char spoken budget `SPEECH_MAX_CHARS` ("The rest is on screen.")
+- `frontend/src/hooks/useTTSPlayback.ts` — One persistent `HTMLAudioElement` unlocked by a silent WAV inside the user tap (iOS Safari autoplay); statuses `idle|loading|speaking|blocked|asleep|interrupted|error`; 30 s per-request timeout; holds a screen wake lock while `loading`/`speaking` (`hooks/useScreenAwakeWhile.ts`: re-taken when the page is visible again, 5 min cap, refusal logged as `[wake]`) so auto-lock shouldn't cut a long reply (iPhone check pending)
+- `frontend/src/lib/speech-text.ts` — Markdown/code/URL/emoji stripping, streamed sentence splitting, `splitLong()` 400-char per-request segments, 2000-char (~2.3 min) spoken budget `SPEECH_MAX_CHARS` ("The rest is on screen.")
 - `frontend/src/lib/speech-queue.ts` — Per-sentence synth during streaming, ordered playback, ≤2 synth requests in flight per tab
 - Tests: `frontend/src/lib/speech-text.test.ts`, `frontend/src/lib/speech-queue.test.ts`, `frontend/src/lib/vad.test.ts`, `frontend/src/lib/audio-session.test.ts`, `frontend/src/lib/lipsync.test.ts`, `frontend/src/lib/speech-clip-bus.test.ts`, `frontend/src/hooks/useVoiceRecorder.test.tsx`, `frontend/src/components/chat/ChatInput.test.tsx` (vitest)
 - `frontend/src/app/(private)/workouts/page.tsx` — Workout page: location picker, program line, today's plan, inline set logging, history
