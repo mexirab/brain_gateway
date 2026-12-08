@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — make_media: a yes to "redo it?" works after a shared picture (2026-12-08)
+
+Branch `fix/media-gate-redo-offer`.
+
+### Why
+
+The owner shared a picture Jess made back into chat (a photo makes the turn strict), Jess offered "Want me to redo it with …?", and every "yes" was refused: the write gate only took an offer naming a picture ("make another picture?"). The refusal note then had Jess say "send any message and I'll fire it", so "go" and "try now" were refused too, in a loop.
+
+### What
+
+- `tool_intent.py` `_media_redo_offer`: Jess's own do-over offer counts as a make_media offer (MEDIA only, so it opens no other write):
+  - one whose object is a picture or video and ends there ("Want me to redo the picture with …?", "another version of the video?"), at any time; "redo the receipt photo?", "redo the image search?", "redo that from the photo" aren't one;
+  - a do-over of "it" ("redo it with …", "redo that one", "regenerate it", "make it again", "another version", "redo that picture of the cat"), or "try again" / "give it another go" / "want another one" next to a picture or video word, only within an hour of a job ComfyUI took (`media_maker.made_recently()`, new: reads `media_jobs`, False when unreadable or future-dated) and when neither the offer (up to its "with …") nor the sentence before names another kind of thing;
+  - a photo word nearby never counts on its own: a shared photo is what usually makes the turn strict, so "I couldn't read the photo. Want me to try again?" (no picture in the last hour), "Should I redo the calculation?" or "I logged the meal from your photo. Want me to redo it?" open nothing;
+  - the user's own "try again" or "redo it" on a strict turn is still not a request.
+- make_media's refusal note names what works (Jess's "Want me to make another picture with …?" / "Want me to redo the picture with …?", the user's "make a picture of …", "animate this photo"), asks Jess to say where an idea came from when text she read suggested it, and tells the model never to claim another message will run it.
+- Known limit (module docstring): within an hour of a picture or video (any channel), a yes to a do-over of "it" (about a draft or a recipe too) or to "try again?" next to a photo word (re-reading the user's photo too) lets make_media run that turn.
+
+### Files
+
+`orchestrator/tool_intent.py`, `orchestrator/media_maker.py`, `orchestrator/tests/test_media_maker.py`, `docs/PICTURES_AND_VIDEOS.md`, `TECHNICAL_REFERENCE.md`, `CHANGELOG.md`.
+
+---
+
 ## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
 
 Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.
