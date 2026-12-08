@@ -132,3 +132,157 @@ async def test_execute_tool_error_text_is_redacted(configured_secrets, exc, pref
     assert out.startswith(prefix)
     assert SECRET not in out
     assert "<redacted>" in out
+
+
+# ---------------------------------------------------------------------------
+# RedactSecretsFilter: the log-handler backstop
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def filtered_logger():
+    """A private logger whose only handler carries the filter: (logger, capture)."""
+    import logging
+
+    from orchestrator.tests._helpers import LogCapture
+
+    log = logging.getLogger("orchestrator.tests.redaction_probe")
+    capture = LogCapture()
+    capture.addFilter(redaction.RedactSecretsFilter())
+    log.addHandler(capture)
+    old_level, old_propagate = log.level, log.propagate
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+    try:
+        yield log, capture
+    finally:
+        log.removeHandler(capture)
+        log.setLevel(old_level)
+        log.propagate = old_propagate
+
+
+def test_filter_scrubs_message_args(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] call failed: %s", f"Illegal header value b'Bearer {SECRET} '")
+    assert SECRET not in capture.text
+    assert "[PROBE] call failed: Illegal header value b'Bearer <redacted> '" in capture.text
+
+
+def test_filter_leaves_a_clean_record_alone(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.info("[PROBE] %d rows", 3)
+    record = capture.records[-1]
+    assert (record.msg, record.args) == ("[PROBE] %d rows", (3,))
+
+
+def test_filter_scrubs_traceback(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    try:
+        raise RuntimeError(f"Illegal header value b'Bearer {SECRET} '")
+    except RuntimeError:
+        log.exception("[PROBE] boom")
+    assert SECRET not in capture.text
+    assert "[PROBE] boom" in capture.text
+    assert "RuntimeError: Illegal header value b'Bearer <redacted> '" in capture.text
+
+
+def test_json_formatter_prints_the_scrubbed_traceback(configured_secrets, filtered_logger):
+    import json
+
+    from orchestrator.log_config import JSONFormatter
+
+    log, capture = filtered_logger
+    try:
+        raise RuntimeError(f"token {SECRET}")
+    except RuntimeError:
+        log.exception("[PROBE] boom")
+    entry = json.loads(JSONFormatter().format(capture.records[-1]))
+    assert SECRET not in json.dumps(entry)
+    assert "RuntimeError: token <redacted>" in entry["exception"]
+
+
+def test_filter_fails_closed(configured_secrets, filtered_logger, monkeypatch):
+    def broken(text):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(redaction, "redact_secrets", broken)
+    log, capture = filtered_logger
+    log.error("[PROBE] call failed: %s", SECRET)  # must not raise into the caller
+    assert SECRET not in capture.text
+    message = capture.records[-1].getMessage()
+    assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+
+
+def test_filter_withholds_a_format_bug_with_its_location(filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] two %s %s", "one")  # wrong arg count: getMessage raises
+    message = capture.records[-1].getMessage()
+    assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+
+
+def test_filter_scrubs_dict_args(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] auth %(header)s", {"header": f"Bearer {SECRET}"})
+    assert SECRET not in capture.text
+    assert "[PROBE] auth Bearer <redacted>" in capture.text
+
+
+def test_filter_scrubs_stack_info(configured_secrets):
+    import logging
+
+    stack = f"Stack (most recent call last):\n  probe(token={SECRET!r})"
+    record = logging.LogRecord("probe", logging.WARNING, __file__, 1, "[PROBE] here", None, None, sinfo=stack)
+    assert redaction.RedactSecretsFilter().filter(record) is True
+    assert SECRET not in record.stack_info
+    assert "probe(token='<redacted>')" in record.stack_info
+
+
+def test_filter_handles_exc_info_without_an_exception(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] no exception: %s", SECRET, exc_info=True)  # outside an except
+    assert SECRET not in capture.text
+    assert "[PROBE] no exception: <redacted>" in capture.text
+
+
+def test_configure_logging_installs_the_filter():
+    import logging
+
+    from orchestrator.log_config import configure_logging
+
+    root, uv = logging.getLogger(), logging.getLogger("uvicorn")
+    saved_root, saved_level, saved_uv = list(root.handlers), root.level, list(uv.handlers)
+    uv_handler = logging.StreamHandler()
+    uv.addHandler(uv_handler)
+    try:
+        configure_logging("INFO")
+        configure_logging("INFO")  # idempotent: one filter per handler
+        for handler in (root.handlers[0], uv_handler):
+            assert sum(isinstance(f, redaction.RedactSecretsFilter) for f in handler.filters) == 1
+        # Payload libraries' args are dropped first, the rest is scrubbed after.
+        kinds = [type(f).__name__ for f in root.handlers[0].filters]
+        assert kinds.index("DropPayloadArgsFilter") < kinds.index("RedactSecretsFilter")
+    finally:
+        root.handlers[:] = saved_root
+        root.setLevel(saved_level)
+        uv.handlers[:] = saved_uv
+
+
+def test_log_ring_stores_scrubbed_lines(configured_secrets):
+    import logging
+
+    from orchestrator.log_buffer import LogRingBuffer
+
+    ring = LogRingBuffer(capacity=10)
+    log = logging.getLogger("orchestrator.tests.ring_probe")
+    log.addHandler(ring)
+    try:
+        try:
+            raise RuntimeError(f"token {SECRET}")
+        except RuntimeError:
+            log.exception("[PROBE] failed with %s", SECRET)
+    finally:
+        log.removeHandler(ring)
+    (entry,) = ring.errors()
+    assert SECRET not in entry["message"]
+    assert "[PROBE] failed with <redacted>" in entry["message"]
+    assert "RuntimeError: token <redacted>" in entry["message"]
