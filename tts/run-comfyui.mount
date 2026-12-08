@@ -1,0 +1,14 @@
+# /etc/systemd/system/run-comfyui.mount on Helios: ComfyUI's RAM folder for make_media inputs
+# (re-encoded start photos) and outputs, 2 GiB at most, owned by the `comfyui` user. A tmpfs of its
+# own, not a folder on Helios's shared /run: uploads can't fill /run (which resolved, sudo and
+# systemd need). Gone at every Helios sleep (a power cut). Pulled in by comfyui.service
+# (RequiresMountsFor=/run/comfyui), which also empties it at every start and stop. Install: step 1
+# in the header of tts/comfyui-helios.service. Check: findmnt /run/comfyui
+[Unit]
+Description=ComfyUI RAM folder (make_media inputs + outputs, 2 GiB cap)
+
+[Mount]
+What=tmpfs
+Where=/run/comfyui
+Type=tmpfs
+Options=size=2G,mode=0700,uid=comfyui,gid=comfyui,nosuid,nodev,noexec

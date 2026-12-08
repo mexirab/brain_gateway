@@ -1,7 +1,9 @@
 """Pictures and short videos drawn by ComfyUI (the ``make_media`` tool).
 
-ComfyUI runs on another box (Saturn's RTX 3090 on the live install) and is
-reached over Tailscale Serve, tailnet only: it has no login of its own.
+ComfyUI runs on another box: on the live install Helios's RTX PRO 5000
+(GPU1; the brain has the RTX 5090), reached over the LAN on a port that only
+Jupiter can reach (tts/comfyui-helios.service), with Saturn's RTX 3090 behind
+Tailscale Serve as the rollback. It has no login of its own.
 docs/PICTURES_AND_VIDEOS.md is the runbook.
 
 Rules (why this module exists instead of handing the model a graph):
@@ -18,8 +20,7 @@ Rules (why this module exists instead of handing the model a graph):
   ``COMFYUI_MEDIA_DIR`` under Jess's own id (never ComfyUI's file name) and
   posts an inbox card (kind ``media``) + Web Push. A failure posts a
   ``media_failed`` message card instead. ``resume_pending()`` restarts the
-  watchers at startup, so a deploy in the middle of an 11-minute video loses
-  nothing.
+  watchers at startup, so a deploy in the middle of a video loses nothing.
 - **Untrusted bytes.** The file from ComfyUI is size-capped per kind and
   must be a PNG (picture) or an MP4 (video) by its magic bytes; the stored
   extension (and so the type ``/api/media`` serves) comes from that check,
@@ -43,10 +44,27 @@ Rules (why this module exists instead of handing the model a graph):
   characters, accents and Cyrillic/Greek look-alikes don't hide a word).
   Word lists (English plus a few Chinese/Japanese/Korean terms): a reworded
   or spelled-apart prompt passes, and the photo itself isn't looked at.
-- **Reaching the box.** Containers can't resolve MagicDNS names, so
-  ``COMFYUI_CONNECT_IP`` pins the address; TLS still verifies the certificate
-  against the URL's host name (``sni_hostname``). No proxy or CA settings are
-  taken from the environment (``trust_env=False``).
+- **Reaching the box.** A plain LAN URL (``http://10.0.0.195:8188``) needs
+  nothing else. For a tailnet box, containers can't resolve MagicDNS names,
+  so ``COMFYUI_CONNECT_IP`` pins the address; TLS still verifies the
+  certificate against the URL's host name (``sni_hostname``). No proxy or CA
+  settings are taken from the environment (``trust_env=False``).
+- **Helios is power-tiered.** When ComfyUI runs on the brain's own box
+  (``on_brain_box()``: COMFYUI_URL / COMFYUI_CONNECT_IP names MODEL_URL's
+  host) and HELIOS_WAKE_ENABLED is on: a start that finds ComfyUI silent
+  while the plug's switch is off sends a wake and answers ``waking`` ("ask
+  again in about two minutes", as chat does: a boot is far longer than a tool
+  call); with the switch on (or unreadable) it waits up to WAKE_GRACE_SECONDS
+  for ComfyUI to come up (it starts beside the brain after a boot), except
+  when the plug is on but Helios draws next to nothing (shut down with the
+  plug left on, or just powering up): a wake would do nothing then, so it
+  answers ``unreachable_helios`` at once. A watcher whose polls fail while the
+  switch is off closes the job as ``box_off`` with a card at once instead of
+  waiting out the deadline (a power cut empties ComfyUI's queue); only the
+  switch counts there, never a low power reading (a sensor blip must not
+  close a running job). ``helios_power.sleep_helios()`` refuses while
+  ``busy_on_helios()``. Pointing COMFYUI_URL back at Saturn turns all of this
+  off by itself; ``resume_pending()`` logs at startup whether it is on.
 - **No personal content in logs:** job ids, kinds, sizes, durations and
   error codes only, never the prompt. ``media_jobs`` doesn't store it.
 
@@ -55,10 +73,18 @@ wait can run long; a job still running at its deadline is left to finish on
 the box (only a pending one is taken off the queue); the copies on the box
 stay there until pruned on the box (``output/jess/``, with the prompt in its
 metadata unless ComfyUI runs with ``--disable-metadata``; the re-encoded start
-photos in ``input/jess/``); ComfyUI has no login, so any tailnet device can
-read those and a job's graph while it is queued; the start photo for a video
-is the last one shared in chat (same rule as ``analyze_image``), held in
-memory only, so it is gone after a restart.
+photos in ``input/jess/``); ComfyUI has no login, so anything that reaches its
+port (Jupiter only on Helios; any tailnet device on Saturn) can read those and
+a job's graph while it is queued; the start photo for a video is the last one
+shared in chat (same rule as ``analyze_image``), held in memory only, so it is
+gone after a restart. A job isn't kept while Helios wakes: the user asks
+again. Helios switched off and back on between two polls reads as ``lost``
+(ComfyUI restarted), not ``box_off``. A sleep through the HA app or the plug
+itself isn't refused. A start on Helios can wait up to ~35 s before
+answering (probe, plug read capped at PLUG_READ_SECONDS, grace, probe), a
+long silence on a voice turn; the usual case is a quick probe. Plug reads go
+through ``helios_power.helios_power_status()``, so they also feed its gauges
+and its failed-poll counter (whose warning assumes the 60 s poll rhythm).
 """
 
 from __future__ import annotations
@@ -66,6 +92,7 @@ from __future__ import annotations
 import asyncio
 import binascii
 import io
+import ipaddress
 import logging
 import os
 import random
@@ -118,10 +145,12 @@ SAFE_NEGATIVE = (
     "nude, naked, nsfw, sexual, suggestive pose, revealing clothing, underwear, lingerie, cleavage, bare skin"
 )
 
-# Measured on Saturn's RTX 3090 (2026-12-04): a picture ~50-60 s; a 5 s 720p
-# video 11 min, 1 s ~2 min. Cost grows faster than the length.
+# What Jess tells the user. Measured through Jess on Helios's RTX PRO 5000 (2026-12-08): a
+# picture 15-25 s queue → stored; a 5 s 1280x704 video 2 min 50 s. Shorter videos are scaled
+# down (cost grows faster than the length). On Saturn's RTX 3090 (the rollback) a picture is
+# ~1 min and a 5 s video 11 min, so these run short there; the deadlines cover both.
 PICTURE_MINUTES = 1
-VIDEO_MINUTES = {1: 2, 2: 4, 3: 6, 4: 8, 5: 11}
+VIDEO_MINUTES = {1: 1, 2: 1, 3: 2, 4: 2, 5: 3}
 
 # Past this a job is dropped (the queue may hold other apps' work first).
 DEADLINE_SECONDS = {"picture": 20 * 60, "video": 60 * 60}
@@ -136,6 +165,14 @@ _STALE_AFTER = timedelta(days=1)
 # ComfyUI must miss the job this many polls in a row (neither queued nor in
 # history) before it counts as lost.
 _LOST_POLLS = 3
+# ComfyUI on Helios (on_brain_box()): the check before a job; how long a start
+# waits for a powered Helios's ComfyUI to answer (it starts beside the brain
+# after a boot); how often a failing watcher reads the plug.
+PROBE_SECONDS = 3.0
+PLUG_READ_SECONDS = 10.0
+WAKE_GRACE_SECONDS = 20.0
+_GRACE_POLL_SECONDS = 2.0
+PLUG_CHECK_SECONDS = 60.0
 
 MAX_PROMPT_CHARS = 2000
 # A 1536x1024 PNG is ~3 MB, a 5 s 720p MP4 ~5 MB.
@@ -290,6 +327,47 @@ def kind_available(kind: str) -> bool:
 
 def media_dir() -> Path:
     return Path(settings.comfyui_media_dir)
+
+
+def on_brain_box() -> bool:
+    """True when ComfyUI runs on the brain's own box (Helios, the one the HA
+    smart plug powers): COMFYUI_CONNECT_IP, or else COMFYUI_URL's host, is
+    MODEL_URL's host. IP literals compare as addresses, names case-blind;
+    anything that doesn't parse is False (no wake, no sleep refusal).
+    voice_satellite._on_brain_host answers a similar question with the
+    opposite default (unclear = same host); here unclear must not touch the
+    plug."""
+    try:
+        comfy = settings.comfyui_connect_ip.strip() or httpx.URL(settings.comfyui_url).host
+        brain = httpx.URL(settings.model_url or "").host
+    except (httpx.InvalidURL, ValueError, TypeError):
+        return False
+    if not comfy or not brain:
+        return False
+    try:
+        return ipaddress.ip_address(comfy) == ipaddress.ip_address(brain)
+    except ValueError:
+        return comfy.lower() == brain.lower()
+
+
+def wakes_helios() -> bool:
+    """make_media handles Helios's power: on, on Helios, wake-on-demand on."""
+    return enabled() and bool(settings.helios_wake_enabled) and on_brain_box()
+
+
+def busy_on_helios() -> bool:
+    """A job is being started, or queued with a live watcher, on Helios: a
+    power cut would lose it (helios_power.sleep_helios refuses then). A queued
+    row whose watcher is gone (its close failed, or the startup resume broke)
+    doesn't count: it would hold the refusal until a restart. The row is
+    inserted and its watcher spawned before the start gives its slot back, so
+    there is no gap. Reads SQLite: run in a thread."""
+    if not (enabled() and on_brain_box()):
+        return False
+    if _starting > 0:
+        return True
+    watched = _watchers.copy()  # one atomic copy: the event loop may change the dict
+    return any(job["id"] in watched for job in _queued_jobs())
 
 
 def valid_id(value: Any) -> bool:
@@ -768,6 +846,62 @@ async def probe(timeout: float = 5.0) -> Tuple[bool, str]:
         return False, type(e).__name__
 
 
+async def _answers(client: httpx.AsyncClient) -> bool:
+    """ComfyUI answers GET /system_stats within PROBE_SECONDS."""
+    try:
+        r = await _call(client, "GET", "/system_stats", timeout=PROBE_SECONDS)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return False
+    return r.status_code == 200
+
+
+async def _plug() -> tuple[str, str]:
+    """Helios's plug: (switch, inferred). switch is on | off | unknown;
+    inferred is running | asleep | unknown (asleep also when the switch is on
+    but the box draws under the idle threshold). ("unknown", "unknown") when
+    the read fails or takes over PLUG_READ_SECONDS. Never raises."""
+    try:
+        from orchestrator import helios_power
+
+        status = await asyncio.wait_for(helios_power.helios_power_status(), PLUG_READ_SECONDS)
+    except Exception as e:  # noqa: BLE001 — TimeoutError included; never raises
+        logger.warning("[MEDIA] Reading Helios's plug failed: %s", type(e).__name__)
+        return "unknown", "unknown"
+    if not status.get("ok"):
+        return "unknown", "unknown"
+    return str(status.get("switch") or "unknown"), str(status.get("inferred") or "unknown")
+
+
+async def _box_ready(client: httpx.AsyncClient) -> str:
+    """Before a job on Helios: "" once ComfyUI answers. Else the plug decides:
+    switch off → wake → "waking" (a boot takes ~2 min, longer than a tool call
+    should wait: the user asks again, as in chat), "unreachable_helios" if the
+    wake failed; switch on but next to no power drawn (shut down with the plug
+    left on, or just powering up: a wake would do nothing) →
+    "unreachable_helios" at once; on or unreadable → wait up to
+    WAKE_GRACE_SECONDS for ComfyUI to finish starting, else
+    "unreachable_helios"."""
+    if await _answers(client):
+        return ""
+    switch, inferred = await _plug()
+    if switch == "off":
+        from orchestrator import helios_power
+
+        wake = await helios_power.wake_helios()
+        if wake.get("ok"):  # sent now, or one already on its way (debounced)
+            logger.info("[MEDIA] ComfyUI's box (Helios) is off: wake sent")
+            return "waking"
+        return "unreachable_helios"
+    if switch == "on" and inferred == "asleep":
+        return "unreachable_helios"
+    deadline = time.monotonic() + WAKE_GRACE_SECONDS
+    while (left := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(_GRACE_POLL_SECONDS, left))
+        if await _answers(client):
+            return ""
+    return "unreachable_helios"
+
+
 def _comfy_name_ok(name: Any, subfolder: Any) -> bool:
     """A plain file name + relative subfolder from ComfyUI: no "..", no
     leading "/" (ComfyUI refuses those too; this is belt and braces)."""
@@ -1036,7 +1170,10 @@ async def start(
         _starting += 1
     # Shielded: a cancelled tool call (a client that hung up) must not leave a
     # job ComfyUI already has without its row or its watcher (nobody would
-    # collect the file or clear the prompt from /history).
+    # collect the file or clear the prompt from /history). The shield also
+    # covers the wait for Helios (_box_ready): a caller that hangs up during
+    # it still gets the job, as an inbox card. A start that ends after
+    # shutdown() leaves a queued row that resume_pending() picks up.
     task = asyncio.ensure_future(_start_reserved(kind, prompt, shape, seconds, from_photo, safe))
     _start_tasks.add(task)
     task.add_done_callback(_start_tasks.discard)
@@ -1062,6 +1199,14 @@ async def _start_reserved(
         seed = random.randint(0, 2**53)
         try:
             async with _client() as client:
+                if wakes_helios():
+                    ready = await _box_ready(client)
+                    if ready:
+                        outcome = "waking" if ready == "waking" else "unreachable"
+                        MEDIA_JOBS_TOTAL.labels(kind=kind, outcome=outcome).inc()
+                        if outcome == "unreachable":
+                            logger.warning("[MEDIA] ComfyUI on Helios isn't answering; a %s wasn't started", kind)
+                        return {"ok": False, "error": ready}
                 start_image = await _upload_photo(client, photo[0], "png", job_id) if photo else None
                 if kind == "picture":
                     graph = picture_graph(prompt, shape, seed, safe=safe)
@@ -1115,6 +1260,8 @@ _FAIL_TEXT = {
     "lost": "The image box restarted before the {kind} was done. Ask me again.",
     "error": "The image box hit an error making the {kind}. Ask me again, or check ComfyUI.",
     "bad_file": "The {kind} didn't come out right. Ask me again.",
+    "box_off": "Helios, the box that makes pictures and videos, was switched off before the {kind} was done. "
+    "Ask me again once it's back on.",
 }
 
 
@@ -1185,6 +1332,7 @@ async def _watch(job: Dict[str, Any]) -> None:
     missing = 0
     warned = False
     queue_checked = float("-inf")
+    plug_checked = float("-inf")
     try:
         async with _client() as client:
             while True:
@@ -1229,6 +1377,20 @@ async def _watch(job: Dict[str, Any]) -> None:
                     if not warned:
                         logger.warning("[MEDIA] Polling %s failed (will retry): %s", job["id"], type(e).__name__)
                         warned = True
+                    # No connection on Helios: if the plug's switch is off, a power
+                    # cut emptied ComfyUI's queue. Say so now, not at the deadline.
+                    # The switch only: a low power reading (a sensor blip) must not
+                    # close a job that may still be running.
+                    if (
+                        isinstance(e, httpx.TransportError)
+                        and time.monotonic() - plug_checked >= PLUG_CHECK_SECONDS
+                        and wakes_helios()
+                    ):
+                        plug_checked = time.monotonic()
+                        switch, _ = await _plug()
+                        if switch == "off":
+                            await _fail(job, "box_off")
+                            return
                 if datetime.now(UTC) >= deadline:
                     await _drop_pending(client, prompt_id)
                     await _fail(job, "timeout")
@@ -1252,6 +1414,14 @@ async def resume_pending() -> int:
     the ones far past their deadline. Returns watchers started."""
     if not enabled():
         return 0
+    # Booleans only: says whether the Helios paths (wake, box_off, sleep
+    # refusal) are on, e.g. when MODEL_URL and COMFYUI_URL name the same box
+    # differently (a name and an IP) and on_brain_box() can't match them.
+    logger.info(
+        "[MEDIA] ComfyUI on the brain's box: %s; wakes Helios: %s",
+        "yes" if on_brain_box() else "no",
+        "yes" if wakes_helios() else "no",
+    )
     started = 0
     now = datetime.now(UTC)
     for job in await asyncio.to_thread(_queued_jobs):
@@ -1291,6 +1461,10 @@ _REFUSAL_TEXT = {
     "no_photo": "Nothing was started: there's no recent photo in this chat to start from (or it isn't a JPEG, "
     "PNG or WebP). Ask the user to share the photo again.",
     "unreachable": "Nothing was started: the image box (ComfyUI) isn't answering. Tell the user it may be off.",
+    "unreachable_helios": "Nothing was started: the picture maker on Helios isn't answering (it may still be "
+    "starting up). Tell the user to ask again in a minute or two.",
+    "waking": "Nothing was started: Helios, the box that makes pictures and videos, was asleep. It's waking up "
+    "now; tell the user to ask again in about two minutes.",
     "rejected_models": "Nothing was started: the image box doesn't have a model file named in Jess's settings "
     "(COMFYUI_* in .env). Tell the user.",
     "rejected": "Nothing was started: the image box refused the request. Tell the user.",

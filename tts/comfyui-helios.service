@@ -1,0 +1,246 @@
+# /etc/systemd/system/comfyui.service on Helios
+# ComfyUI for Jess's make_media (pictures + short videos) on GPU1, the RTX PRO 5000 (48 GB), port
+# 8188. The brain (llama-server-primary.service) has the RTX 5090 (GPU0) to itself since 2026-12-08
+# (docs/internal/QWEN4_UNBOUND.md); this unit can't open that card. Runbook:
+# docs/PICTURES_AND_VIDEOS.md. Rollback: Saturn's ComfyUI (RTX 3090) stays installed; see the end
+# of this header.
+#
+# How Jess reaches it: the orchestrator on Jupiter calls http://10.0.0.195:8188 over the LAN, the
+# same way chat reaches the brain on :8080 (COMFYUI_URL in Jupiter's .env). Helios stays off
+# Tailscale (owner decision), so there is no Tailscale Serve here.
+#
+# ComfyUI has NO login: whoever reaches the port can queue any graph, upload files, and read every
+# queued prompt and every output. So the port answers only Jupiter (10.0.0.248, where the
+# orchestrator's container traffic is NATed from) and loopback: IPAddressDeny=any +
+# IPAddressAllow below (ufw is inactive on Helios; this BPF filter is the control). Any other LAN
+# device times out. The same filter blocks egress: no direct internet connections, so models are
+# staged by hand and there is no ComfyUI-Manager, no custom nodes (--disable-all-custom-nodes) and
+# no partner/API nodes (--offline); the DNS resolver's socket is out of reach too. No token or
+# proxy in front: nothing but Jupiter can connect. Known limits:
+#   - The filter can't tell direction, so this process could also open connections TO Jupiter.
+#   - A source address on a flat LAN is not authentication, and the link is plain http: a LAN
+#     device that spoofs Jupiter's address (ARP) could reach ComfyUI and read prompts in transit.
+#     Mitigation if wanted: static ARP entries for each other on Jupiter and Helios (host config).
+#   - "Only Jupiter" holds while Jupiter forwards nothing to Helios. Never give Jupiter a
+#     10.0.0.0/24 subnet route or exit node on Tailscale, a `tailscale serve` to :8188, or a proxy
+#     tile for it: that traffic would arrive NATed as 10.0.0.248 and pass the filter.
+#
+# GPU lock (two locks, checked 2026-12-08 with transient systemd-run units under this sandbox):
+#   1. DevicePolicy=closed + DeviceAllow /dev/nvidia1 only (minor 1 = the PRO 5000 at PCI 03:00.0;
+#      `nvidia-smi -q | grep -E "^GPU |Minor"`). /dev/nvidia0, the brain's 5090, can't be opened.
+#   2. CUDA_VISIBLE_DEVICES = the PRO 5000's UUID, from /etc/comfyui/gpu.env (never in the repo).
+#      NOT an index: with /dev/nvidia0 blocked, CUDA sees one card and calls it 0, so
+#      CUDA_DEVICE_ORDER=PCI_BUS_ID + CUDA_VISIBLE_DEVICES=1 finds NO device, and "0" would mean
+#      the 5090 if lock 1 were ever removed. The 5090's UUID under lock 1 finds no device either:
+#      both locks fail closed. The ready check below refuses a start that has no CUDA device
+#      (ComfyUI would otherwise fall back to the CPU and be uselessly slow).
+#
+# Software (pinned):
+#   - ComfyUI v0.46.3 = commit cab5f4e13b83c58482cd514afb22ca925e117638 (the version make_media
+#     was built and tested on, Saturn 2026-12-04), a `git archive` of Jupiter's offline mirror
+#     /mnt/media/model-archive/software/comfyanonymous__ComfyUI.git, in /opt/comfyui/ComfyUI
+#     (root-owned; this unit only reads it).
+#   - venv /opt/comfyui/venv on Helios's system Python 3.12, every package pinned with a sha256 in
+#     tts/comfyui-helios-requirements.txt (torch 2.14.1+cu130; no torchaudio, ComfyUI only warns).
+# Measured through Jess (2026-12-08, installed exactly as below): picture 15-25 s queue → stored,
+#   15.8 GiB peak on GPU1 (~15 GiB kept loaded after); 5 s 1280x704 video 2 min 50 s, 36.9 GiB peak,
+#   GPU1 90 °C at 302 W (its power limit). GPU0 (brain) unchanged at 25.1 GiB throughout; brain
+#   decode 225-244 tok/s during a video render. RAM peak 8.7 GB. systemd-analyze security: 1.6.
+# Models: /home/labadmin/models/comfyui/{diffusion_models,text_encoders,vae,loras}, copied from
+#   Saturn and checked with `sha256sum -c SHA256SUMS` there. Which files: docs/PICTURES_AND_VIDEOS.md
+#   → Model files. Their names live in Jupiter's .env only (COMFYUI_PICTURE_MODEL, ...).
+#
+# Privacy:
+#   - --disable-metadata: outputs don't carry the graph (prompt included). Jess strips it from her
+#     own copy anyway.
+#   - Input (re-encoded start photos) and output live in RAM: /run/comfyui is its own 2 GiB tmpfs
+#     (tts/run-comfyui.mount; a size cap, so uploads can't fill Helios's shared /run). Emptied at
+#     every start and stop, gone at every Helios sleep (a power cut); /etc/tmpfiles.d/comfyui.conf
+#     (step 6) also deletes files untouched for 2 h at the daily systemd-tmpfiles-clean run. Jess
+#     collects a file within seconds and then deletes the job from /history. Uploads are capped at
+#     16 MB each (--max-upload-size; a start photo is a few MB).
+#   - ComfyUI's own database in memory (--database-url sqlite:///:memory:); only its UI settings
+#     persist (/var/lib/comfyui/user).
+#   - Logs: their own journal namespace (LogNamespace=comfyui), kept in RAM only for at most a day
+#     (/etc/systemd/journald@comfyui.conf, step 1): a graph ComfyUI refuses is logged with its
+#     input values. Promtail reads the default namespace only, so they never reach Loki. Read
+#     them with `journalctl --namespace=comfyui`.
+#
+# Sandbox: own nologin `comfyui` user, read-only code/venv/models, writable only its state and RAM
+# dirs, only the GPU1 device nodes, lower CPU/IO weight than the brain (whose n-gram table is read
+# from host RAM by the CPU on every token), a memory cap with the OOM killer pointed here first,
+# and it starts after the brain on a wake. It refuses to start (ExecCondition: skipped, not
+# failed) while the installed brain unit can open GPU1 (a two-GPU rollback), and stops retrying
+# after 5 failed starts in 30 min. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both
+# break CUDA). Check with: systemd-analyze security comfyui
+#
+# Install (owner steps on Helios; CI never deploys to Helios). From the Jupiter checkout. The
+# `ssh … sudo` one-liners need passwordless sudo on Helios (it has it); else run them in a shell.
+#   1. User, dirs, RAM folder, RAM-only journal:
+#        sudo useradd --system --no-create-home --shell /usr/sbin/nologin comfyui
+#        sudo install -d -m 755 /opt/comfyui /etc/comfyui
+#        scp tts/run-comfyui.mount labadmin@10.0.0.195:/tmp/ &&
+#          ssh labadmin@10.0.0.195 'sudo install -m 644 /tmp/run-comfyui.mount /etc/systemd/system/'
+#        printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\nMaxRetentionSec=1day\n' \
+#          | sudo tee /etc/systemd/journald@comfyui.conf >/dev/null
+#   2. GPU1's UUID (stays on Helios):
+#        echo "CUDA_VISIBLE_DEVICES=$(nvidia-smi --query-gpu=uuid --format=csv,noheader -i 00000000:03:00.0)" \
+#          | sudo tee /etc/comfyui/gpu.env >/dev/null && sudo chmod 644 /etc/comfyui/gpu.env
+#      Check it names the PRO 5000: nvidia-smi -L
+#   3. Code, from the Jupiter checkout:
+#        git -C /mnt/media/model-archive/software/comfyanonymous__ComfyUI.git archive \
+#          --prefix=ComfyUI/ cab5f4e13b83c58482cd514afb22ca925e117638 \
+#          | ssh labadmin@10.0.0.195 'sudo tar -x -C /opt/comfyui --no-same-owner'
+#      Model paths (Helios):
+#        printf 'helios:\n  base_path: /home/labadmin/models/comfyui\n  diffusion_models: diffusion_models\n  text_encoders: text_encoders\n  vae: vae\n  loras: loras\n' \
+#          | sudo tee /opt/comfyui/extra_model_paths.yaml >/dev/null
+#   4. venv (needs internet once, as root; ~4 GB, mostly torch + CUDA libraries). Helios has no
+#      python3.12-venv (installing it would also upgrade the system Python), so the venv is made
+#      without pip and filled by the system pip (24.0, `--python`):
+#        D=$(ssh labadmin@10.0.0.195 mktemp -d) && scp tts/comfyui-helios-requirements.txt labadmin@10.0.0.195:$D/
+#        sudo install -m 644 $D/comfyui-helios-requirements.txt /opt/comfyui/requirements.lock
+#        sudo python3 -m venv --without-pip /opt/comfyui/venv
+#        sudo python3 -m pip --python /opt/comfyui/venv/bin/python install --no-cache-dir \
+#          --require-hashes --no-deps --only-binary=:all: \
+#          --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cu130 \
+#          -r /opt/comfyui/requirements.lock
+#        sudo python3 -m pip --python /opt/comfyui/venv/bin/python check
+#        sudo chmod -R u=rwX,go=rX /opt/comfyui
+#   5. Models (~36 GB, .safetensors only): copy each file from Saturn into
+#      /home/labadmin/models/comfyui/<folder>/ (Saturn can't ssh to Helios: pipe a tar through
+#      Jupiter), then check every file's sha256 against Saturn's copy and against the upstream
+#      Hugging Face record (the file's LFS sha256 in the repo tree API). Files 644, folders 755.
+#   6. RAM-dir cleanup:
+#        printf 'e /run/comfyui/input - - - 2h\ne /run/comfyui/output - - - 2h\n' \
+#          | sudo tee /etc/tmpfiles.d/comfyui.conf >/dev/null
+#   7. This unit:
+#        scp tts/comfyui-helios.service labadmin@10.0.0.195:/tmp/ &&
+#          ssh labadmin@10.0.0.195 'sudo install -m 644 /tmp/comfyui-helios.service /etc/systemd/system/comfyui.service'
+#        sudo systemctl daemon-reload && sudo systemctl enable --now comfyui
+#      Enabled at boot: Helios boots on every wake, and make_media needs ComfyUI up with the brain.
+# Check:
+#   - On Helios: `nvidia-smi` shows ComfyUI's python on GPU1 only, the brain alone on GPU0;
+#     `findmnt /run/comfyui` shows the 2 GiB tmpfs; `journalctl --namespace=comfyui -b` has the log.
+#   - From Jupiter: curl -s http://10.0.0.195:8188/system_stats | head -c 300 (devices: cuda, the
+#     RTX PRO 5000). From any other LAN device the same curl times out.
+#   - systemd-analyze security comfyui
+#
+# Rollback (~1 min): on Jupiter set COMFYUI_URL / COMFYUI_CONNECT_IP back to Saturn's tailnet URL
+# and IP (docs/PICTURES_AND_VIDEOS.md → Saturn), `docker compose up -d --force-recreate
+# orchestrator`. Saturn's comfyui.service is untouched by this move. Optionally on Helios:
+# sudo systemctl disable --now comfyui. If the brain is rolled back to a unit that uses both GPUs
+# (tts/llama-server-primary-qwen4-q8.service), stop and disable this unit FIRST: they would share
+# GPU1. The ExecCondition below skips this unit while the brain unit lists /dev/nvidia1, so a
+# forgotten disable can't take GPU1 from a two-GPU brain at the next wake. It does NOT catch the 27B
+# rollback (tts/llama-server-primary-27b-q6k.service): that brain is GPU0-only, but its rollback
+# re-enables qwen-tts on GPU1, so disable this unit by hand there (that unit's header says so).
+[Unit]
+Description=ComfyUI for Jess make_media (GPU1 RTX PRO 5000 only, port 8188, Jupiter-only)
+# After the brain: on a wake, the brain's cold load gets the disk first.
+After=network-online.target nvidia-persistenced.service llama-server-primary.service
+Wants=network-online.target
+# The 2 GiB RAM folder (tts/run-comfyui.mount).
+RequiresMountsFor=/run/comfyui
+# A broken install stops retrying after 5 failed starts in 30 min.
+StartLimitIntervalSec=30min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=10
+# Must exceed the readiness loop below (120 × ≥1 s).
+TimeoutStartSec=180
+EnvironmentFile=/etc/comfyui/gpu.env
+Environment=HOME=/var/lib/comfyui
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+Environment=DO_NOT_TRACK=1
+WorkingDirectory=/opt/comfyui/ComfyUI
+
+User=comfyui
+Group=comfyui
+StateDirectory=comfyui comfyui/user
+StateDirectoryMode=0700
+ReadWritePaths=/run/comfyui
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/labadmin/models/comfyui
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectProc=invisible
+# Not this unit's business: the brain's key, Docker, the DNS resolver (nothing here resolves names).
+InaccessiblePaths=-/etc/llama-server -/run/docker.sock -/var/run/docker.sock -/run/systemd/resolve
+DevicePolicy=closed
+DeviceAllow=/dev/nvidia1 rw
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia-uvm rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Jupiter + 127.0.0.1 only, both directions (see the header): no other LAN device, no internet.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32 10.0.0.248/32
+# It may listen on 8188 and nothing else.
+SocketBindAllow=tcp:8188
+SocketBindDeny=any
+# The brain wins any CPU/IO contention, and the OOM killer picks this process first.
+Nice=10
+CPUWeight=20
+IOWeight=20
+OOMScoreAdjust=800
+# Measured peak 8.7 GB (a picture, a 5 s video, then a picture: 2026-12-08); ComfyUI sizes its RAM
+# caches to this limit. Helios has 125 GB; the brain's n-gram table and page cache need the rest.
+MemoryHigh=24G
+MemoryMax=32G
+LogNamespace=comfyui
+
+# Skip (not fail) while the installed brain unit can open GPU1: a two-GPU rollback brain owns it.
+ExecCondition=/bin/sh -c '! grep -q "^DeviceAllow=/dev/nvidia1" /etc/systemd/system/llama-server-primary.service'
+# Refuse to start unless the env file is exactly one line naming a GPU UUID (an empty value would
+# mean every card the cgroup lets through, a typo no card; a second line would override the first).
+ExecStartPre=/bin/sh -c '[ "$$(grep -cv "^[[:space:]]*$$" /etc/comfyui/gpu.env)" = 1 ] && grep -qxE "CUDA_VISIBLE_DEVICES=GPU-[0-9a-fA-F-]+" /etc/comfyui/gpu.env'
+# Empty the RAM folder (nothing from a previous run survives), then ComfyUI's two folders.
+ExecStartPre=/usr/bin/find /run/comfyui -mindepth 1 -delete
+ExecStartPre=/usr/bin/mkdir /run/comfyui/input /run/comfyui/output
+
+ExecStart=/opt/comfyui/venv/bin/python main.py \
+  --listen 0.0.0.0 --port 8188 \
+  --extra-model-paths-config /opt/comfyui/extra_model_paths.yaml \
+  --input-directory /run/comfyui/input \
+  --output-directory /run/comfyui/output \
+  --temp-directory /run/comfyui \
+  --user-directory /var/lib/comfyui/user \
+  --database-url sqlite:///:memory: \
+  --max-upload-size 16 \
+  --disable-all-custom-nodes \
+  --offline \
+  --disable-metadata
+
+# Ready check: wait up to 120 s for /system_stats to answer with a CUDA device (a start that fell
+# back to the CPU fails here). Gives up at once if the server died. `$$` is a literal `$` for
+# bash (systemd would expand a bare `$MAINPID` itself, to nothing).
+ExecStartPost=/bin/bash -c "end=$$((SECONDS+120)); while ((SECONDS<end)); do kill -0 $$MAINPID 2>/dev/null || exit 1; s=$$(curl -fs --max-time 2 http://127.0.0.1:8188/system_stats 2>/dev/null) && { grep -q '\"type\": *\"cuda\"' <<<\"$$s\" && exit 0; echo 'ComfyUI started without a CUDA device'; exit 1; }; sleep 1; done; exit 1"
+# Empty the RAM folder on every stop too.
+ExecStopPost=/usr/bin/find /run/comfyui -mindepth 1 -delete
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

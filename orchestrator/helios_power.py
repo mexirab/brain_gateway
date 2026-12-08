@@ -15,7 +15,9 @@ Power semantics (BIOS ``AC Back = Last State``):
   * **Sleep** = ``switch.turn_off`` the plug while Helios is running — a hard
     power-cut. Acceptable because Helios is now stateless: all DBs / ChromaDB
     live on Jupiter; it just reloads model servers on the next boot. Manual
-    only — there is no idle auto-sleep.
+    only — there is no idle auto-sleep. Refused while a coder session or a
+    make_media picture/video is using Helios (the cut would lose that work);
+    a cut through the HA app or the plug itself bypasses this.
 
 Never raises: every entry point returns a dict and increments its metric exactly
 once per call (matches the F-011 / F-013 manager pattern). When the feature is
@@ -207,6 +209,19 @@ async def _coder_using_brain() -> bool:
         return False
 
 
+async def _media_using_helios() -> bool:
+    """True while a make_media picture/video is queued or starting on Helios
+    (ComfyUI on GPU1, media_maker.busy_on_helios). A power cut empties
+    ComfyUI's queue. Errors allow the sleep."""
+    try:
+        from orchestrator import media_maker
+
+        return await asyncio.to_thread(media_maker.busy_on_helios)
+    except Exception as e:  # noqa: BLE001 — never block a sleep on a lookup error
+        logger.warning("[HELIOS] make_media activity check failed (%s); allowing sleep", type(e).__name__)
+        return False
+
+
 async def sleep_helios() -> Dict[str, Any]:
     """Power Helios off by turning the smart plug off via Home Assistant.
 
@@ -214,6 +229,7 @@ async def sleep_helios() -> Dict[str, Any]:
       {"ok": True, "action": "sleep", "entity": "..."}
       {"ok": False, "skipped": "disabled", "reason": "..."}
       {"ok": False, "skipped": "coder_active", "reason": "..."}
+      {"ok": False, "skipped": "media_active", "reason": "..."}
       {"ok": False, "error": "TypeName: msg"}
     """
     from orchestrator.metrics import HELIOS_SLEEP_TOTAL
@@ -233,6 +249,15 @@ async def sleep_helios() -> Dict[str, Any]:
             "ok": False,
             "skipped": "coder_active",
             "reason": "a coding session or job is using the brain",
+        }
+
+    if await _media_using_helios():
+        logger.info("[HELIOS] Sleep refused: a picture/video is being made on Helios")
+        HELIOS_SLEEP_TOTAL.labels(result="refused").inc()
+        return {
+            "ok": False,
+            "skipped": "media_active",
+            "reason": "a picture or video is being made on Helios",
         }
 
     entity = _settings.helios_plug_entity

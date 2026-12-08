@@ -263,9 +263,10 @@ Off unless `COMFYUI_ENABLED=true` (a ComfyUI server on a GPU box: `docs/PICTURES
 
 | Say this | What happens |
 |----------|--------------|
-| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; about a minute later a card with the picture shows up in Chat (plus a notification when Web Push is on) |
-| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; about 2 minutes per second of video |
+| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; within a minute a card with the picture shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; a 5-second video takes about 3 minutes |
 | (share a photo) "Animate this photo" / "Turn this photo into a short video" | The video starts from the photo you just shared |
+| (the picture box is asleep) "Make me a picture of…" | Jess wakes it and asks you to try again in about two minutes; nothing is started yet |
 
 Tap the thumbnail for full size; **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and videos made from a real photo, never come out sexual: those are refused.
 

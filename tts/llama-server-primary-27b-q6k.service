@@ -2,7 +2,9 @@
 # (same unit name as the live brain; on Helios it is kept as
 # /etc/systemd/system/llama-server-primary.service.27b-q6k.bak). The primary brain
 # 2026-10-02 → 2026-10-24, replaced by Qwen3.8-Flash-Next (tts/llama-server-primary.service,
-# docs/internal/FLASH_NEXT_TRIAL.md). To roll back on Helios:
+# docs/internal/FLASH_NEXT_TRIAL.md). To roll back on Helios (ComfyUI holds GPU1 since 2026-12-08
+# and qwen-tts goes there too: `sudo systemctl disable --now comfyui` first, make_media back to
+# Saturn, docs/PICTURES_AND_VIDEOS.md):
 #   cd /etc/systemd/system && sudo cp -p llama-server-primary.service llama-server-primary.service.flashnext.bak
 #   sudo cp -p llama-server-primary.service.27b-q6k.bak llama-server-primary.service && sudo systemctl daemon-reload
 #   sudo systemctl restart llama-server-primary && sudo systemctl enable --now qwen-tts

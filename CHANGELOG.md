@@ -4,6 +4,36 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — make_media: ComfyUI moves to Helios's RTX PRO 5000 (2026-12-08)
+
+Branch `feat/comfyui-helios`, stacked on `feat/qwen4-unbound-5090`. Helios installs are owner steps (CI never deploys to Helios); the unit header lists them.
+
+### Why
+
+The brain left the RTX PRO 5000 (GPU1) to free it for pictures and videos. It has 48 GB and is faster than Saturn's RTX 3090, and Helios already holds the brain, so one box wakes for both.
+
+### What
+
+- `tts/comfyui-helios.service` (new): ComfyUI v0.46.3 (pinned commit) as nologin `comfyui`, GPU1 only (`DevicePolicy=closed`, no `/dev/nvidia0`; the card is picked by UUID from `/etc/comfyui/gpu.env`, because with only `/dev/nvidia1` allowed CUDA renumbers it to device 0 and `CUDA_VISIBLE_DEVICES=1` finds nothing). Port 8188 answers Jupiter + 127.0.0.1 only (`IPAddressDeny=any`, `IPAddressAllow=127.0.0.1/32 10.0.0.248/32`), no direct internet (models staged by hand; the DNS resolver's socket hidden), no ComfyUI-Manager, custom nodes off, `--offline`, `--disable-metadata`, in-memory DB, uploads ≤ 16 MB. Inputs/outputs in RAM on their own 2 GiB tmpfs (`tts/run-comfyui.mount`, new), emptied at every start/stop, tmpfiles cleanup after 2 h. Logs in their own RAM-only journal namespace (`LogNamespace=comfyui`), never in Loki. `MemoryHigh`/`MemoryMax`, `OOMScoreAdjust=800`, `SystemCallFilter=@system-service`, `ProtectProc`, `PrivateIPC`; starts after the brain; skipped while the installed brain unit can open GPU1 (`ExecCondition`); start limit 5 in 30 min. A ready check fails the start when ComfyUI comes up without CUDA. `systemd-analyze security`: 1.6.
+- `tts/comfyui-helios-requirements.txt` (new): the venv lock with sha256 hashes (`--require-hashes --no-deps --only-binary=:all:`), Saturn's versions plus setuptools (torch needs it; `pip freeze` drops it).
+- `media_maker.py`: `on_brain_box()` (ComfyUI's host = `MODEL_URL`'s) + `HELIOS_WAKE_ENABLED` → probe ComfyUI before the upload; plug switch off → wake Helios, refuse `waking` (nothing queued); switch on → wait up to 20 s for ComfyUI (none when the plug reads next to no power), else `unreachable_helios`; plug read capped at 10 s. A job whose box is switched off mid-render fails as `box_off` with an inbox card (the switch decides, never a low power reading). Startup logs whether the Helios paths are on. Rollback to Saturn turns all of this off by itself.
+- `helios_power.sleep_helios()` refuses while a media job is starting, or queued with a live watcher, on Helios (`media_active`; `POST /api/helios/sleep` → 409; the tool says why and names the HA app as the override).
+- `config.py`: the plain-http `COMFYUI_URL` warning now spares the private LAN (and the tailnet + loopback).
+- Alerts: `HighVRAMUsage` and the `BrainOnCPU` suppression look only at the brain's RTX 5090 (matched by name through `nvidia_smi_gpu_info`, no UUID in the repo); new quiet `HeliosBrainGPUUnmatched` when no Helios card matches. Metrics: `bgw_media_jobs_total` outcomes `box_off`, `waking`.
+- Rollback brain units (Qwen4 Q8, Flash-Next, 27B) and `voxcpm-tts.service`: headers say to stop ComfyUI before taking GPU1 back.
+
+### Upgrade
+
+**Done live on 2026-12-08** (owner's "yes"): the Helios install below, `comfyui` enabled at boot, Jupiter `.env` switched (backup `.env.bak-pre-comfyui-helios-20261208`), orchestrator recreated, pictures and a 5 s video made through Jess. Measured on the PRO 5000: picture 15–25 s, 5 s video 2 min 50 s; GPU1 peak 15.8 GiB (picture) / 36.9 GiB (video), 90 °C at 302 W during the video; GPU0 unchanged; RAM peak 8.7 GB.
+
+Owner steps on Helios: unit header (user, `gpu.env`, ComfyUI checkout, venv from the lock, models copied from Saturn + sha256 check, tmpfiles, enable). Then Jupiter `.env`: `COMFYUI_URL=http://10.0.0.195:8188`, `COMFYUI_CONNECT_IP` empty, then `docker compose up -d --force-recreate orchestrator`. Rollback: `COMFYUI_URL` (+ `COMFYUI_CONNECT_IP`) back to Saturn's values and recreate; `docs/PICTURES_AND_VIDEOS.md` → Back to Saturn. Before rolling the brain back to a two-GPU unit: `sudo systemctl disable --now comfyui`.
+
+### Files
+
+`tts/comfyui-helios.service`, `tts/comfyui-helios-requirements.txt`, `tts/run-comfyui.mount` (new); `orchestrator/media_maker.py`, `helios_power.py`, `tool_handlers.py`, `api_routes.py`, `metrics.py`, `config.py`, `service_registry.py`; tests `test_media_maker.py`, `test_helios_power.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/README.md`; `tts/llama-server-primary*.service`, `tts/voxcpm-tts.service` (comments); docs: `CLAUDE.md`, `docs/PICTURES_AND_VIDEOS.md`, `docs/internal/HELIOS_INFRASTRUCTURE.md`, `docs/internal/QWEN4_UNBOUND.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `docs/PRIVACY.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `COMMANDS.md`, `ROADMAP.md`, `.claude/agents/prod-support.md`.
+
+---
+
 ## [Unreleased] — Brain: Qwen4-35B-A3B-Unbound on the RTX 5090 alone, 64K (2026-12-08)
 
 Branch `feat/qwen4-unbound-5090`. The Helios unit and the Jupiter `.env` names were changed live on 2026-12-08 (owner's "just cut over"); this records them.

@@ -240,8 +240,12 @@ ssh labadmin@10.0.0.195 "journalctl -u llama-server-primary --no-pager -n 100"
 curl -s -H @<(brain_auth) http://10.0.0.195:8080/metrics | grep -E 'llamacpp:(requests_deferred|requests_processing)'
 
 # The brain is on GPU0 alone (64K ctx; the TTS is on a Jupiter RTX 5080): expect GPU0 ~24.4 GiB at load, ~24.6 GiB
-# after long prompts, and GPU1 empty (a few MiB). A python process on either GPU = a stray TTS: stop it.
+# after long prompts. GPU1 holds only ComfyUI (make_media, `comfyui.service`, a python process; models load on
+# the first job). A python process on GPU0 = a stray TTS: stop it.
 ssh labadmin@10.0.0.195 "nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv"
+# ComfyUI on GPU1 (Jupiter-only port; tts/comfyui-helios.service): health from Jupiter, journal on Helios
+curl -s -m 3 http://10.0.0.195:8188/system_stats | head -c 300
+ssh labadmin@10.0.0.195 "systemctl status comfyui --no-pager; journalctl --namespace=comfyui -b --no-pager -n 50"
 
 # Rollback to the Qwen4 Q8 brain (both GPUs, 262K): header of tts/llama-server-primary-qwen4-q8.service
 # TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary-flash-next.service

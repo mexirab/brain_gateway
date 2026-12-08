@@ -4,7 +4,8 @@
 # 2026-12-04 → 2026-12-08: Qwen4-35B-A3B uncensored Q8_0 split across both GPUs at 262K, replaced by
 # Qwen4-35B-A3B-Unbound Q4_K_M on the RTX 5090 alone at 64K (tts/llama-server-primary.service,
 # docs/internal/QWEN4_UNBOUND.md). Its weights and engine (~/llama.cpp-qwen4) are still on Helios.
-# Rolling back takes the RTX PRO 5000 back for the brain: stop anything else on GPU1 first.
+# Rolling back takes the RTX PRO 5000 back for the brain: stop ComfyUI on GPU1 first
+# (`sudo systemctl disable --now comfyui`; point make_media back at Saturn: docs/PICTURES_AND_VIDEOS.md).
 # To roll back on Helios (~1 min):
 #   cd /etc/systemd/system && sudo cp -pn llama-server-primary.service llama-server-primary.service.unbound.bak
 #   sudo cp -p llama-server-primary.service.qwen4-q8.bak llama-server-primary.service

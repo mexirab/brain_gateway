@@ -2,11 +2,14 @@
 
 Jess can make a picture or a short video (1-5 s) when the user asks: "make me a
 picture of…", "draw…", "make a 3 second video of…", "animate this photo". A
-ComfyUI server on a GPU box draws them; the result shows up as a card in the
-dashboard chat inbox (with a Web Push when `WEBPUSH_ENABLED`). Default off.
+ComfyUI server draws them: on the live install Helios's RTX PRO 5000 (GPU1,
+next to the brain's RTX 5090), with Saturn's RTX 3090 kept as the rollback.
+The result shows up as a card in the dashboard chat inbox (with a Web Push when
+`WEBPUSH_ENABLED`). Default off.
 
 Code: `orchestrator/media_maker.py` (its module docstring is the spec: rules +
-known limits), `routes_media.py` (`GET /api/media/{id}`), dashboard
+known limits), `routes_media.py` (`GET /api/media/{id}`), the Helios unit
+`tts/comfyui-helios.service` (its header is the install record), dashboard
 `frontend/src/components/chat/MediaCard.tsx`. Tool schema and endpoint:
 `TECHNICAL_REFERENCE.md` → make_media, Pictures + videos. Env vars:
 `docs/ENV_VARS.md` → Pictures + videos. Metrics: `monitoring/README.md` →
@@ -34,10 +37,41 @@ Pictures + videos (make_media).
 4. A restart in the middle of a job loses nothing: `resume_pending()` picks
    the queued rows up again at startup.
 
-Measured on an RTX 3090 with an idle queue: a picture ~1 min; a video 1 s
-~2 min, 3 s ~6 min, 5 s ~11 min (720p, 24 fps). Deadlines: picture 20 min,
-video 60 min. ComfyUI's queue is shared with whatever else uses the box, so a
-busy box makes everything slower.
+Measured through Jess with an idle queue on Helios's RTX PRO 5000
+(2026-12-08), queue → stored: a picture 15-25 s (1536×1024 or 1024×1536, the
+first one after a restart included: the model files load in seconds); a 5 s
+video 2 min 50 s (1280×704, 24 fps). Jess quotes "about a minute" and "about 3
+minutes". On Saturn's RTX 3090 (the rollback): a picture ~1 min; a video 1 s
+~2 min, 3 s ~6 min, 5 s ~11 min. Deadlines: picture 20 min, video 60 min. ComfyUI's queue is shared
+with whatever else uses the box, so a busy box makes everything slower.
+
+### Helios's power
+
+Helios is asleep most of the time (power-tiered, `helios_power.py`). When
+ComfyUI runs on the brain's own box (COMFYUI_URL, or COMFYUI_CONNECT_IP, names
+MODEL_URL's host) and `HELIOS_WAKE_ENABLED` is on, `make_media` handles that
+itself; pointing COMFYUI_URL at another box turns all of this off:
+
+- **Before a job** it checks that ComfyUI answers. If not and the plug's
+  switch is off, it sends a wake and nothing is started: Jess says "ask again
+  in about two minutes", as chat does (a boot is far longer than a tool call
+  should wait). If the switch is on, it waits up to 20 s for ComfyUI (it
+  starts beside the brain after a boot), then answers "isn't answering yet".
+  If the switch is on but Helios draws next to nothing (shut down with the
+  plug left on, or just powering up), turning the plug on would do nothing:
+  no wake, no wait, the same "isn't answering yet". A plug read slower than
+  10 s counts as unreadable.
+  In practice the brain lives on Helios too, so a chat turn that reaches
+  `make_media` already found Helios awake.
+- **Switched off mid-job:** when the watcher can't connect and the plug's
+  switch is off (read at most once a minute), the job fails at once with a
+  "was switched off" card instead of waiting out its deadline. A power cut
+  empties ComfyUI's queue, so there is nothing to wait for. Only the switch
+  counts: a low power reading (a sensor blip) never closes a job.
+- **"Put Helios to sleep"** (the `helios_power` tool, `POST /api/helios/sleep`)
+  is refused while a picture or video is queued or starting there (409
+  `media_active`), like a coder session. Cutting the plug in the HA app or by
+  hand isn't covered.
 
 ## The GPU box
 
@@ -61,12 +95,68 @@ The fixed files come from Comfy-Org's repackaged repos on Hugging Face
 (`Comfy-Org/Qwen-Image-2.1`, `Comfy-Org/Wan_2.2_ComfyUI_Repackaged`). Model
 file names live in `.env`, never in the repo. Leave `COMFYUI_PICTURE_MODEL`
 empty for videos only, or `COMFYUI_VIDEO_MODEL` empty for pictures only. A
-24 GB card runs either graph; 16 GB is not tested.
-
-### Network
+24 GB card runs either graph; 16 GB is not tested. On the PRO 5000 (48 GB,
+2026-12-08): a picture peaks at 15.8 GiB and ComfyUI keeps ~15 GiB of models
+loaded afterwards (334 MiB right after a start); a 5 s video peaks at
+36.9 GiB, and a picture right after a video still took 24 s.
+The brain's RTX 5090 stayed at 25,140-25,142 MiB through all of it, and the
+brain decoded at 225-244 tok/s while a video rendered (normal: 200-330).
+ComfyUI's RAM peaked at 8.7 GB (2.5 GB under the unit's 32 GB cap, which
+ComfyUI sizes its caches to). Heat: GPU1 reached 90 °C at 302 W (its power
+limit) during the video, 70 °C for a picture. `HighGPUTemp` fires above 85 °C
+for 5 min, so back-to-back videos can trip it: watch the closet temperature
+on the first busy days.
 
 ComfyUI has **no login**. Anyone who reaches it can queue work, read every
-queued graph (prompts included), and download inputs and outputs.
+queued graph (prompts included), and download inputs and outputs. So each box
+lets only Jess in, in its own way:
+
+### Helios (live): RTX PRO 5000, Jupiter-only LAN port
+
+`tts/comfyui-helios.service`, installed as `comfyui.service` on Helios. Its
+header is the authoritative record: install steps, pinned versions
+(`tts/comfyui-helios-requirements.txt`, every package hashed), model folder,
+checks, rollback. In short:
+
+- **Network.** It listens on `0.0.0.0:8188`, but the unit's IP filter
+  (`IPAddressDeny=any` + `IPAddressAllow=127.0.0.1/32 10.0.0.248/32`) admits
+  only Jupiter (the orchestrator's container traffic leaves Jupiter as
+  10.0.0.248) and `127.0.0.1`, in both directions: no other LAN device, no
+  direct internet connection, and the DNS resolver is out of reach (models
+  are copied in by hand; no ComfyUI-Manager, no custom nodes, no partner
+  nodes). Helios stays off Tailscale, so Jess uses the LAN URL
+  `http://10.0.0.195:8188` and no `COMFYUI_CONNECT_IP`. Plain http on the
+  LAN, like the brain's own `:8080` traffic, but with no key: a LAN device
+  that spoofs Jupiter's address (ARP) could reach it and read prompts in
+  transit. Static ARP entries on both boxes close that (host config, not
+  done). "Only Jupiter" also needs Jupiter to forward nothing to Helios:
+  never a Tailscale subnet route / exit node for 10.0.0.0/24, a
+  `tailscale serve` to `:8188`, or a proxy tile for it.
+- **GPU.** Two locks: the unit can open `/dev/nvidia1` only (never the 5090's
+  `/dev/nvidia0`), and `CUDA_VISIBLE_DEVICES` is the PRO 5000's UUID from
+  `/etc/comfyui/gpu.env` on Helios (not an index: with `/dev/nvidia0` blocked
+  CUDA renumbers the PRO 5000 as device 0, so `CUDA_VISIBLE_DEVICES=1` finds
+  no GPU). It runs at a lower CPU/IO weight than the brain, starts after it on
+  a wake, has a RAM cap (`MemoryMax`; ComfyUI sizes its own caches to it) and
+  is the OOM killer's first pick. It is skipped (not failed) while the
+  installed brain unit can open GPU1 (a two-GPU rollback), and gives up after
+  5 failed starts in 30 min.
+- **Privacy.** `--disable-metadata`; input and output in RAM: `/run/comfyui`
+  is a 2 GiB tmpfs of its own (`tts/run-comfyui.mount`, so uploads can't fill
+  Helios's shared `/run`), emptied at every start and stop, gone at every
+  Helios sleep, plus a 2 h tmpfiles cleanup; uploads capped at 16 MB;
+  ComfyUI's database in memory. Its log has its own journal namespace kept in
+  RAM for a day at most (`journalctl --namespace=comfyui`), never on disk and
+  never in Loki (a graph ComfyUI refuses is logged with its input values).
+- **Who else can reach it:** anything running on Jupiter, since the filter
+  sees Jupiter's address, not which container. The container → LAN firewall
+  (planned, not installed) is what would narrow that to the orchestrator; it
+  must then allow 10.0.0.195:8188 for the orchestrator, or every job reports
+  `unreachable`.
+
+### Saturn (rollback): RTX 3090 behind Tailscale Serve
+
+ComfyUI on Saturn stays installed (`comfyui.service` there, enabled at boot).
 
 - Run it on loopback (`--listen 127.0.0.1`, never `0.0.0.0`) and publish it
   on the tailnet with Tailscale Serve:
@@ -84,7 +174,7 @@ queued graph (prompts included), and download inputs and outputs.
   config, never the repo, or every job reports `unreachable`. The
   `jess-docker-input` INPUT allow-list doesn't touch this traffic.
 
-### Recommended on the box
+#### Recommended on Saturn (built into the Helios unit)
 
 - **`--disable-metadata`.** ComfyUI writes the whole graph, the prompt
   included, into every output: PNG text chunks, MP4 metadata. Jess's own copy
@@ -99,21 +189,23 @@ queued graph (prompts included), and download inputs and outputs.
 
 ## Turning it on (Jupiter)
 
-1. Put the model files on the box (table above) and check that ComfyUI
-   answers: `curl -s https://<box>.<tailnet>.ts.net:8188/system_stats` from a
-   tailnet device.
+1. Install the box (Helios: the unit header's steps) and check that ComfyUI
+   answers from Jupiter: `curl -s http://10.0.0.195:8188/system_stats | head -c 300`
+   (Saturn: `curl -s https://<box>.<tailnet>.ts.net:8188/system_stats` from a
+   tailnet device).
 2. In Jupiter's `.env`:
 
    ```bash
    COMFYUI_ENABLED=true
-   COMFYUI_URL=https://<box>.<tailnet>.ts.net:8188
-   COMFYUI_CONNECT_IP=<box's 100.x Tailscale IP>
+   COMFYUI_URL=http://10.0.0.195:8188
    COMFYUI_PICTURE_MODEL=<checkpoint file name>
    COMFYUI_PICTURE_LORA=<optional LoRA file name>
    ```
 
-   `COMFYUI_URL` is the server root (no path). The other knobs have working
-   defaults (`docs/ENV_VARS.md`).
+   `COMFYUI_URL` is the server root (no path). For Saturn instead:
+   `COMFYUI_URL=https://<box>.<tailnet>.ts.net:8188` plus
+   `COMFYUI_CONNECT_IP=<box's 100.x Tailscale IP>`. The other knobs have
+   working defaults (`docs/ENV_VARS.md`).
 3. `docker compose up -d --force-recreate orchestrator` (settings are read at
    process start).
 4. Check:
@@ -127,10 +219,14 @@ queued graph (prompts included), and download inputs and outputs.
    every voice turn's prompt. Compare voice first-word latency before and
    after (`monitoring/README.md` → Voice latency + TTFT).
 
-**Rollback:** `COMFYUI_ENABLED=false`, force-recreate the orchestrator. Queued
-rows stay as they are (harmless). Delete `data/app/generated_media/` by hand to
-remove the files at once; otherwise they stay until you turn it back on (the
-prune runs only while the feature is on).
+**Back to Saturn:** set `COMFYUI_URL` / `COMFYUI_CONNECT_IP` to Saturn's (step
+2) and force-recreate the orchestrator. Jobs still queued on Helios at that
+moment end as `lost` or `timeout` with a card. Helios's own unit can stay.
+
+**Turning it off:** `COMFYUI_ENABLED=false`, force-recreate the orchestrator.
+Queued rows stay as they are (harmless). Delete `data/app/generated_media/` by
+hand to remove the files at once; otherwise they stay until you turn it back on
+(the prune runs only while the feature is on).
 
 ## Using it
 
@@ -171,8 +267,8 @@ prune runs only while the feature is on).
 |-------|------|----------|
 | Jupiter `COMFYUI_MEDIA_DIR` (`data/app/generated_media/`) | The pictures and videos, without the prompt (PNG text chunks dropped, MP4 metadata boxes blanked) | `COMFYUI_KEEP_DAYS` (default 7). Not in the nightly backup (`docs/BACKUP.md`) |
 | Jupiter `brain_state.db` → `media_jobs` | id, kind, ComfyUI job id, status, file name, error code. Never the prompt | Rows pruned with the files |
-| The box, `output/jess/` | ComfyUI's own copy, with the prompt in its metadata unless `--disable-metadata` | Until pruned on the box |
-| The box, `input/jess/` | Start photos, re-encoded on Jupiter first: EXIF (GPS too) dropped, at most 1280 px | Until pruned on the box |
+| The box, `output/jess/` | ComfyUI's own copy, with the prompt in its metadata unless `--disable-metadata` (Helios: always on) | Helios: RAM, until the next restart or sleep, at most ~a day (tmpfiles); Saturn: until pruned on the box |
+| The box, `input/jess/` | Start photos, re-encoded on Jupiter first: EXIF (GPS too) dropped, at most 1280 px | Same as the outputs |
 | The box, ComfyUI memory | The queued graph (prompt included), visible on `/queue` and then `/history` | Until Jess collects the job or gives up on it and deletes it from `/history`. A job still running at its deadline, or one ComfyUI reports later than a `lost` / crashed watcher, stays in `/history` until ComfyUI restarts |
 | The phone | Nothing unless Save is used (`/api/media` is sent `no-store`) | — |
 
@@ -184,6 +280,10 @@ prune runs only while the feature is on).
 | Symptom | Meaning | Fix |
 |---------|---------|-----|
 | "The image box isn't answering" (`unreachable`) | No connection, or the certificate check failed | Box off or ComfyUI down; Tailscale Serve not running; `COMFYUI_CONNECT_IP` stale; the container → LAN firewall dropping it |
+| "Helios … was asleep … ask again in about two minutes" (`waking`) | ComfyUI on Helios was silent and the plug said off: a wake went out, nothing was queued | Ask again once Helios is up (the brain answering chat means it is) |
+| "the picture maker on Helios isn't answering" (`unreachable_helios`; metric outcome `unreachable`) | Helios's plug is on (or can't be read) but ComfyUI didn't answer within 20 s; or the plug is on with next to no power drawn (Helios shut down with the plug left on: turn the plug off and on, or ask Jess to sleep then wake it); or the wake itself failed (HA error) | `systemctl status comfyui` and `journalctl --namespace=comfyui -b` on Helios (a skipped start = the brain unit lists `/dev/nvidia1`: a two-GPU rollback is installed); from Jupiter `curl -s -m 3 http://10.0.0.195:8188/system_stats`. A start that found no CUDA device fails its ready check: `/etc/comfyui/gpu.env` must hold the PRO 5000's UUID |
+| "Helios … was switched off before the … was done" card (`box_off`) | The plug's switch read off while the job ran | Ask again once Helios is back |
+| "I won't cut its power" when asking Jess to sleep Helios (`media_active`) | A picture or video is queued or starting on Helios | Wait for its card, then ask again |
 | "doesn't have a model file named in Jess's settings" (`rejected_models`) | ComfyUI refused the graph: a file isn't in its model lists | Compare `.env` with the box's `models/` folders and the table above; WARNING `[MEDIA] ComfyUI refused the graph: … ['value_not_in_list']` |
 | "took too long" card (`timeout`) | Past the deadline: the queue held other work first, or the box is slow | A pending job is taken off the queue; a running one finishes on the box but isn't collected |
 | "The image box restarted" card (`lost`) | ComfyUI forgot the job (not queued, not in history, three checks in a row) | Ask again |
@@ -196,8 +296,12 @@ prune runs only while the feature is on).
 - A job still running at its deadline is left to finish on the box (an
   interrupt would also stop other apps' work).
 - `bgw_service_healthy{service="comfyui"}` is checked at startup only. It is
-  not a live signal, and nothing alerts on it.
-- Anyone on the tailnet can read the box's queue, inputs and outputs (ComfyUI
-  has no login).
+  not a live signal, and nothing alerts on it. With Helios asleep at startup
+  it reads 0, like the brain's.
+- ComfyUI has no login. On Helios anything running on Jupiter can read the
+  queue, inputs and outputs (the IP filter can't tell containers apart); on
+  Saturn, anything on the tailnet.
+- A job isn't held while Helios wakes: the user asks again. Helios cut and
+  back on between two polls reads as `lost`, not `box_off`.
 - The schema promises the chat inbox; without the dashboard (HA Assist, the
   satellite with no dashboard open) the result still lands there only.

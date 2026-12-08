@@ -665,7 +665,10 @@ class Settings(BaseSettings):
     # ComfyUI on another box draws them from fixed graphs; the model fills in only
     # the prompt, shape and length. Default off. docs/PICTURES_AND_VIDEOS.md.
     comfyui_enabled: bool = False
-    # e.g. https://<box>.<tailnet>.ts.net:8188 (ComfyUI has no login: tailnet only)
+    # Server root. Live: http://10.0.0.195:8188 (Helios GPU1; its unit admits only
+    # Jupiter, tts/comfyui-helios.service). Rollback / other installs:
+    # https://<box>.<tailnet>.ts.net:8188 via Tailscale Serve. ComfyUI has no login.
+    # On MODEL_URL's host with HELIOS_WAKE_ENABLED, make_media wakes Helios first.
     comfyui_url: str = ""
     # Optional: connect to this IP instead of resolving the URL's host name
     # (containers can't resolve Tailscale MagicDNS names). TLS still checks the
@@ -1389,16 +1392,18 @@ class Settings(BaseSettings):
             object.__setattr__(self, "comfyui_enabled", False)
             return self
         if url.scheme == "http":
+            # Plain http on the home LAN is the live layout (Helios, like the brain's
+            # own :8080 traffic); anything farther out gets a warning.
             target = self.comfyui_connect_ip or url.host
             try:
                 ip = ipaddress.ip_address(target)
-                private = ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+                private = not ip.is_global  # loopback, the LAN, the tailnet's 100.64/10
             except ValueError:
                 private = target == "localhost"
             if not private:
                 log.warning(
-                    "[CONFIG] COMFYUI_URL is plain http to a host off loopback and the tailnet: prompts and "
-                    "photos travel unencrypted."
+                    "[CONFIG] COMFYUI_URL is plain http to a host off loopback, the LAN and the tailnet: "
+                    "prompts and photos travel unencrypted."
                 )
         return self
 

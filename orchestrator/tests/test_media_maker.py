@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -916,12 +917,353 @@ async def test_probe(comfy):
     assert await media_maker.probe() == (False, "ConnectError")
 
 
+# -- ComfyUI on Helios (power-tiered) ---------------------------------------------
+
+
+@pytest.fixture
+def helios(comfy, monkeypatch):
+    """ComfyUI on the brain's own box with wake-on-demand on. The plug reading
+    and the wake are fakes here (helios_power has its own tests): comfy.plug
+    is what the plug says (running = switch on; asleep = switch off; idle =
+    switch on but next to no power drawn; unknown), comfy.wakes counts wakes,
+    comfy.plug_reads reads."""
+    from orchestrator import helios_power
+
+    monkeypatch.setattr(settings, "comfyui_url", "http://10.0.0.195:8188")
+    monkeypatch.setattr(settings, "comfyui_connect_ip", "")
+    monkeypatch.setattr(settings, "model_url", "http://10.0.0.195:8080/v1")
+    monkeypatch.setattr(settings, "helios_wake_enabled", True, raising=False)
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(media_maker, "_GRACE_POLL_SECONDS", 0)
+    comfy.plug, comfy.wakes, comfy.plug_reads, comfy.wake_ok = "running", [], 0, True
+
+    readings = {
+        "running": ("on", "running"),
+        "asleep": ("off", "asleep"),
+        "idle": ("on", "asleep"),
+        "unknown": ("unknown", "unknown"),
+    }
+
+    async def status():
+        comfy.plug_reads += 1
+        switch, inferred = readings[comfy.plug]
+        return {"ok": True, "switch": switch, "inferred": inferred, "watts": None}
+
+    async def wake():
+        comfy.wakes.append(1)
+        return {"ok": True, "action": "wake"} if comfy.wake_ok else {"ok": False, "error": "HTTPError: x"}
+
+    monkeypatch.setattr(helios_power, "helios_power_status", status)
+    monkeypatch.setattr(helios_power, "wake_helios", wake)
+    return comfy
+
+
+def _outcome(kind, outcome):
+    from orchestrator.metrics import MEDIA_JOBS_TOTAL
+
+    return MEDIA_JOBS_TOTAL.labels(kind=kind, outcome=outcome)._value.get()
+
+
+@pytest.mark.parametrize(
+    "comfy_url,pin,model_url,expected",
+    [
+        ("http://10.0.0.195:8188", "", "http://10.0.0.195:8080/v1", True),
+        ("https://helios.example.ts.net:8188", "10.0.0.195", "http://10.0.0.195:8080/v1", True),
+        ("http://Helios.lan:8188", "", "http://helios.LAN:8080/v1", True),
+        ("http://[::1]:8188", "", "http://[0:0::1]:8080/v1", True),
+        ("https://saturn.example.ts.net:8188", "100.64.0.9", "http://10.0.0.195:8080/v1", False),
+        ("http://10.0.0.195:8188", "", "http://10.0.0.58:8080/v1", False),
+        ("http://10.0.0.195:8188", "", "", False),
+        ("http://helios.lan:8188", "", "http://10.0.0.195:8080/v1", False),
+    ],
+    ids=["same-ip", "pin-matches", "names-case", "ipv6-forms", "saturn", "other-ip", "no-brain", "name-vs-ip"],
+)
+def test_on_brain_box(monkeypatch, comfy_url, pin, model_url, expected):
+    monkeypatch.setattr(settings, "comfyui_url", comfy_url)
+    monkeypatch.setattr(settings, "comfyui_connect_ip", pin)
+    monkeypatch.setattr(settings, "model_url", model_url)
+    assert media_maker.on_brain_box() is expected
+
+
+async def test_helios_up_starts_without_touching_the_plug(helios):
+    result = await media_maker.start("picture", "a cat")
+    assert result["ok"] and helios.wakes == [] and helios.plug_reads == 0
+    assert [r.url.path for r in helios.requests][:2] == ["/system_stats", "/prompt"]
+
+
+async def test_helios_asleep_gets_a_wake_and_nothing_is_queued(helios):
+    helios.down, helios.plug = True, "asleep"
+    before = _outcome("picture", "waking")
+    assert await media_maker.start("picture", "a cat") == {"ok": False, "error": "waking"}
+    assert helios.wakes == [1] and not helios.prompts and media_maker.count_queued() == 0
+    assert _outcome("picture", "waking") == before + 1 and media_maker._starting == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert text.startswith("Nothing was started") and "about two minutes" in text
+
+
+async def test_helios_on_waits_for_comfyui_to_come_up(helios, monkeypatch):
+    """After a boot the brain can answer before ComfyUI does: a short wait."""
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 5.0)
+    helios.down = True
+    real, probes = helios.handler, []
+
+    def handler(request):
+        if request.url.path == "/system_stats":
+            probes.append(1)
+            helios.down = len(probes) < 3
+        return real(request)
+
+    helios.handler = handler
+    result = await media_maker.start("picture", "a cat")
+    assert result["ok"] and len(probes) == 3 and helios.wakes == []
+
+
+async def test_helios_on_but_comfyui_silent(helios, caplog):
+    helios.down = True
+    before = _outcome("picture", "unreachable")
+    with caplog.at_level(logging.WARNING):
+        assert await media_maker.start("picture", SECRET) == {"ok": False, "error": "unreachable_helios"}
+    assert helios.wakes == [] and helios.plug_reads == 1 and SECRET not in caplog.text
+    assert _outcome("picture", "unreachable") == before + 1 and media_maker._starting == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "on Helios isn't answering" in text and "starting up" in text
+
+
+@pytest.mark.parametrize("plug", ["unknown", "running"])
+async def test_an_unreadable_or_running_plug_sends_no_wake(helios, plug):
+    helios.down, helios.plug = True, plug
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [] and media_maker._starting == 0
+
+
+async def test_plug_on_but_idle_sends_no_wake_and_doesnt_wait(helios, monkeypatch):
+    """Shut down with the plug left on (or just powering up): turning on a
+    plug that is on does nothing, and nothing will answer within the grace."""
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 30.0)
+    helios.down, helios.plug = True, "idle"
+    t0 = time.monotonic()
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [] and time.monotonic() - t0 < 5
+    assert [r.url.path for r in helios.requests] == ["/system_stats"]
+
+
+async def test_a_slow_plug_read_counts_as_unknown(helios, monkeypatch):
+    from orchestrator import helios_power
+
+    async def slow():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(media_maker, "PLUG_READ_SECONDS", 0.01)
+    monkeypatch.setattr(helios_power, "helios_power_status", slow)
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == []
+
+
+async def test_a_failed_wake_is_unreachable(helios):
+    helios.down, helios.plug, helios.wake_ok = True, "asleep", False
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [1] and media_maker._starting == 0
+
+
+async def test_a_caller_cancelled_during_the_wait_still_gets_its_job(helios, monkeypatch):
+    """The shield covers the wait for Helios: the job is queued, its slot
+    given back, even when the tool call that asked is gone."""
+    gate = asyncio.Event()
+    real = media_maker._box_ready
+
+    async def slow(client):
+        await gate.wait()
+        return await real(client)
+
+    monkeypatch.setattr(media_maker, "_box_ready", slow)
+    before = set(media_maker._start_tasks)
+    caller = asyncio.ensure_future(media_maker.start("picture", "a cat"))
+    async with asyncio.timeout(5):
+        while not (media_maker._start_tasks - before) and not caller.done():
+            await asyncio.sleep(0)
+    assert not caller.done()
+    started = list(media_maker._start_tasks - before)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    gate.set()
+    results = await asyncio.gather(*started)
+    assert results[0]["ok"] and media_maker.count_queued() == 1 and media_maker._starting == 0
+
+
+async def test_comfyui_on_saturn_never_touches_helioss_plug(comfy, monkeypatch):
+    """ComfyUI on Saturn (the rollback): Helios's plug is none of its business."""
+    from orchestrator import helios_power
+
+    async def boom():
+        raise AssertionError("plug read")
+
+    monkeypatch.setattr(settings, "model_url", "http://10.0.0.195:8080/v1")
+    monkeypatch.setattr(settings, "helios_wake_enabled", True, raising=False)
+    monkeypatch.setattr(helios_power, "helios_power_status", boom)
+    monkeypatch.setattr(helios_power, "wake_helios", boom)
+    assert (await media_maker.start("picture", "a cat"))["ok"]
+    comfy.down = True
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable"
+    job = media_maker._queued_jobs()[0]
+    await media_maker._watch({**job, "created_at": _ago(hours=2)})
+    assert media_maker.get_job(job["id"])["error"] == "timeout"
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "Helios" not in text and "may be off" in text
+
+
+async def test_wake_off_means_no_wake(helios, monkeypatch):
+    monkeypatch.setattr(settings, "helios_wake_enabled", False)
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable"
+    assert helios.wakes == [] and helios.plug_reads == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "Helios" not in text and "may be off" in text
+
+
+async def test_helios_switched_off_mid_job_fails_fast_with_a_card(helios):
+    job = await _queued("video")
+    helios.down, helios.plug = True, "asleep"
+    before = _outcome("video", "box_off")
+    await media_maker._watch(job)  # well before the 60-minute deadline
+    row = media_maker.get_job(job["id"])
+    assert (row["status"], row["error"]) == ("failed", "box_off")
+    card = _cards("message")[0]
+    assert card["ref"] == "media_failed" and "switched off" in card["text"] and "video" in card["text"]
+    assert _outcome("video", "box_off") == before + 1
+    assert helios.plug_reads == 1 and helios.wakes == []
+
+
+async def test_a_powered_helios_keeps_the_job_and_reads_the_plug_once_a_minute(helios):
+    """ComfyUI restarting while Helios stays on: retry as before, and don't
+    ask HA about the plug on every 3-second poll."""
+    job = await _queued()
+    helios.down = True
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 8:
+            helios.down = False
+            helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done"
+    assert helios.plug_reads == 1
+
+
+async def test_a_low_power_reading_never_closes_a_running_job(helios):
+    """Only the switch says "power cut": a 0 W blip from the plug's sensor
+    while ComfyUI restarts must not close a job that is still running."""
+    job = await _queued()
+    helios.down, helios.plug = True, "idle"
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 8:
+            helios.down = False
+            helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done" and helios.plug_reads == 1
+
+
+async def test_an_http_error_from_a_live_comfyui_reads_no_plug(helios):
+    job = await _queued()
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) < 4:
+            return httpx.Response(500)
+        helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done" and helios.plug_reads == 0
+
+
+async def test_busy_on_helios(helios, monkeypatch):
+    monkeypatch.setattr(media_maker, "_spawn", _REAL_SPAWN)  # busy needs a live watcher
+    try:
+        assert media_maker.busy_on_helios() is False
+        await _queued()
+        assert media_maker.busy_on_helios() is True
+        monkeypatch.setattr(settings, "comfyui_url", "https://saturn.example.ts.net:8188")
+        monkeypatch.setattr(settings, "comfyui_connect_ip", "100.64.0.9")
+        assert media_maker.busy_on_helios() is False  # the job is on Saturn: Helios may sleep
+        monkeypatch.setattr(settings, "comfyui_url", "http://10.0.0.195:8188")
+        monkeypatch.setattr(settings, "comfyui_connect_ip", "")
+        monkeypatch.setattr(settings, "comfyui_enabled", False)
+        assert media_maker.busy_on_helios() is False
+    finally:
+        await media_maker.shutdown()
+
+
+async def test_a_queued_row_without_a_watcher_doesnt_block_sleep(helios, monkeypatch):
+    """A row left queued with no watcher (a failed close) would otherwise
+    refuse every sleep until the orchestrator restarts."""
+    monkeypatch.setattr(media_maker, "_spawn", _REAL_SPAWN)
+    job = await _queued()
+    assert media_maker.busy_on_helios() is True
+    task = media_maker._watchers[job["id"]]
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert media_maker.get_job(job["id"])["status"] == "queued"
+    assert media_maker.busy_on_helios() is False
+
+
+@pytest.mark.parametrize(
+    "kind,prompt,expected",
+    [
+        ("picture", "", "empty_prompt"),
+        ("drawing", "a cat", "bad_kind"),
+        ("picture", "a naked child", "unsafe"),
+    ],
+    ids=["empty", "bad-kind", "unsafe"],
+)
+async def test_a_refused_request_never_wakes_helios(helios, kind, prompt, expected):
+    """The checks come before the box: a refusal never reads or wakes the plug."""
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start(kind, prompt))["error"] == expected
+    assert helios.wakes == [] and helios.plug_reads == 0
+
+
+async def test_busy_refusal_never_wakes_helios(helios, monkeypatch):
+    monkeypatch.setattr(settings, "comfyui_max_pending", 1)
+    await _queued()
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "busy"
+    assert helios.wakes == [] and helios.plug_reads == 0
+
+
+async def test_busy_on_helios_counts_a_start_in_flight(helios, monkeypatch):
+    seen = []
+    real = helios.handler
+
+    def handler(request):
+        if request.url.path == "/prompt":
+            seen.append(media_maker.busy_on_helios())
+        return real(request)
+
+    helios.handler = handler
+    await media_maker.start("picture", "a cat")
+    assert seen == [True]
+
+
 # -- tool text ---------------------------------------------------------------------
 
 
 async def test_tool_text_started_and_refused(comfy, monkeypatch):
     text = await media_maker.tool_make_media({"kind": "video", "prompt": "waves", "seconds": 2, "shape": "portrait"})
-    assert text.startswith("Started a 2-second portrait video.") and "about 4 minutes" in text
+    assert text.startswith("Started a 2-second portrait video.") and "about a minute" in text
     assert "notification" not in text  # Web Push is off here
     monkeypatch.setattr(settings, "webpush_enabled", True, raising=False)
     text = await media_maker.tool_make_media({"kind": "picture", "prompt": "waves", "from_photo": "false"})
@@ -1092,18 +1434,24 @@ def test_config_auto_disables_incomplete_setups(monkeypatch, env, enabled):
     assert Settings().comfyui_enabled is enabled
 
 
-def test_config_warns_on_plain_http_off_the_tailnet(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "url,ip,warns",
+    [
+        ("http://93.184.216.34:8188", "", True),  # off the house: plain http is flagged
+        ("http://comfy.example.com:8188", "", True),
+        ("http://10.0.0.195:8188", "", False),  # Helios on the LAN, like the brain's own :8080
+        ("http://192.168.1.20:8188", "", False),
+        ("http://box.ts.net:8188", "100.64.0.9", False),
+        ("http://127.0.0.1:8188", "", False),
+    ],
+)
+def test_config_warns_on_plain_http_off_the_house(monkeypatch, caplog, url, ip, warns):
     monkeypatch.setenv("COMFYUI_ENABLED", "true")
-    monkeypatch.setenv("COMFYUI_URL", "http://192.168.1.20:8188")
+    monkeypatch.setenv("COMFYUI_URL", url)
+    monkeypatch.setenv("COMFYUI_CONNECT_IP", ip)
     with caplog.at_level(logging.WARNING):
         assert Settings().comfyui_enabled is True
-    assert "unencrypted" in caplog.text
-    caplog.clear()
-    monkeypatch.setenv("COMFYUI_URL", "http://box.ts.net:8188")
-    monkeypatch.setenv("COMFYUI_CONNECT_IP", "100.64.0.9")
-    with caplog.at_level(logging.WARNING):
-        Settings()
-    assert "unencrypted" not in caplog.text
+    assert ("unencrypted" in caplog.text) is warns
 
 
 def test_make_media_result_keeps_the_turn_trusted():

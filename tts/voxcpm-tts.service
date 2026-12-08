@@ -5,8 +5,9 @@
 # context. This unit stays installed on Helios but DISABLED: keep it so. It does NOT fit next to a 262K
 # two-GPU brain unit (the Qwen4 Q8 or Flash-Next rollbacks), and its ExecStartPre refuses to start while
 # one is installed. Since 2026-12-08 the live brain is 64K on the RTX 5090 alone, so the guard no longer
-# fires and GPU1 is kept free for picture/video work. To put the voice back on Helios together with the
-# 64K Flash-Next rollback, follow the order in the header of tts/llama-server-primary-flash-next.service.
+# fires; GPU1 runs ComfyUI for make_media (tts/comfyui-helios.service) instead. To put the voice back on
+# Helios together with the 64K Flash-Next rollback, follow the order in the header of
+# tts/llama-server-primary-flash-next.service (stop ComfyUI first).
 # This Helios copy has NO API key and admits the LAN: never enable it as is (add a key file first).
 #
 # History: the live voice on Helios GPU1 (TTS_URL :8004) from 2026-10-15 until the move to Jupiter.
