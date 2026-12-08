@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pictures from a shared photo + better picture prompts (2026-12-08)
+
+Branch `feat/picture-from-photo`.
+
+### Why
+
+The owner wanted to share a photo of their pets and have Jess make more pictures of them, and asked that the prompt Jess sends the picture model be much better than her short descriptions.
+
+### What
+
+- `make_media` picture with `from_photo`: the last photo shared in chat (seen in the last 30 min) is Qwen-Image 2.1's reference image (`LoadImage` → `TextEncodeQwenImage21` `images.image_1` + `vae`), so pets, animals or things keep their looks in a new scene. With no shape asked, the photo's shape is kept. The old `photo_picture` refusal is gone.
+- No people: the picture model is an uncensored fine-tune, so the brain is asked first whether the photo shows a person or any part of one (`media_prompt.photo_shows_person`, after the box-ready check); anything but a plain no refuses (`photo_person` / `photo_unchecked`). A description naming a person is refused too (`photo_people`). Bath and bare-skin scenes refuse anything from a photo with their own text (`photo_risky`). Photos older than 30 min, or with no time recorded, count as no photo (`shared._vision_image_times`, set in `cloud_brain`). A near-square portrait photo keeps a portrait video.
+- Picture prompt rewrite (`media_prompt.rewrite`, `COMFYUI_PROMPT_REWRITE`, default on): the brain expands the tool's prompt into the long paragraph Qwen-Image wants, seeing the photo when there is one; the original and the rewrite are screened together (security review: a rewrite can spell out a refused picture the original only hinted at), and a refuse verdict refuses the job; a prompt about someone young is never rewritten, and from a photo a rewrite naming a person or a bare-skin scene is dropped; any failure keeps the original. Prompt cap 2000 → 4000 chars.
+- Write gate: a photo in an earlier user turn the model reads now makes the turn strict too (`trigger=earlier_photo`, no ack). Found by the pentest: two turns after a resent photo of a note, "go ahead" ran `make_media` unjudged. The HA gate keeps judging the current turn only.
+- Content screen words added: unclad, disrobed, in the buff, au naturel, negligee, monokini; "top" counts as clothing only after a possessive ("light drops across the top of the frame" refused rewrites); a misspelled age word (dotless ı) counts as young instead of raising.
+- Metrics: `bgw_media_prompt_rewrite_total{mode,outcome}` (new); `bgw_media_jobs_total` outcomes `person`, `unchecked`; `bgw_media_job_duration_seconds` buckets now 10 s–1 h.
+
+### Upgrade
+
+Nothing required. `COMFYUI_PROMPT_REWRITE=false` turns the rewrite off (force-recreate the orchestrator).
+
+### Files
+
+`orchestrator/media_prompt.py` + `tests/test_media_prompt.py` (new), `orchestrator/media_maker.py`, `unified_loop.py`, `tool_intent.py` (docstring), `tool_definitions.py`, `cloud_brain.py`, `shared.py`, `config.py`, `metrics.py`, tests (`test_media_maker.py`, `test_tool_intent_gate.py`, `test_vision_path_hardening.py`, `fixtures_loop.py`), `docs/PICTURES_AND_VIDEOS.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `.env.example`, `docs/PRIVACY.md`, `monitoring/README.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `CLAUDE.md`.
+
 ## [Unreleased] — No secrets in error text: class-only errors, stripped header tokens, redacted tool errors (2026-12-08)
 
 Branch `fix/error-text-secret-leaks`. Follows PR #221 (which makes `execute_tool`'s log lines class-only); the two touch neighbouring lines of `tool_registry.py` and both add a CHANGELOG entry here.

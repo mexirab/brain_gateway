@@ -330,6 +330,7 @@ def loop_vision_on(monkeypatch):
 
     monkeypatch.setattr(shared, "VISION_ENABLED", True)
     monkeypatch.setattr(shared, "_vision_image_cache", {})
+    monkeypatch.setattr(shared, "_vision_image_times", {})
 
 
 @pytest.fixture
@@ -338,3 +339,4 @@ def loop_vision_off(monkeypatch):
 
     monkeypatch.setattr(shared, "VISION_ENABLED", False)
     monkeypatch.setattr(shared, "_vision_image_cache", {})
+    monkeypatch.setattr(shared, "_vision_image_times", {})

@@ -551,6 +551,9 @@ VISION_TIMEOUT = settings.vision_timeout
 
 # Per-session image cache for follow-up analysis (keyed by session hash)
 _vision_image_cache: Dict[str, str] = {}
+# When each cached image was last seen in a chat request (time.monotonic(),
+# same keys): make_media uses a start photo only while it is recent.
+_vision_image_times: Dict[str, float] = {}
 
 # ---------------------------------------------------------------------------
 # MemPalace (unified memory system — replaces separate personal_rag)

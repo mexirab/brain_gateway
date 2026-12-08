@@ -829,10 +829,12 @@ class CloudBrain:
                 cache_key = hashlib.sha256(image_url.encode("utf-8", "surrogatepass")).hexdigest()[:16]
                 shared._vision_image_cache.pop(cache_key, None)
                 shared._vision_image_cache[cache_key] = image_url
+                shared._vision_image_times[cache_key] = time.monotonic()
                 # Cap cache at 5 entries
                 while len(shared._vision_image_cache) > 5:
                     oldest = next(iter(shared._vision_image_cache))
                     shared._vision_image_cache.pop(oldest, None)
+                    shared._vision_image_times.pop(oldest, None)
 
                 if vision_up:
                     # thinking=False: on a busy photo the brain can spend the whole

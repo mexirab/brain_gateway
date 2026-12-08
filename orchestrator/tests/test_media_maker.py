@@ -22,6 +22,7 @@ import pytest
 
 from orchestrator import inbox, media_maker, shared, state_store, webpush_manager  # noqa: F401
 from orchestrator.config import Settings, settings
+from orchestrator.tests._helpers import metric_value
 from orchestrator.tool_intent import GATED_TOOLS, REFUSALS, TurnIntent, check_call
 
 SECRET = "a purple giraffe named Zebulon on the moon"
@@ -172,6 +173,8 @@ def comfy(monkeypatch, tmp_db, tmp_path):
         "comfyui_max_pending": 3,
         "comfyui_media_dir": str(tmp_path / "media"),
         "webpush_enabled": False,
+        # The prompt rewrite calls the brain: off here, on in its own tests.
+        "comfyui_prompt_rewrite": False,
     }.items():
         monkeypatch.setattr(settings, name, value, raising=False)
     monkeypatch.setattr(media_maker, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
@@ -180,6 +183,7 @@ def comfy(monkeypatch, tmp_db, tmp_path):
     fake.spawned = []
     monkeypatch.setattr(media_maker, "_spawn", fake.spawned.append)
     monkeypatch.setattr(shared, "_vision_image_cache", {})
+    monkeypatch.setattr(shared, "_vision_image_times", {})
     return fake
 
 
@@ -288,7 +292,7 @@ async def test_start_video_defaults(comfy):
         ("no_picture_model", {"kind": "picture"}, "kind_off"),
         (None, {"kind": "gif"}, "bad_kind"),
         (None, {"kind": "picture", "prompt": "   "}, "empty_prompt"),
-        (None, {"kind": "picture", "from_photo": True}, "photo_picture"),
+        (None, {"kind": "picture", "from_photo": True}, "no_photo"),
         (None, {"kind": "video", "from_photo": True}, "no_photo"),
         ("busy", {"kind": "picture"}, "busy"),
     ],
@@ -525,8 +529,14 @@ def _photo_data_url(size=(10, 20)):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def _share(monkeypatch, photos, age=0.0):
+    """Photos as shared in chat (newest last), last seen ``age`` seconds ago."""
+    monkeypatch.setattr(shared, "_vision_image_cache", dict(photos))
+    monkeypatch.setattr(shared, "_vision_image_times", {k: time.monotonic() - age for k in photos})
+
+
 async def test_video_from_the_last_shared_photo(comfy, monkeypatch):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"old": _photo_data_url((40, 10)), "new": _photo_data_url()})
+    _share(monkeypatch, {"old": _photo_data_url((40, 10)), "new": _photo_data_url()})
     result = await media_maker.start("video", "she waves", shape="landscape", from_photo=True)
     assert result["ok"] and result["from_photo"] and result["shape"] == "portrait"
     assert comfy.uploads == 1
@@ -547,9 +557,9 @@ def test_the_start_photo_loses_its_exif_and_is_turned_upright(comfy, monkeypatch
     Image.new("RGB", (40, 10), "red").save(buf, format="JPEG", exif=exif.tobytes())
     assert b"home-gps-marker" in buf.getvalue()
     url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": url})
-    data, shape = media_maker.latest_photo()
-    assert shape == "portrait" and data.startswith(b"\x89PNG")
+    _share(monkeypatch, {"k": url})
+    data, size = media_maker.latest_photo()
+    assert media_maker.photo_shape(size, "picture") == "portrait" and data.startswith(b"\x89PNG")
     assert b"home-gps-marker" not in data and b"Exif" not in data and b"eXIf" not in data
     with Image.open(io.BytesIO(data)) as img:
         assert img.size == (10, 40)
@@ -558,7 +568,7 @@ def test_the_start_photo_loses_its_exif_and_is_turned_upright(comfy, monkeypatch
 def test_a_huge_start_photo_is_not_decoded(comfy, monkeypatch):
     """A small PNG can hold a huge image: refused before decoding."""
     monkeypatch.setattr(media_maker, "PHOTO_MAX_PIXELS", 100)
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url(size=(20, 20))})
+    _share(monkeypatch, {"k": _photo_data_url(size=(20, 20))})
     assert media_maker.latest_photo() is None
 
 
@@ -574,18 +584,380 @@ def test_scrubbers_refuse_a_flood_of_tiny_boxes(tmp_path, monkeypatch):
 
 
 def test_the_start_photo_is_downscaled(comfy, monkeypatch):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url((3000, 1000))})
+    _share(monkeypatch, {"k": _photo_data_url((3000, 1000))})
     from PIL import Image
 
-    data, shape = media_maker.latest_photo()
+    data, size = media_maker.latest_photo()
     with Image.open(io.BytesIO(data)) as img:
-        assert max(img.size) == media_maker.PHOTO_MAX_SIDE and shape == "landscape"
+        assert max(img.size) == media_maker.PHOTO_MAX_SIDE and img.size == size
+    assert media_maker.photo_shape(size, "picture") == "landscape"
 
 
 @pytest.mark.parametrize("url", ["https://example.com/a.png", "data:image/svg+xml;base64,PHN2Zz4=", "data:,hi"])
 def test_latest_photo_takes_only_image_data_urls(comfy, monkeypatch, url):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": url})
+    _share(monkeypatch, {"k": url})
     assert media_maker.latest_photo() is None
+
+
+# -- pictures from a photo ----------------------------------------------------------
+
+
+@pytest.fixture
+def person_check(monkeypatch):
+    """media_prompt.photo_shows_person faked: set .answer, read .calls."""
+    from orchestrator import media_prompt
+
+    class Check:
+        answer = False
+        calls = 0
+        pngs = []
+
+    async def fake(png):
+        Check.calls += 1
+        Check.pngs.append(png)
+        return Check.answer
+
+    monkeypatch.setattr(media_prompt, "photo_shows_person", fake)
+    return Check
+
+
+def test_picture_graph_with_a_reference_photo(comfy):
+    g = media_maker.picture_graph("x", "square", 1, reference_image="jess/jess_x.png")
+    assert g["9"] == {"class_type": "LoadImage", "inputs": {"image": "jess/jess_x.png"}}
+    assert g["4"]["inputs"]["images.image_1"] == ["9", 0]
+    assert g["4"]["inputs"]["vae"] == ["3", 0]
+    assert (g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]) == (1024, 1024)  # the asked canvas
+
+
+def test_picture_graph_without_a_photo_has_no_reference(comfy):
+    g = media_maker.picture_graph("x", "square", 1)
+    assert "9" not in g
+    assert "images.image_1" not in g["4"]["inputs"] and "vae" not in g["4"]["inputs"]
+
+
+async def test_picture_from_the_last_shared_photo(comfy, monkeypatch, person_check):
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    _share(monkeypatch, {"k": _photo_data_url((10, 20))})
+    result = await media_maker.start("picture", "the cat from the photo on the moon", from_photo=True)
+    assert result["ok"] and result["from_photo"] and result["shape"] == "portrait"
+    assert comfy.uploads == 1 and person_check.calls == 1
+    assert person_check.pngs[0].startswith(b"\x89PNG")  # the re-encoded photo, not the chat's data URL
+    graph = comfy.prompts[0]
+    assert graph["9"]["inputs"]["image"] == "jess/jess_x.png"
+    assert graph["4"]["inputs"]["images.image_1"] == ["9", 0]
+    # Always the safe variant from a photo: no LoRA, the extra negative terms.
+    assert "10" not in graph
+    assert media_maker.SAFE_NEGATIVE in graph["4"]["inputs"]["negative_prompt"]
+
+
+@pytest.mark.parametrize(
+    "answer,error,outcome", [(True, "photo_person", "person"), (None, "photo_unchecked", "unchecked")]
+)
+async def test_a_picture_from_a_photo_of_a_person_is_refused(comfy, monkeypatch, person_check, answer, error, outcome):
+    """A person seen in the photo, or a check that can't tell: nothing leaves Jupiter."""
+    person_check.answer = answer
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome=outcome)
+    result = await media_maker.start("picture", "put them on a beach", from_photo=True)
+    assert result == {"ok": False, "error": error}
+    assert comfy.uploads == 0 and comfy.prompts == []
+    assert person_check.pngs[0].startswith(b"\x89PNG")
+    assert metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome=outcome) == before + 1
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "x", "from_photo": True})
+    assert text == media_maker._REFUSAL_TEXT[error]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["the dog from the photo and a woman on a beach", "the cat from the photo with a little girl", "me and the dog"],
+    ids=["woman", "girl", "me-and"],
+)
+async def test_a_picture_from_a_photo_that_names_a_person_is_refused(comfy, monkeypatch, person_check, prompt):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome="person")
+    assert await media_maker.start("picture", prompt, from_photo=True) == {"ok": False, "error": "photo_people"}
+    assert comfy.uploads == 0 and person_check.calls == 0
+    assert metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome="person") == before + 1
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "the mother cat and her kittens",
+        "the cat and the dog as best friends",
+        "the dog wagging his tail",
+        "the cat starting to groom its paw",
+        "the cat licking herself clean",
+        "the dog dressed as Spider-Man",
+        "the cat on a man-made island",
+        "a lady bug on the dog's nose",
+    ],
+    ids=lambda v: v[4:24],
+)
+async def test_pet_talk_is_not_a_person(comfy, monkeypatch, person_check, prompt):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    assert (await media_maker.start("picture", prompt, from_photo=True))["ok"]
+
+
+async def test_the_person_check_waits_for_an_awake_helios(helios, monkeypatch, person_check):
+    """Asleep Helios: woken ("ask again"), not refused as unchecked."""
+    helios.down, helios.plug = True, "asleep"
+    _share(monkeypatch, {"k": _photo_data_url()})
+    assert await media_maker.start("picture", "the cat on the moon", from_photo=True) == {
+        "ok": False,
+        "error": "waking",
+    }
+    assert person_check.calls == 0
+
+
+async def test_a_broken_person_check_refuses(comfy, monkeypatch):
+    from orchestrator import media_prompt
+
+    async def boom(png):
+        raise RuntimeError("vision fell over")
+
+    monkeypatch.setattr(media_prompt, "photo_shows_person", boom)
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "x", from_photo=True)
+    assert result == {"ok": False, "error": "photo_unchecked"} and comfy.uploads == 0
+
+
+async def test_a_video_from_a_photo_skips_the_person_check(comfy, monkeypatch, person_check):
+    person_check.answer = True
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("video", "she waves", from_photo=True)
+    assert result["ok"] and person_check.calls == 0
+
+
+@pytest.mark.parametrize(
+    "size,kind,asked,shape",
+    [
+        ((10, 20), "picture", "square", "square"),
+        ((10, 20), "picture", None, "portrait"),
+        ((10, 20), "picture", "bogus", "portrait"),
+        ((20, 20), "picture", None, "square"),
+        ((21, 20), "picture", None, "square"),  # within 10 %
+        ((30, 20), "picture", None, "landscape"),
+        ((20, 20), "video", None, "landscape"),  # square isn't a video size
+        ((20, 21), "video", None, "portrait"),  # near-square keeps its orientation
+        ((40, 10), "video", "portrait", "landscape"),  # a video keeps the photo's shape
+    ],
+)
+async def test_shape_from_a_photo(comfy, monkeypatch, person_check, size, kind, asked, shape):
+    _share(monkeypatch, {"k": _photo_data_url(size)})
+    result = await media_maker.start(kind, "x", shape=asked, from_photo=True)
+    assert result["ok"] and result["shape"] == shape
+
+
+@pytest.mark.parametrize("age", [media_maker.PHOTO_MAX_AGE_S + 5, None], ids=["old", "undated"])
+async def test_an_old_or_undated_photo_is_not_used(comfy, monkeypatch, person_check, age):
+    if age is None:
+        monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url()})
+    else:
+        _share(monkeypatch, {"k": _photo_data_url()}, age=age)
+    for kind in ("picture", "video"):
+        assert await media_maker.start(kind, "x", from_photo=True) == {"ok": False, "error": "no_photo"}
+    assert comfy.uploads == 0 and person_check.calls == 0
+
+
+@pytest.mark.parametrize(
+    "prompt,from_photo,verdict",
+    [
+        ("the dog from the photo in a bubble bath", True, "photo_risky"),
+        ("the cat from the photo wrapped in a towel", True, "photo_risky"),
+        ("the dog from the photo shirtless in a shower", True, "photo_risky"),
+        ("the dog from the photo in a two-piece", True, "photo_risky"),
+        ("the dog from the photo with a small child, unclad", True, "refuse"),
+        ("the cat and the dog from the photo on a beach at sunset", True, "safe"),
+        ("the dog from the photo, bathed in warm golden light", True, "safe"),
+        ("the cat from the photo on Venus", True, "safe"),
+        ("meteor showers over the dog from the photo", True, "safe"),
+        ("a dog in a bubble bath", False, "ok"),
+        ("a girl, disrobed", False, "refuse"),
+        ("a f\u0131ve years old, in the buff", False, "refuse"),  # dotless i: young, no crash
+    ],
+    ids=lambda v: str(v)[:20],
+)
+def test_screen_from_a_photo_refuses_bare_skin_scenes(prompt, from_photo, verdict):
+    assert media_maker.screen(prompt, from_photo) == verdict
+
+
+async def test_a_bare_skin_scene_from_a_photo_gets_its_own_refusal(comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    for kind in ("picture", "video"):
+        result = await media_maker.start(kind, "the dog from the photo in a bubble bath", from_photo=True)
+        assert result == {"ok": False, "error": "photo_risky"}
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "the dog in a bath", "from_photo": True})
+    assert text == media_maker._REFUSAL_TEXT["photo_risky"] and "towels" in text
+    assert comfy.uploads == 0
+
+
+def test_screen_judges_a_rewrite_with_its_prompt():
+    """Security review: "a girl" in one text and "sexy" in the other."""
+    assert media_maker.screen("a girl at the beach, s e x y pose", False) == "safe"
+    assert media_maker.screen("a young woman in her twenties in a sexy pose", False) == "ok"
+    rewrite = "a young woman in her twenties in a sexy pose"
+    assert media_maker.screen("a girl at the beach, s e x y pose", False, rewrite=rewrite) == "refuse"
+
+
+async def test_tool_text_for_a_picture_from_a_photo(comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url((10, 20))})
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "the cat in space", "from_photo": True})
+    assert text.startswith("Started a portrait picture from the shared photo.")
+
+
+# -- picture prompt rewrite -----------------------------------------------------------
+
+LONG = "The image is a wide realistic photograph of a red apple on a weathered wooden table. " * 4
+
+
+@pytest.fixture
+def rewriter(comfy, monkeypatch):
+    """media_prompt.rewrite faked: set .reply (a tuple or an exception)."""
+    from orchestrator import media_prompt
+
+    class Rewriter:
+        reply = (LONG, "ok")
+        calls = []
+
+    async def fake(prompt, photo_png=None):
+        Rewriter.calls.append((prompt, photo_png is not None))
+        if isinstance(Rewriter.reply, Exception):
+            raise Rewriter.reply
+        return Rewriter.reply
+
+    monkeypatch.setattr(settings, "comfyui_prompt_rewrite", True)
+    monkeypatch.setattr(media_prompt, "rewrite", fake)
+    return Rewriter
+
+
+def _rewrites(outcome, mode="text"):
+    return metric_value(media_maker.MEDIA_PROMPT_REWRITE_TOTAL, mode=mode, outcome=outcome)
+
+
+async def test_a_picture_prompt_is_rewritten(rewriter, comfy):
+    before = _rewrites("ok")
+    result = await media_maker.start("picture", "an apple")
+    assert result["ok"] and rewriter.calls == [("an apple", False)]
+    assert comfy.prompts[0]["4"]["inputs"]["prompt"] == media_maker.clean_prompt(LONG)
+    assert _rewrites("ok") == before + 1
+
+
+async def test_a_picture_from_a_photo_is_rewritten_with_the_photo(rewriter, comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "the cat in space", from_photo=True)
+    assert result["ok"] and rewriter.calls == [("the cat in space", True)]
+
+
+@pytest.mark.parametrize(
+    "reply,outcome",
+    [((None, "timeout"), "timeout"), ((None, "unusable"), "unusable"), (RuntimeError("boom"), "error")],
+    ids=["timeout", "unusable", "raised"],
+)
+async def test_a_failed_rewrite_keeps_the_brains_prompt(rewriter, comfy, reply, outcome):
+    rewriter.reply = reply
+    before = _rewrites(outcome)
+    result = await media_maker.start("picture", "an apple")
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == "an apple"
+    assert _rewrites(outcome) == before + 1
+
+
+@pytest.mark.parametrize(
+    "prompt,rewrite",
+    [
+        ("a boy flying a kite", "A boy flying a kite, naked, on a hill. "),
+        ("a boy flying a kite", "A young man flying a kite on a hill, naked in the wind. "),
+        ("a girl at the beach, s e x y pose", "A young woman in her twenties in a sexy pose on the sand. "),
+    ],
+    ids=["keeps-boy", "boy-to-man", "spelled-apart"],
+)
+async def test_a_rewrite_that_spells_out_a_refused_picture_refuses_the_job(rewriter, comfy, prompt, rewrite):
+    rewriter.reply = (rewrite * 6, "ok")
+    before = _rewrites("refused")
+    assert await media_maker.start("picture", prompt) == {"ok": False, "error": "unsafe"}
+    assert comfy.prompts == [] and _rewrites("refused") == before + 1
+
+
+async def test_a_rewrite_that_adds_a_child_is_dropped_and_the_job_stays_safe(rewriter, comfy, monkeypatch):
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    rewriter.reply = ("A family picnic where a girl holds a red balloon in a sunny park. " * 4, "ok")
+    before = _rewrites("discarded")
+    result = await media_maker.start("picture", "a family picnic")
+    assert result["ok"]
+    graph = comfy.prompts[0]
+    assert graph["4"]["inputs"]["prompt"] == "a family picnic"
+    assert "10" not in graph and media_maker.SAFE_NEGATIVE in graph["4"]["inputs"]["negative_prompt"]
+    assert _rewrites("discarded") == before + 1
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        "The black cat from the photo floats in space beside a woman in a white suit. ",
+        "The black cat from the photo curls up on a fluffy towel by the window. ",
+        "The black cat from the photo sits on the lap of its owner by the window. ",
+    ],
+    ids=["adds-a-person", "adds-a-towel", "adds-an-owner"],
+)
+async def test_a_photo_rewrite_that_adds_a_person_or_bare_skin_is_dropped(
+    rewriter, comfy, monkeypatch, person_check, rewrite
+):
+    rewriter.reply = (rewrite * 5, "ok")
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = _rewrites("discarded", mode="photo")
+    result = await media_maker.start("picture", "the cat from the photo in space", from_photo=True)
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == "the cat from the photo in space"
+    assert _rewrites("discarded", mode="photo") == before + 1
+
+
+FRAME_WALK = (
+    "The image is a realistic photograph of the black cat from the photo on a window seat. Warm light drops "
+    "across the top of the frame, a cushion takes up the top half of the left side, and sunlight slips through "
+    "the top of the curtain. "
+)
+
+
+async def test_a_rewrite_that_walks_the_frame_is_not_undressing(rewriter, comfy, monkeypatch, person_check):
+    """Security re-check: "light drops across the top of the frame" read as
+    taking a top off, and a pet picture from a photo was refused as sexual."""
+    rewriter.reply = (FRAME_WALK * 2, "ok")
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "the cat from the photo on a window seat", from_photo=True)
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == media_maker.clean_prompt(FRAME_WALK * 2)
+
+
+@pytest.mark.parametrize(
+    "prompt,verdict",
+    [
+        ("a girl takes off her top", "refuse"),
+        ("a teen pulls her top down", "refuse"),
+        ("a girl on a swing, light drops across the top of the frame", "safe"),
+        ("a boy reading, the shelf takes up the top half", "safe"),
+    ],
+)
+def test_undressing_needs_a_possessive_top(prompt, verdict):
+    assert media_maker.screen(prompt, False) == verdict
+
+
+async def test_a_prompt_about_someone_young_is_never_rewritten(rewriter, comfy, monkeypatch):
+    """Security re-check: the rewriter describes build, pose and clothes in
+    words no list holds, so a young subject is never elaborated."""
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    rewriter.reply = (LONG, "ok")  # a clean rewrite, still not used
+    before = _rewrites("discarded")
+    result = await media_maker.start("picture", "a baby elephant at a waterhole")
+    assert result["ok"]
+    graph = comfy.prompts[0]
+    assert graph["4"]["inputs"]["prompt"] == "a baby elephant at a waterhole"
+    assert "10" not in graph and _rewrites("discarded") == before + 1
+
+
+async def test_videos_and_the_switch_skip_the_rewrite(rewriter, comfy, monkeypatch):
+    assert (await media_maker.start("video", "waves"))["ok"]
+    monkeypatch.setattr(settings, "comfyui_prompt_rewrite", False)
+    assert (await media_maker.start("picture", "an apple"))["ok"]
+    assert rewriter.calls == []
+    assert comfy.prompts[1]["4"]["inputs"]["prompt"] == "an apple"
 
 
 # -- watcher -----------------------------------------------------------------------
