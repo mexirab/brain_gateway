@@ -102,6 +102,18 @@ describe('MediaCard', () => {
     expect(screen.getAllByRole('button', { name: /save/i })).toHaveLength(2);
   });
 
+  it('opens a picture full size with the zoom controls', async () => {
+    mediaBlob.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+    renderCard();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open your picture full size' }));
+    const dialog = screen.getByRole('dialog', { name: 'Your picture' });
+    expect(dialog.querySelector('img')?.getAttribute('src')).toBe('blob:media-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(screen.getByText('150%')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /save/i })).toHaveLength(2);
+  });
+
   it('does not autoplay with reduced motion', async () => {
     reducedMotion = true;
     mediaBlob.mockResolvedValue(new Blob(['mp4'], { type: 'video/mp4' }));
