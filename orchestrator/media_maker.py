@@ -137,6 +137,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 import httpx
 
 from orchestrator.config import settings
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import MEDIA_JOB_SECONDS, MEDIA_JOBS_TOTAL, MEDIA_PROMPT_REWRITE_TOTAL
 from orchestrator.state_store import get_db
 
@@ -1515,7 +1516,7 @@ def _close_with_card(
     try:
         return True, card()
     except Exception as e:
-        logger.error("[MEDIA] Inbox card for %s failed: %s", job_id, type(e).__name__, exc_info=True)
+        logger.error("[MEDIA] Inbox card for %s failed: %s at %s", job_id, exc_brief(e), exc_where(e))
         return True, None
 
 
@@ -1601,6 +1602,8 @@ async def _watch(job: Dict[str, Any]) -> None:
                             return
                     warned = False
                 except _BadFile as e:
+                    # _BadFile carries our own fixed reason codes only (png, mp4, type,
+                    # missing, size, empty): never pass it text ComfyUI or the user wrote.
                     logger.warning("[MEDIA] Output of %s unusable: %s", job["id"], e)
                     await _fail(job, "bad_file")
                     await _forget(client, prompt_id)
@@ -1635,11 +1638,11 @@ async def _watch(job: Dict[str, Any]) -> None:
     except asyncio.CancelledError:
         raise  # shutdown: the row stays queued, resume_pending() picks it up
     except Exception as e:
-        logger.error("[MEDIA] Watcher for %s crashed: %s", job["id"], type(e).__name__, exc_info=True)
+        logger.error("[MEDIA] Watcher for %s crashed: %s at %s", job["id"], exc_brief(e), exc_where(e))
         try:
             await _fail(job, "bad_file")
         except Exception as e2:
-            logger.error("[MEDIA] Closing %s after a crash failed: %s", job["id"], type(e2).__name__)
+            logger.error("[MEDIA] Closing %s after a crash failed: %s at %s", job["id"], exc_brief(e2), exc_where(e2))
 
 
 async def resume_pending() -> int:
