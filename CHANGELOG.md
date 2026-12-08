@@ -26,6 +26,31 @@ None.
 
 `orchestrator/tool_registry.py`, `orchestrator/tool_handlers.py` (a comment), `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
 
+## [Unreleased] — No secrets in error text: class-only errors, stripped header tokens, redacted tool errors (2026-12-08)
+
+Branch `fix/error-text-secret-leaks`. Follows PR #221 (which makes `execute_tool`'s log lines class-only); the two touch neighbouring lines of `tool_registry.py` and both add a CHANGELOG entry here.
+
+### Why
+
+With httpx, a token with a stray space or newline in `.env` raises `LocalProtocolError: Illegal header value b'Bearer <the whole token> '`. `helios_power` and the Paperless upload logged that text at ERROR and returned it as tool text, and the unified loop's tool backstop logged exception text with a traceback. Loki keeps 30 days, `check_system` reads recent errors back to the model, and the self-audit investigator can send log lines to Anthropic's API. The security review rated these LOW (they need a malformed `.env` value or a near-unreachable path); a repo-wide AST guard was rejected as too noisy (387 calls), so the fixes are targeted.
+
+### What
+
+- `config.py`: `API_TOKEN`, `HA_TOKEN`, `MODEL_API_KEY`, `FALLBACK_MODEL_API_KEY`, `TTS_API_KEY`, `PAPERLESS_API_TOKEN`, `GRIST_API_KEY`, `RESEARCH_CONTEXT7_API_KEY` lose surrounding whitespace at load. A value with a control character inside is dropped with an ERROR naming the variable (httpx would reject it on every request, and its escaped error text can't be redacted). `shared._resolve_api_key` strips YAML `${VAR}` keys the same way. Passwords are untouched.
+- `helios_power.py`: wake/sleep/status errors, log lines and the `/api/helios/*` + tool `error` field carry the class only (`HTTPStatusError (HTTP 401 Unauthorized)` keeps the status and a fixed phrase).
+- `paperless_manager.upload_file`: timeout / connect / other failures log and return the class only.
+- `unified_loop.py`: the per-tool backstop and the auto `selfcare_log` failure log `<Class> at <file:line in func>` (new `log_config.exc_where`), no `exc_info`.
+- New `redaction.py`: `redact_secrets()` replaces configured `*_token` / `*_key` / `*_password` / `*_secret` values (8+ chars) and URL `user:pass@` (bounded, linear regex) in the error text `tool_registry.execute_tool` returns to the model.
+- Tests: `test_redaction.py` (incl. a guard that pins which settings count as secrets), `test_log_config.py`, and new cases in `test_config.py`, `test_helios_power.py`, `test_paperless_bridge.py`, `test_unified_loop.py`. `_helpers.capture_logs()` captures a module logger directly: caplog loses its handler when `orchestrator.orchestrator` is imported mid-test, which makes a "not logged" check pass vacuously.
+
+### Upgrade
+
+None. A header secret with a control character inside is now ignored at startup (ERROR names it); such a value already failed every request.
+
+### Files
+
+`orchestrator/config.py`, `orchestrator/shared.py`, `orchestrator/helios_power.py`, `orchestrator/paperless_manager.py`, `orchestrator/unified_loop.py`, `orchestrator/log_config.py`, `orchestrator/redaction.py` (new), `orchestrator/tool_registry.py`, `orchestrator/tests/_helpers.py`, `orchestrator/tests/test_redaction.py` (new), `orchestrator/tests/test_log_config.py` (new), `orchestrator/tests/test_config.py`, `orchestrator/tests/test_helios_power.py`, `orchestrator/tests/test_paperless_bridge.py`, `orchestrator/tests/test_unified_loop.py`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
 ## [Unreleased] — Play highlighted chat text aloud (2026-12-08)
 
 Branch `feat/speak-selection`. Frontend only.

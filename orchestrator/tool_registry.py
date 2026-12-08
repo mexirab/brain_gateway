@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Dict, List
 
 from orchestrator.metrics import TOOL_CALL_COUNT, TOOL_CALL_ERRORS, TOOL_CALL_LATENCY
+from orchestrator.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,7 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
             type(e).__name__,
             extra={"component": "tool", "tool_name": tool_name, "error_type": "transient"},
         )
-        return f"Service temporarily unavailable: {e}"
+        return f"Service temporarily unavailable: {redact_secrets(str(e))}"
     except Exception as e:
         TOOL_CALL_ERRORS.labels(tool=tool_name).inc()
         logger.error(
@@ -114,7 +115,7 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
             type(e).__name__,
             extra={"component": "tool", "tool_name": tool_name, "error_type": type(e).__name__},
         )
-        return f"Error executing {tool_name}: {e}"
+        return f"Error executing {tool_name}: {redact_secrets(str(e))}"
     finally:
         TOOL_CALL_LATENCY.labels(tool=tool_name).observe(time.time() - _t0)
 

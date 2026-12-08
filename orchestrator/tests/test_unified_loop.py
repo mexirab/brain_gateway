@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from orchestrator.tests._helpers import capture_logs
 from orchestrator.tests.fixtures_loop import reply, run_loop, tool_call
 from orchestrator.tests.fixtures_loop import tools_named as _tools
 from orchestrator.unified_loop import clean_response, parse_xml_tool_calls
@@ -370,3 +371,52 @@ def test_photo_texts_reads_every_user_photo_in_either_form():
     ]
 
     assert _photo_texts(messages) == [note, receipt]
+
+
+# ---------------------------------------------------------------------------
+# Tool failures log the class + location only: exception text (and a
+# traceback's last line) can quote the user's words or a secret.
+# ---------------------------------------------------------------------------
+
+_SECRET = "s3cr3t-T0KEN-abcdef0123456789"
+
+
+async def test_tool_backstop_logs_class_only_without_traceback():
+    call_model = AsyncMock(
+        side_effect=[
+            reply(tool_calls=[tool_call("web_search", {"query": "q"}, "call_1")]),
+            reply("Sorry, that didn't work."),
+        ]
+    )
+    execute_tool = AsyncMock(side_effect=RuntimeError(f"user words and {_SECRET}"))
+    with capture_logs("orchestrator.unified_loop") as cap:
+        result = await run_loop(
+            call_model, execute_tool, messages=[{"role": "user", "content": "search"}], tools=_tools("web_search")
+        )
+
+    assert result == "Sorry, that didn't work."
+    assert _SECRET not in cap.text
+    cap.assert_no_traceback()
+    # Class + where it was raised, so the line is still diagnosable.
+    assert any("RuntimeError at " in r.getMessage() and ".py:" in r.getMessage() for r in cap.records)
+    # The model gets the generic retry text, not the exception.
+    assert _SECRET not in str(call_model.call_args_list[1])
+
+
+async def test_auto_selfcare_failure_logs_class_only():
+    call_model = AsyncMock(return_value=reply("Nice, glad you ate."))
+    execute_tool = AsyncMock(side_effect=RuntimeError(f"user words and {_SECRET}"))
+    with capture_logs("orchestrator.unified_loop") as cap:
+        await run_loop(
+            call_model,
+            execute_tool,
+            messages=[{"role": "user", "content": "I ate lunch"}],
+            tools=_tools("selfcare_log"),
+        )
+
+    execute_tool.assert_awaited_once()
+    assert execute_tool.await_args.args[0] == "selfcare_log"
+    assert _SECRET not in cap.text
+    cap.assert_no_traceback()
+    # Class + where it was raised, so the line is still diagnosable.
+    assert any("RuntimeError at " in r.getMessage() and ".py:" in r.getMessage() for r in cap.records)

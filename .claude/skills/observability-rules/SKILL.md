@@ -45,7 +45,7 @@ Structured JSON logging via `log_config.configure_logging()` — called in `orch
 
 Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to the LLM and a Pushover digest; its investigator can read any Loki line from the last 24 h and, with `SELF_AUDIT_CLAUDE_API_KEY` set, sends them to Anthropic's API — anything logged is effectively copied off the log store. At **any** level, DEBUG included:
 
-- Secrets: API keys, HA tokens, Google OAuth tokens, calendar `htmlLink`s
+- Secrets: API keys, HA tokens, Google OAuth tokens, calendar `htmlLink`s. An httpx error after a request that carried one can quote it (`Illegal header value b'Bearer <token> '`): log and return the exception class, plus `log_config.exc_where(e)` for where it was raised, never `str(e)` or `exc_info`
 - User/personal content:
   - chat/voice message text, conversation history, raw model output
   - search/memory/RAG/web/Gmail queries, RAG document bodies, email subjects

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from pydantic import field_validator, model_validator
+from pydantic import ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # Load .env before Settings reads os.environ
@@ -814,6 +814,34 @@ class Settings(BaseSettings):
     def validate_positive_int(cls, v: int) -> int:
         if v < 1:
             return 1
+        return v
+
+    @field_validator(
+        "api_token",
+        "ha_token",
+        "paperless_api_token",
+        "grist_api_key",
+        "model_api_key",
+        "fallback_model_api_key",
+        "tts_api_key",
+        "research_context7_api_key",
+    )
+    @classmethod
+    def strip_header_secret(cls, v: str, info: ValidationInfo) -> str:
+        # These go into a request header. A stray space, CR or newline from
+        # `.env` makes httpx raise "Illegal header value b'Bearer <the whole
+        # token> '", and that text can reach a log or a tool result. A control
+        # character left inside the value would fail every request the same
+        # way (escaped, so redaction can't match it): drop the value instead
+        # and name the variable. Passwords are left alone: their whitespace
+        # may be intentional.
+        v = (v or "").strip()
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in v):
+            import logging
+
+            env_var = (info.field_name or "?").upper()
+            logging.getLogger(__name__).error("[CONFIG] %s contains a control character; ignoring it.", env_var)
+            return ""
         return v
 
     @field_validator("ha_intent_gate", "tool_intent_gate")
