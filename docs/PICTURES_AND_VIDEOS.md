@@ -253,8 +253,21 @@ hand to remove the files at once; otherwise they stay until you turn it back on
   (`tool_intent.py`, family `media`). After an email, a web page or a photo's
   text has been read in the same turn, it runs only when the user's own
   message asks for a picture or video in so many words ("make me a picture
-  of…", "animate this photo"). "Show me the photos from that email" or "log
-  this photo as lunch" don't count.
+  of…", "animate this photo"), or says yes to Jess's own offer of one: "Want
+  me to make a picture of it?", or a do-over of the last one, which she offers
+  when the user shares a picture back. "Want me to redo the picture with …?"
+  counts at any time ("redo the receipt photo?" doesn't); "Want me to redo it…?", "another version?", or "try
+  again?" next to a picture word only within an hour of a picture or video and
+  when the offer names nothing else. A photo word alone never counts (the
+  user's shared photo is usually what made the turn strict): "I couldn't read
+  the photo. Want me to try again?" opens nothing. "Show me the photos from
+  that email" or "log this photo as lunch" don't count, and nor does the
+  user's own "try again" on such a turn. When it refuses, Jess is told to ask
+  naming the picture or to have the user say it, never that any other message
+  will run it (her prompt also asks her to say where an idea came from: soft
+  guidance, not a control). Known limit: within an hour of a picture or video,
+  a yes to a do-over of "it" (about a draft too) or to "try again?" after a
+  sentence naming the user's photo lets make_media run that turn.
 - **Content screen (a backstop, not a control).** A prompt that names
   someone young (child, kid, teen, girl, boy, son, daughter, an age under 18, …)
   gets the safe variant: no LoRA, and nudity terms in the negative prompt. With

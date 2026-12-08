@@ -756,6 +756,24 @@ def count_queued() -> int:
         return int(conn.execute("SELECT COUNT(*) FROM media_jobs WHERE status = 'queued'").fetchone()[0])
 
 
+def made_recently(minutes: float = 60) -> bool:
+    """ComfyUI took a picture or video job in the last ``minutes`` (from any
+    channel; whatever came of it). The write-tool gate uses it to read Jess's
+    "Want me to redo it?" as a picture offer. False when the table can't be
+    read, and for a row dated in the future (a clock jump)."""
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT created_at FROM media_jobs WHERE created_at <= ? ORDER BY created_at DESC LIMIT 1",
+                ((datetime.now(UTC) + timedelta(seconds=60)).isoformat(),),
+            ).fetchone()
+    except Exception as e:
+        logger.warning("[MEDIA] made_recently: jobs table unreadable (%s)", type(e).__name__)
+        return False
+    created = _parse_time(row[0]) if row else None
+    return created is not None and timedelta(seconds=-60) <= datetime.now(UTC) - created <= timedelta(minutes=minutes)
+
+
 def cleanup_old(keep_days: Optional[int] = None) -> int:
     """Delete closed jobs older than ``keep_days``: their files, then their rows.
     Also a closed job's leftover ``<id>.part``. Works from the media_jobs rows,

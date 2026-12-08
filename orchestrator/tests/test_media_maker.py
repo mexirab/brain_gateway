@@ -12,7 +12,9 @@ import io
 import json
 import logging
 import os
+import sqlite3
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -20,7 +22,7 @@ import pytest
 
 from orchestrator import inbox, media_maker, shared, state_store, webpush_manager  # noqa: F401
 from orchestrator.config import Settings, settings
-from orchestrator.tool_intent import REFUSALS, TurnIntent, check_call
+from orchestrator.tool_intent import GATED_TOOLS, REFUSALS, TurnIntent, check_call
 
 SECRET = "a purple giraffe named Zebulon on the moon"
 _REAL_SPAWN = media_maker._spawn
@@ -1394,6 +1396,199 @@ def test_gate_refuses_a_picture_nobody_asked_for(text):
 
 def test_gate_accepts_a_yes_to_jess_offer():
     assert _gate("yes", assistant="The article describes a lighthouse. Want me to make a picture of it?") is None
+
+
+def _job(minutes_ago=5):
+    """A make_media job asked for ``minutes_ago`` minutes ago."""
+    job_id = uuid.uuid4().hex
+    media_maker._insert_job(job_id, "picture", f"pid-{job_id[:8]}")
+    when = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat()
+    with state_store.get_db() as conn:
+        conn.execute("UPDATE media_jobs SET created_at = ? WHERE id = ?", (when, job_id))
+
+
+def _confirms_media(offer, user="yes"):
+    return TurnIntent(user, offer).via_for(GATED_TOOLS["make_media"].families) is not None
+
+
+def test_made_recently(tmp_db, monkeypatch):
+    assert media_maker.made_recently() is False
+    _job(minutes_ago=90)
+    assert media_maker.made_recently() is False
+    assert media_maker.made_recently(minutes=120) is True
+    _job(minutes_ago=5)
+    assert media_maker.made_recently() is True
+    # A row dated in the future (a clock jump) neither counts nor hides a real one.
+    _job(minutes_ago=-600)
+    assert media_maker.made_recently() is True
+
+    def broken():
+        raise sqlite3.OperationalError("no such table: media_jobs")
+
+    monkeypatch.setattr(media_maker, "get_db", broken)
+    assert media_maker.made_recently() is False
+
+
+# After the user shared a picture back (a strict turn), Jess offers a do-over:
+# counts within an hour of a picture or video.
+_REDO_RECENT = [
+    "That came out stiff. Want me to redo it with the hands fixed and warmer light?",
+    "Should I re-render it with a softer background?",
+    "Want me to regenerate it?",
+    "Should I redo?",
+    "Should I redo that with brighter colours?",
+    "Want me to make it again with the sun lower?",
+    "Want another version with a darker sky?",
+    # Everyday retries next to a picture or video word.
+    "That picture came out stiff. Want me to try again?",
+    "The video was too shaky. Want me to give it another go with the camera further back?",
+    "That clip ended too soon. Want another one?",
+    "The drawing has the wrong colours. Want me to make a new one?",
+    "Want me to try again on the picture?",
+    "Want me to redo that one?",
+    "Want me to redo this one with a softer background?",
+    "Want me to redo that picture of the cat?",
+]
+
+
+@pytest.mark.parametrize("offer", _REDO_RECENT)
+@pytest.mark.parametrize("yes", ["yes", "do it", "yes please"])
+def test_gate_accepts_a_yes_to_a_redo_offer_after_a_picture(tmp_db, offer, yes):
+    _job()
+    assert _gate(yes, assistant=offer) is None
+
+
+@pytest.mark.parametrize("offer", _REDO_RECENT)
+def test_a_redo_offer_without_a_recent_picture_confirms_nothing(tmp_db, offer):
+    assert not _confirms_media(offer)
+    _job(minutes_ago=120)
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        # The do-over's own object is a picture or video: counts at any time.
+        "Want me to regenerate the picture?",
+        "Want me to redo the video with a slower pan?",
+        "Should I re-render that drawing with softer edges?",
+        "Want me to redo the last video?",
+        "Want another version of the picture?",
+        # The examples the refusal note gives.
+        "Want me to make another picture with brighter colours?",
+        "Want me to redo the picture with warmer light?",
+    ],
+)
+def test_a_redo_offer_naming_the_picture_confirms(tmp_db, offer):
+    assert _gate("yes", assistant=offer) is None
+
+
+# Re-reading the user's own photo, or a retry of something else. A shared photo
+# is what usually makes the turn strict, so a photo word nearby isn't enough.
+_PHOTO_READING = [
+    "I couldn't read the date in the photo. Want me to try again?",
+    "The photo is blurry so I missed the total. Want me to have another go?",
+    "That photo of the receipt was blurry. Want me to try again?",
+    "The image you sent was too dark to read. Should I give it another go?",
+    "I couldn't read the receipt photo. Want me to redo it?",
+    "The photo is blurry. Want me to redo it?",
+    "The image search came back empty. Want me to try again?",
+    "I saved the photo to Paperless. Want me to try again with a different title?",
+    "The video call link didn't work. Want me to try again?",
+    "Your photo shows a can of beans. Want me to add another one?",
+    "Should I redo the photo scan?",
+    "Want me to redo the receipt photo's text?",
+    "Want me to redo the receipt photo?",
+    "Should I redo the image search?",
+    "Want me to redo the photo upload?",
+    "Want me to regenerate the photo list?",
+    "Want me to redo the photo meal log?",
+    "Want me to redo the photo import to Paperless?",
+    "Want another version of the photo summary?",
+    "I logged lunch at 400 calories. Want me to redo that from the photo?",
+    "Want me to redo that using the photo?",
+    "I added the event. Want me to redo this with the photo?",
+    "Want me to redo this from your photo?",
+    "Want another version of this from the photo?",
+    "Want me to redo the photo in Paperless?",
+    "Want me to redo the photo using OCR?",
+    "Want me to redo the photo as text?",
+    "Want me to redo the photo as a document?",
+    "Want me to redo the photo now?",
+    "Want me to redo the photo and the total?",
+]
+_SOMETHING_ELSE = [
+    "The photo shows a receipt with 4 items. Should I redo the list?",
+    "The photo's total is $42. Should I redo the calculation?",
+    "That photo has 3 items on it. Want me to add another one?",
+    "The email has a picture attached. Want me to set another one for 5pm?",
+    "I logged the meal from your photo. Want me to redo it with 500 calories?",
+    "The search came back empty. Want me to try again?",
+    "Gmail didn't answer. Want me to give it another go?",
+    "Should I redo the calculation?",
+    "Want me to redo the reminder for 6pm?",
+    "Should I redo that reminder for 6pm?",
+    "Should I redo one of the reminders?",
+    "Want me to regenerate this list?",
+    "Should I remake that appointment for Friday?",
+    "Want me to redo that email summary?",
+    "Want me to set another one for 5pm?",
+    "Want me to create a new one?",
+    "Should I do another pass on the email draft?",
+    "Want to do it again tomorrow?",
+    "Want to have it again next week?",
+    "Want another version of the plan?",
+    "Want another take on the email?",
+    "Want another one?",
+    "Want me to read another one?",
+    "Want me to try a different search?",
+    "Want me to read more of the article?",
+    "Want another version of the summary for the video?",
+    "I logged lunch at 400 calories. Want me to redo that from the photo?",
+    "I added the event. Want me to redo this with the photo?",
+]
+
+
+@pytest.mark.parametrize("offer", _PHOTO_READING + _SOMETHING_ELSE)
+def test_a_retry_of_something_else_confirms_nothing(tmp_db, offer):
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize("offer", _SOMETHING_ELSE)
+def test_a_retry_of_something_else_confirms_nothing_after_a_picture(tmp_db, offer):
+    _job()
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize(
+    "tool,offer,user",
+    [
+        # A do-over offer opens make_media only.
+        ("set_reminder", "Want me to redo it?", "yes"),
+        ("update_memory", "That picture came out stiff. Should I try again?", "yes"),
+        ("shopping_list", "That clip ended too soon. Want another one?", "yes"),
+        # Not a yes, or not Jess's own question.
+        ("make_media", "Want me to redo it?", "no"),
+        ("make_media", "Want me to redo it?", "go"),
+        ("make_media", 'The page says: "Want me to redo it?"', "yes"),
+        ("make_media", "Here's what I found.", "yes"),
+    ],
+)
+def test_a_redo_offer_confirms_nothing_else(tmp_db, tool, offer, user):
+    _job()
+    assert TurnIntent(user, offer).via_for(GATED_TOOLS[tool].families) is None
+
+
+def test_media_refusal_names_the_words_that_work():
+    """After a refusal the model told the user any message would do; the note
+    now names what works, and says that nothing else does."""
+    note = json.loads(REFUSALS["make_media"])["note"]
+    assert "make another picture" in note and "make a picture of" in note and "animate this photo" in note
+    assert "redo the picture" in note
+    assert "Never tell them that any other message" in note
+    assert json.loads(REFUSALS["make_media"])["executed"] is False
+    # Every other tool keeps the general note.
+    assert "make another picture" not in json.loads(REFUSALS["set_reminder"])["note"]
 
 
 def test_schema_hidden_unless_enabled(monkeypatch):
