@@ -791,6 +791,15 @@ SELF_AUDIT_TRUNCATED_TOTAL = Counter(
 for _group in ("orchestrator", "jupiter_other", "helios", "ups"):
     SELF_AUDIT_TRUNCATED_TOTAL.labels(group=_group)
 
+# redaction.RedactSecretsFilter could not render or scrub a log record (usually
+# a format-args bug at the calling line) and wrote "[log line withheld: ...]"
+# in its place. Any increase = a line Loki, check_system and the self-audit
+# never saw; the withheld line names the module and line to fix.
+LOG_LINES_WITHHELD_TOTAL = Counter(
+    "bgw_log_lines_withheld_total",
+    "Log lines replaced by a withheld notice because rendering or redaction failed",
+)
+
 # 1 = the brain's own journal (llama-server-primary) has no lines in Loki for
 # the last 30 min. Idle is normal: HeliosLogsSilent only fires when this is 1
 # WHILE llama-server's /metrics shows it served prompts in that window — the

@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Error-text follow-ups: HA failure reasons, class-only Telegram errors, withheld-line counter (2026-12-08)
+
+Branch `fix/error-text-followups`. Follows the entry below (PR #224).
+
+### Why
+
+The small items left after the entry below. A failed `home_assistant` call replied `Failed: Failed: <Class>` and logged `call_service`'s message, which can carry 100 chars of HA's error body; Telegram's error lines were redacted but still carried exception text; the investigator's and prod-support's LogQL examples matched almost nothing (`|= "Traceback"`, `level="ERROR"`); profile-YAML backend api_keys were outside `redact_secrets()`.
+
+### What
+
+- `ha_integration.ExecutionResult.reason`: `call_service` failures put a content-free reason in `details["error"]` (`HA returned <status>`, the exception class, or `invalid entity_id` / `invalid service` / `missing entity_id or service`). `tool_home_assistant`, `focus_manager` (3), `routine_manager`, `jobs_winddown` and `ambient_manager` log it instead of `.message`. New line shape: `[HA] light.turn_on failed: HA returned 400`; the routine line names the step and service.
+- `tool_home_assistant` says `Failed:` once. HA's error text still goes back to the model (it names the bad data key), now through `redact_secrets()` (an integration can echo a media URL with `user:pass@`).
+- `telegram_bot`: request, download, STT, TTS, sendVoice, photo-vision and poll-loop failures log `exc_brief` + `exc_where`; `_tg_call` returns the class. `telegram_bot._redact` is removed (no callers left; the bot token is still a `*_token` setting, so `RedactSecretsFilter` covers it).
+- `redaction`: `redact_secrets()` also covers `shared.primary_backend` / `fallback_backend` / `tts_backend` `.config.api_key` (a raw YAML key or a resolved `${ENV}` no setting holds), read through `sys.modules` so `redaction` never imports `shared`. New counter `bgw_log_lines_withheld_total` in the filter's fail-closed branch; Grafana stat "Log Lines Withheld (7d)" in the Background Jobs row. No alert: the withheld line lands in Loki at its own level.
+- LogQL examples: the investigator's `loki_query` description uses `{service="orchestrator", level="error"}` and says uvicorn's plain-text tracebacks carry only `level_fallback="ERROR"`; `prod-support.md` and `monitoring/README.md` use `| level=~"error|critical" or level_fallback="ERROR"`, and the LLM-error-rate example asks Prometheus.
+- Tests: `test_telegram_bot.py` (each Telegram site, poll loop, photo vision), `test_ha_entity_listing.py` (real `call_service` against the fake HA: the body reaches the reply, not the log; `Failed:` once), `test_error_text_class_only.py` (`reason`, the scrubbed body, the four internal callers), `test_redaction.py` (backend keys, `shared` not loaded, the counter); `FakeHAServer.body`.
+
+### Upgrade
+
+None. Loki searches for the old `[HA] Failed: …` / `[TELEGRAM] … failed: <Class>: <text>` shapes find nothing from the deploy on (no alert or panel used them).
+
+### Files
+
+`orchestrator/ha_integration.py`, `orchestrator/tool_handlers.py`, `orchestrator/focus_manager.py`, `orchestrator/routine_manager.py`, `orchestrator/jobs_winddown.py`, `orchestrator/ambient_manager.py`, `orchestrator/telegram_bot.py`, `orchestrator/redaction.py`, `orchestrator/metrics.py`, `orchestrator/self_investigator.py`, `orchestrator/tests/test_telegram_bot.py`, `orchestrator/tests/test_ha_entity_listing.py`, `orchestrator/tests/test_error_text_class_only.py`, `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_no_user_content_in_logs.py` (a comment), `orchestrator/tests/fixtures_ha_voice.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + `brain-gateway.json`, `monitoring/README.md`, `.claude/agents/prod-support.md`, `.claude/skills/observability-rules/SKILL.md`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `CHANGELOG.md`.
+
 ## [Unreleased] — No exception text in logs or replies after a secret-carrying request; redacting log filter (2026-12-08)
 
 Branch `fix/error-text-class-only`. Follows the 2026-12-08 entry below (PR #223); PR #221 (class-only `execute_tool` log lines) may land before or after it and also adds an entry here.

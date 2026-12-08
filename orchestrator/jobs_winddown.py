@@ -90,7 +90,7 @@ async def wind_down_dim():
                 logger.info(f"[WIND_DOWN] Scene activated: {scene}")
             else:
                 WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="failed").inc()
-                logger.warning(f"[WIND_DOWN] Scene activation failed: {scene}: {result.message}")
+                logger.warning(f"[WIND_DOWN] Scene activation failed: {scene}: {result.reason}")
         except Exception as e:
             WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="error").inc()
             logger.warning(f"[WIND_DOWN] Scene activation error: {scene}: {e}")

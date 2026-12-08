@@ -14937,7 +14937,7 @@
       "description": "Jobs APScheduler dropped after their 300s misfire grace lapsed during an event-loop stall. One-shot families (reminder, focus) are lost permanently \u2014 there is no runtime re-schedule. Any bar here is a dropped job; 0/flat is healthy.",
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 437
       },
@@ -15005,8 +15005,8 @@
       "description": "Total scheduler jobs dropped in the last 7 days across all families. Non-zero = the event loop stalled past the misfire grace and silently discarded work.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 437
       },
       "id": 197
@@ -15073,11 +15073,79 @@
       "description": "Cumulative drops per family since orchestrator start. Which family is being lost points at where to look first.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 437
       },
       "id": 198
+    },
+    {
+      "type": "stat",
+      "title": "Log Lines Withheld (7d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_log_lines_withheld_total[7d])) or vector(0)",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Log lines the redacting filter could not render or scrub, written as '[log line withheld: ...]: <Class> (<module>:<line>)' instead. Usually a format-args bug at that line; find it in Loki with |= \"log line withheld\". 0 is healthy.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 437
+      },
+      "id": 199
     },
     {
       "type": "stat",
@@ -15145,7 +15213,7 @@
         "x": 0,
         "y": 445
       },
-      "id": 199
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -15231,7 +15299,7 @@
         "x": 8,
         "y": 445
       },
-      "id": 200
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -15341,7 +15409,7 @@
         "x": 16,
         "y": 445
       },
-      "id": 201
+      "id": 202
     },
     {
       "type": "stat",
@@ -15405,7 +15473,7 @@
         "x": 0,
         "y": 453
       },
-      "id": 202
+      "id": 203
     },
     {
       "type": "stat",
@@ -15477,7 +15545,7 @@
         "x": 6,
         "y": 453
       },
-      "id": 203
+      "id": 204
     },
     {
       "type": "timeseries",
@@ -15563,7 +15631,7 @@
         "x": 12,
         "y": 453
       },
-      "id": 204
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -15649,7 +15717,7 @@
         "x": 18,
         "y": 453
       },
-      "id": 205
+      "id": 206
     },
     {
       "type": "row",
@@ -15662,7 +15730,7 @@
         "x": 0,
         "y": 461
       },
-      "id": 206
+      "id": 207
     },
     {
       "type": "stat",
@@ -15726,7 +15794,7 @@
         "x": 0,
         "y": 462
       },
-      "id": 207
+      "id": 208
     },
     {
       "type": "stat",
@@ -15800,7 +15868,7 @@
         "x": 4,
         "y": 462
       },
-      "id": 208
+      "id": 209
     },
     {
       "type": "stat",
@@ -15878,7 +15946,7 @@
         "x": 8,
         "y": 462
       },
-      "id": 209
+      "id": 210
     },
     {
       "type": "stat",
@@ -15960,7 +16028,7 @@
         "x": 12,
         "y": 462
       },
-      "id": 210
+      "id": 211
     },
     {
       "type": "timeseries",
@@ -16046,7 +16114,7 @@
         "x": 16,
         "y": 462
       },
-      "id": 211
+      "id": 212
     },
     {
       "type": "row",
@@ -16059,7 +16127,7 @@
         "x": 0,
         "y": 468
       },
-      "id": 212
+      "id": 213
     },
     {
       "type": "logs",
@@ -16100,7 +16168,7 @@
         "x": 0,
         "y": 469
       },
-      "id": 213
+      "id": 214
     },
     {
       "type": "logs",
@@ -16141,7 +16209,7 @@
         "x": 12,
         "y": 469
       },
-      "id": 214
+      "id": 215
     }
   ]
 }
