@@ -1696,6 +1696,53 @@ def build() -> dict:
     row, y = grid_row(music_row, y, heights=[8, 8])
     panels.extend(row)
 
+    # ------------------------------------------------- Paperless (documents)
+    # Paperless bridge (F-012, off by default): paperless_save + the dashboard
+    # upload route push files; paperless_search / paperless_read read the
+    # archive. Every failure reaches the model as text, so these counters are
+    # the only signal. Tag / correspondent / type names are looked up and sent
+    # as ids; a name that doesn't resolve uploads the file without it.
+    r, y = row_divider("Paperless (documents)", y)
+    panels.append(r)
+    paperless_row = [
+        timeseries(
+            "Uploads by Result / Reason (24h)",
+            [("sum by (result, reason) (increase(bgw_paperless_upload_total[24h])) > 0", "{{result}} {{reason}}")],
+            unit="none",
+            description=(
+                "ok = Paperless accepted the file (OCR runs after); fail = http_4xx/http_5xx/timeout/"
+                "connect_error/other (PaperlessUploadFailing); skipped = disabled/missing_url/missing_token/"
+                "file_too_large. No data = PAPERLESS_ENABLED is off or nothing was uploaded."
+            ),
+        ),
+        timeseries(
+            "Upload Names by Field / Result (24h)",
+            [
+                (
+                    "sum by (field, result) (increase(bgw_paperless_upload_names_total[24h])) > 0",
+                    "{{field}} {{result}}",
+                ),
+                ("sum by (result) (increase(bgw_paperless_uploads_with_names_total[24h])) > 0", "uploads {{result}}"),
+            ],
+            unit="none",
+            description=(
+                "Tag / correspondent / document-type names on uploads. applied = sent as an id; unknown = "
+                "Paperless has no such name or Jess's Paperless user can't see it; lookup_failed = the lookup "
+                "errored (PaperlessNameLookupFailing); too_many = tags past the 10-tag cap. 'uploads' series "
+                "count uploads that carried names: applied (one or more matched), none_known, lookup_failed "
+                "(PaperlessNamesNeverResolve: 2+ none_known uploads in 7 days, none applied)."
+            ),
+        ),
+        timeseries(
+            "Archive Reads by Op / Result (24h)",
+            [("sum by (op, result) (increase(bgw_paperless_read_total[24h])) > 0", "{{op}} {{result}}")],
+            unit="none",
+            description="paperless_search (search) and paperless_read (get) calls by result.",
+        ),
+    ]
+    row, y = grid_row(paperless_row, y, heights=[8, 8, 8])
+    panels.extend(row)
+
     # ------------------------------------------------- Coder Box (jess-coder)
     # Sandboxed Qwen Code boxes (docs/CODER.md, off by default) reach the brain
     # only through the coder gate (coder_gate.py). Chat goes first: wait = time a

@@ -505,10 +505,42 @@ PAPERLESS_UPLOAD_TOTAL = Counter(
     "Uploads attempted to Paperless-ngx",
     # result: ok | fail | skipped
     # reason: ok | http_4xx | http_5xx | timeout | connect_error | other |
-    #         disabled | missing_url | missing_token | file_too_large |
-    #         file_missing
+    #         disabled | missing_url | missing_token | file_too_large
     ["result", "reason"],
 )
+# Pre-seeded so increase() sees the first failure after a restart
+# (PaperlessUploadFailing); every deploy restarts the counters.
+for _result, _reasons in (
+    ("ok", ("ok",)),
+    ("fail", ("http_4xx", "http_5xx", "timeout", "connect_error", "other")),
+    ("skipped", ("disabled", "missing_url", "missing_token", "file_too_large")),
+):
+    for _reason in _reasons:
+        PAPERLESS_UPLOAD_TOTAL.labels(result=_result, reason=_reason)
+
+PAPERLESS_UPLOAD_NAMES_TOTAL = Counter(
+    "bgw_paperless_upload_names_total",
+    "Tag / correspondent / document-type names on Paperless uploads, by how they resolved to an id",
+    # field: tag | correspondent | document_type
+    # result: applied (resolved, sent as an id) | unknown (Paperless has no such
+    #         name, or Jess's Paperless user can't see it) | lookup_failed |
+    #         too_many (tags past the 10-tag cap)
+    ["field", "result"],
+)
+for _field in ("tag", "correspondent", "document_type"):
+    for _result in ("applied", "unknown", "lookup_failed") + (("too_many",) if _field == "tag" else ()):
+        PAPERLESS_UPLOAD_NAMES_TOTAL.labels(field=_field, result=_result)
+
+PAPERLESS_UPLOADS_WITH_NAMES_TOTAL = Counter(
+    "bgw_paperless_uploads_with_names_total",
+    "Paperless uploads that carried tag / correspondent / document-type names, by whether any resolved",
+    # result: applied (at least one name sent as an id) | none_known (none
+    #         applied, at least one unknown) | lookup_failed (none applied,
+    #         every lookup failed). Feeds PaperlessNamesNeverResolve.
+    ["result"],
+)
+for _result in ("applied", "none_known", "lookup_failed"):
+    PAPERLESS_UPLOADS_WITH_NAMES_TOTAL.labels(result=_result)
 
 SPREADSHEET_TOTAL = Counter(
     "bgw_spreadsheet_total",

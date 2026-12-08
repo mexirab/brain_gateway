@@ -1182,16 +1182,16 @@ STATIC_TOOLS = [
                     },
                     "correspondent": {
                         "type": "string",
-                        "description": "Optional sender/author name (e.g. 'IRS', 'Dr Smith Clinic').",
+                        "description": "Optional sender/author name that already exists in Paperless (e.g. 'IRS', 'Dr Smith Clinic').",
                     },
                     "document_type": {
                         "type": "string",
-                        "description": "Optional doc type label ('invoice', 'statement', 'medical', 'tax', etc.).",
+                        "description": "Optional doc type that already exists in Paperless ('invoice', 'statement', 'medical', 'tax', etc.).",
                     },
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional tag names. Missing tags are created by Paperless if the server setting allows; otherwise ignored.",
+                        "description": "Optional tag names that already exist in Paperless, up to 10. Unknown ones are skipped and reported, never created.",
                     },
                 },
                 "required": ["filename"],

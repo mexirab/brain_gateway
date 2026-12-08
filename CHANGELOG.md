@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Paperless uploads send tag / correspondent / type IDs (2026-12-08)
+
+Branch `fix/paperless-tag-ids`. Orchestrator + monitoring. Step 1 of the Paperless-as-file-store plan.
+
+### Why
+
+Paperless-ngx 2.x's `post_document` takes tags, correspondent and document type as IDs (`PrimaryKeyRelatedField`). Jess sent names, so every `paperless_save` / `POST /api/paperless/upload` carrying any of them failed with a 400 ("Incorrect type. Expected pk value, received str.", confirmed against the live 2.20.14). No live calls hit it in the last 30 days.
+
+### What
+
+- `paperless_manager.upload_file` resolves each name with `GET /api/{tags|correspondents|document_types}/?name__iexact=` on the same token and sends IDs. A row counts only when its name matches (exact case preferred). Unknown names and failed lookups are dropped, never created, and the upload still goes ahead; the whole lookup phase is capped at 12 s.
+- At most 10 tags: `PAPERLESS_DEFAULT_TAGS` first, then the tool's, deduped case-insensitively.
+- A successful result carries `not_applied: [{field, name, reason}]` (`unknown` | `lookup_failed` | `too_many`, at most 5 over-limit names named). The `paperless_save` reply and the route JSON surface it.
+- Non-string title / correspondent / type / tags from the model are looked up as text instead of raising.
+- The WARNING on failed lookups carries counts and failure kinds with the exact status (`http_403=1`), never names.
+- `paperless_save` schema text: names must already exist in Paperless, up to 10 tags.
+- Monitoring: new `bgw_paperless_upload_names_total{field,result}` (applied / unknown / lookup_failed / too_many, per name) and `bgw_paperless_uploads_with_names_total{result}` (applied / none_known / lookup_failed, per upload); `bgw_paperless_upload_total` is now pre-seeded so the first failure after a restart counts. Three quiet alerts: `PaperlessUploadFailing` (a failed upload in 6h) and `PaperlessNameLookupFailing` (a failed name lookup in 6h), daily repeat; `PaperlessNamesNeverResolve` (2+ uploads with names in 7 days, none matched), about one notice every 5 days — expected until Paperless has tags. New Grafana row "Paperless (documents)". Runbooks: `monitoring/README.md` → Paperless uploads.
+
+### Upgrade
+
+None for the code; CI's monitoring step renders and reloads the new rules and route. For tags to apply, they must exist in Paperless and be visible to Jess's Paperless user (no owner, or shared with it): see `jess-features/F-012-paperless-bridge.md` → Operator setup. Today the live archive has no tags, correspondents or types, so every name comes back "not applied" until they're created.
+
+### Files
+
+`orchestrator/paperless_manager.py`, `orchestrator/routes_paperless.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_paperless_upload_ids.py` (new), `orchestrator/tests/test_paperless_bridge.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated `brain-gateway.json`), `monitoring/README.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `jess-features/F-012-paperless-bridge.md`.
+
 ## [Unreleased] — Jess makes songs: `make_music` on ACE-Step 1.5 (2026-12-08)
 
 Branch `feat/make-music`. Default off (`MUSIC_ENABLED`).
