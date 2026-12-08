@@ -26,6 +26,81 @@ None.
 
 `orchestrator/tool_registry.py`, `orchestrator/tool_handlers.py` (a comment), `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
 
+## [Unreleased] — Error-text follow-ups: HA failure reasons, class-only Telegram errors, withheld-line counter (2026-12-08)
+
+Branch `fix/error-text-followups`. Follows the entry below (PR #224).
+
+### Why
+
+The small items left after the entry below. A failed `home_assistant` call replied `Failed: Failed: <Class>` and logged `call_service`'s message, which can carry 100 chars of HA's error body; Telegram's error lines were redacted but still carried exception text; the investigator's and prod-support's LogQL examples matched almost nothing (`|= "Traceback"`, `level="ERROR"`); profile-YAML backend api_keys were outside `redact_secrets()`.
+
+### What
+
+- `ha_integration.ExecutionResult.reason`: `call_service` failures put a content-free reason in `details["error"]` (`HA returned <status>`, the exception class, or `invalid entity_id` / `invalid service` / `missing entity_id or service`). `tool_home_assistant`, `focus_manager` (3), `routine_manager`, `jobs_winddown` and `ambient_manager` log it instead of `.message`. New line shape: `[HA] light.turn_on failed: HA returned 400`; the routine line names the step and service.
+- `tool_home_assistant` says `Failed:` once. HA's error text still goes back to the model (it names the bad data key), now through `redact_secrets()` (an integration can echo a media URL with `user:pass@`).
+- `telegram_bot`: request, download, STT, TTS, sendVoice, photo-vision and poll-loop failures log `exc_brief` + `exc_where`; `_tg_call` returns the class. `telegram_bot._redact` is removed (no callers left; the bot token is still a `*_token` setting, so `RedactSecretsFilter` covers it).
+- `redaction`: `redact_secrets()` also covers `shared.primary_backend` / `fallback_backend` / `tts_backend` `.config.api_key` (a raw YAML key or a resolved `${ENV}` no setting holds), read through `sys.modules` so `redaction` never imports `shared`. New counter `bgw_log_lines_withheld_total` in the filter's fail-closed branch; Grafana stat "Log Lines Withheld (7d)" in the Background Jobs row. No alert: the withheld line lands in Loki at its own level.
+- LogQL examples: the investigator's `loki_query` description uses `{service="orchestrator", level="error"}` and says uvicorn's plain-text tracebacks carry only `level_fallback="ERROR"`; `prod-support.md` and `monitoring/README.md` use `| level=~"error|critical" or level_fallback="ERROR"`, and the LLM-error-rate example asks Prometheus.
+- Tests: `test_telegram_bot.py` (each Telegram site, poll loop, photo vision), `test_ha_entity_listing.py` (real `call_service` against the fake HA: the body reaches the reply, not the log; `Failed:` once), `test_error_text_class_only.py` (`reason`, the scrubbed body, the four internal callers), `test_redaction.py` (backend keys, `shared` not loaded, the counter); `FakeHAServer.body`.
+
+### Upgrade
+
+None. Loki searches for the old `[HA] Failed: …` / `[TELEGRAM] … failed: <Class>: <text>` shapes find nothing from the deploy on (no alert or panel used them).
+
+### Files
+
+`orchestrator/ha_integration.py`, `orchestrator/tool_handlers.py`, `orchestrator/focus_manager.py`, `orchestrator/routine_manager.py`, `orchestrator/jobs_winddown.py`, `orchestrator/ambient_manager.py`, `orchestrator/telegram_bot.py`, `orchestrator/redaction.py`, `orchestrator/metrics.py`, `orchestrator/self_investigator.py`, `orchestrator/tests/test_telegram_bot.py`, `orchestrator/tests/test_ha_entity_listing.py`, `orchestrator/tests/test_error_text_class_only.py`, `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_no_user_content_in_logs.py` (a comment), `orchestrator/tests/fixtures_ha_voice.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + `brain-gateway.json`, `monitoring/README.md`, `.claude/agents/prod-support.md`, `.claude/skills/observability-rules/SKILL.md`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `CHANGELOG.md`.
+
+## [Unreleased] — No exception text in logs or replies after a secret-carrying request; redacting log filter (2026-12-08)
+
+Branch `fix/error-text-class-only`. Follows the 2026-12-08 entry below (PR #223); PR #221 (class-only `execute_tool` log lines) may land before or after it and also adds an entry here.
+
+### Why
+
+PR #223's reviewers listed the sites that still logged or returned `str(e)` (or a traceback) after a request carrying `HA_TOKEN`, `MODEL_API_KEY`, `TTS_API_KEY` or `API_TOKEN`. httpx quotes a malformed token whole (`Illegal header value b'Bearer <token> '`), and those lines reach Loki (30 days), `check_system` (read back to the model) and the self-audit investigator (Anthropic's API when configured). Two of them also stored the text in announcement history and returned it to `/api/announce`, and `ha_integration` returned it to the model and `/api/ha/command`.
+
+### What
+
+- Class-only errors (new `log_config.exc_brief(e)`: the class, plus `(HTTP <status>)` when the exception carries a response; logs add `at <file:line in func>`): `reminder_manager` (`_announce_voice` — no more `logger.exception`, the line names the announcement type; announcement history and the returned `error` hold the class; speaker connection errors, the volume floor, phone notifications), `presence_tracker`, `jobs_monitoring` closet temperature, `api_routes` announce + temperatures, `ha_integration` (`Failed: <Class>` / `HA returned <status>` to the model; `get_entity_state`'s `print()` is now a WARNING naming the domain, not the entity id), `unified_loop` (5 sites), `cloud_brain` (tool loop, both fallbacks, the fast path, the stream's error payload), `vision_handler.analyze_image` (the catch site every photo caller reaches; no traceback), `meal_manager` photo estimate (`Vision call failed (<Class>)`), ntfy push + confirm (headers carry the token and signed Done/Snooze URLs), the fallback-model health probe, the typed-error handler in `orchestrator.py`, `telegram_bot` relay + update handler (no traceback).
+- `log_config.exc_where`: when a library raised, it names our innermost frame first (`reminder_manager.py:441 in _announce_voice via default.py:118 in map_httpcore_exceptions`). Every httpx error is raised from that one httpx line, so the old output named no call site.
+- `bgw_tts_errors_total{error_type}`: with class-only error text, `ConnectError` / `ConnectTimeout` still count as `connection`, so they stay out of `tts_error` (which `TTSSynthesisFailing` counts). A `ReadError` whose old message said "Connection reset" now counts as `tts_error`. Gap (documented in `monitoring/README.md`): the orchestrator failing to reach a TTS the probe can reach fires no alert.
+- New `redaction.RedactSecretsFilter`: a handler filter that runs `redact_secrets()` on every record's message, traceback and stack info, and fails closed (`[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)`, which also replaces logging's own dump of a bad format-args call). `log_config.configure_logging` adds it to the root handler and uvicorn's own handlers (ASGI exception tracebacks bypass the root); every `LogRingBuffer` carries one. `JSONFormatter` prints the scrubbed `exc_text`. A backstop: call sites stay class-only.
+- `telegram_bot._redact` keeps its `<bot-token>` marker, then delegates to `redact_secrets()`.
+- Tests: `test_error_text_class_only.py` (each site raises a token-quoting error: the class reaches the log line and the returned text, the token never does; plus the TTS error-type buckets), filter cases in `test_redaction.py`, and `exc_where` library-frame + `exc_brief` cases in `test_log_config.py`.
+
+### Upgrade
+
+None. Lines that used to carry exception text now say `<Class> at <file:line in func>`; announcement history rows written from now on hold the class only. Older rows and Loki lines may still hold raw error text; to check: `SELECT count(*) FROM announcement_history WHERE error LIKE '%Bearer%' OR error LIKE '%Illegal header%'` and a Loki search for `Illegal header value`. Rotate any token that shows up.
+
+### Files
+
+`orchestrator/redaction.py`, `orchestrator/log_config.py`, `orchestrator/log_buffer.py`, `orchestrator/reminder_manager.py`, `orchestrator/presence_tracker.py`, `orchestrator/jobs_monitoring.py`, `orchestrator/api_routes.py`, `orchestrator/ha_integration.py`, `orchestrator/unified_loop.py`, `orchestrator/cloud_brain.py`, `orchestrator/vision_handler.py`, `orchestrator/meal_manager.py`, `orchestrator/selfcare_manager.py` (a docstring), `orchestrator/orchestrator.py`, `orchestrator/telegram_bot.py`, `orchestrator/tests/test_error_text_class_only.py` (new), `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_log_config.py`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
+## [Unreleased] — Pictures from a shared photo + better picture prompts (2026-12-08)
+
+Branch `feat/picture-from-photo`.
+
+### Why
+
+The owner wanted to share a photo of their pets and have Jess make more pictures of them, and asked that the prompt Jess sends the picture model be much better than her short descriptions.
+
+### What
+
+- `make_media` picture with `from_photo`: the last photo shared in chat (seen in the last 30 min) is Qwen-Image 2.1's reference image (`LoadImage` → `TextEncodeQwenImage21` `images.image_1` + `vae`), so pets, animals or things keep their looks in a new scene. With no shape asked, the photo's shape is kept. The old `photo_picture` refusal is gone.
+- No people: the picture model is an uncensored fine-tune, so the brain is asked first whether the photo shows a person or any part of one (`media_prompt.photo_shows_person`, after the box-ready check); anything but a plain no refuses (`photo_person` / `photo_unchecked`). A description naming a person is refused too (`photo_people`). Bath and bare-skin scenes refuse anything from a photo with their own text (`photo_risky`). Photos older than 30 min, or with no time recorded, count as no photo (`shared._vision_image_times`, set in `cloud_brain`). A near-square portrait photo keeps a portrait video.
+- Picture prompt rewrite (`media_prompt.rewrite`, `COMFYUI_PROMPT_REWRITE`, default on): the brain expands the tool's prompt into the long paragraph Qwen-Image wants, seeing the photo when there is one; the original and the rewrite are screened together (security review: a rewrite can spell out a refused picture the original only hinted at), and a refuse verdict refuses the job; a prompt about someone young is never rewritten, and from a photo a rewrite naming a person or a bare-skin scene is dropped; any failure keeps the original. Prompt cap 2000 → 4000 chars.
+- Write gate: a photo in an earlier user turn the model reads now makes the turn strict too (`trigger=earlier_photo`, no ack). Found by the pentest: two turns after a resent photo of a note, "go ahead" ran `make_media` unjudged. The HA gate keeps judging the current turn only.
+- Content screen words added: unclad, disrobed, in the buff, au naturel, negligee, monokini; "top" counts as clothing only after a possessive ("light drops across the top of the frame" refused rewrites); a misspelled age word (dotless ı) counts as young instead of raising.
+- Metrics: `bgw_media_prompt_rewrite_total{mode,outcome}` (new); `bgw_media_jobs_total` outcomes `person`, `unchecked`; `bgw_media_job_duration_seconds` buckets now 10 s–1 h.
+
+### Upgrade
+
+Nothing required. `COMFYUI_PROMPT_REWRITE=false` turns the rewrite off (force-recreate the orchestrator).
+
+### Files
+
+`orchestrator/media_prompt.py` + `tests/test_media_prompt.py` (new), `orchestrator/media_maker.py`, `unified_loop.py`, `tool_intent.py` (docstring), `tool_definitions.py`, `cloud_brain.py`, `shared.py`, `config.py`, `metrics.py`, tests (`test_media_maker.py`, `test_tool_intent_gate.py`, `test_vision_path_hardening.py`, `fixtures_loop.py`), `docs/PICTURES_AND_VIDEOS.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `.env.example`, `docs/PRIVACY.md`, `monitoring/README.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `CLAUDE.md`.
+
 ## [Unreleased] — No secrets in error text: class-only errors, stripped header tokens, redacted tool errors (2026-12-08)
 
 Branch `fix/error-text-secret-leaks`. Follows PR #221 (which makes `execute_tool`'s log lines class-only); the two touch neighbouring lines of `tool_registry.py` and both add a CHANGELOG entry here.

@@ -490,9 +490,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "loki_query",
             "description": "Run a LogQL query against Loki (the log store). A log query like "
-            '{service="orchestrator"} |= "Traceback" returns recent lines (newest first); a metric query like '
+            '{service="orchestrator", level="error"} returns recent lines (newest first); a metric query like '
             'sum by (service) (count_over_time({host="helios"}[1h])) returns numbers. Labels: service, level '
-            '(error|warning|info|debug), host ("helios" for the GPU box; absent for the always-on hub).',
+            '(error|warning|info|debug), host ("helios" for the GPU box; absent for the always-on hub). '
+            "Unhandled request errors (uvicorn, plain text) have no level label: match them with "
+            '{service="orchestrator"} | level_fallback="ERROR".',
             "parameters": {
                 "type": "object",
                 "properties": {

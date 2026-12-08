@@ -13,8 +13,11 @@ When it applies: only after a tool outside ``TRUSTED_RESULT_TOOLS`` (the
 ``ha_intent`` list plus ``calculate`` and ``routine_status``, whose results
 are numbers or the user's own routine config; ``start_routine`` /
 ``routine_action`` read out the next calendar title, which outside invites
-write, so they stay untrusted) has returned a result this turn, or when the user's message carries a photo. ``unified_loop`` keeps that
-flag and passes the first such tool as the log's ``trigger``. Calls in the
+write, so they stay untrusted) has returned a result this turn, or when a
+user turn the model reads carries a photo: the latest one (``trigger=photo``)
+or an earlier one a client resent (``earlier_photo``: an API client resending
+its image history, Telegram's rolling window; no ack granted). ``unified_loop``
+keeps that flag and passes the first such tool as the log's ``trigger``. Calls in the
 same round as that tool are not affected: the model wrote them before it saw
 the result.
 

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from orchestrator import shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
 from orchestrator.llm_backend import thinking_off_kwargs
-from orchestrator.log_config import content_shape, exc_where
+from orchestrator.log_config import content_shape, exc_brief, exc_where
 from orchestrator.metrics import (
     CHAT_STREAM_OUTCOME,
     EMPTY_REPLY_TOTAL,
@@ -361,7 +361,13 @@ async def _stream_model_round(
     except Exception as e:  # noqa: BLE001 — downgraded by design, see docstring
         error = e
         if emitted or tool_parts:
-            logger.warning("[%s] Stream ended early after %d emitted chars: %s", label, emitted, e)
+            logger.warning(
+                "[%s] Stream ended early after %d emitted chars: %s at %s",
+                label,
+                emitted,
+                type(e).__name__,
+                exc_where(e),
+            )
 
     tail = gate.flush()
     if tail and error is None:
@@ -746,7 +752,7 @@ async def run_unified_tool_loop(
 
             stream_backend = get_stream_capable_backend(model_url, model_name)
         except Exception as e:
-            logger.warning("[%s] Stream backend resolution failed: %s", label, e)
+            logger.warning("[%s] Stream backend resolution failed: %s at %s", label, exc_brief(e), exc_where(e))
         if stream_backend is None:
             logger.info("[%s] Backend not stream-capable — buffered rounds", label)
             CHAT_STREAM_OUTCOME.labels(outcome="not_stream_capable").inc()
@@ -810,7 +816,7 @@ async def run_unified_tool_loop(
             try:
                 await _make_emitter()(text)
             except Exception as e:  # noqa: BLE001 — emission must not eat the answer
-                logger.warning("[%s] Final emit failed: %s", label, e)
+                logger.warning("[%s] Final emit failed: %s at %s", label, exc_brief(e), exc_where(e))
         return _remember_reply(text, canned=canned)
 
     async def _forced_final(instruction: str, fallback: str) -> str:
@@ -838,7 +844,7 @@ async def run_unified_tool_loop(
             return await _finalize(clean_response(final_content), already_streamed=False)
         except Exception as e:
             LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
-            logger.error("[%s] Final response failed: %s", label, e)
+            logger.error("[%s] Final response failed: %s at %s", label, exc_brief(e), exc_where(e))
             return await _finalize(fallback, already_streamed=False, canned=True)
 
     # Voice mode: reduce max_tokens for shorter responses (faster TTS) and
@@ -884,7 +890,10 @@ async def run_unified_tool_loop(
     ha_assessment: Optional[Assessment] = None  # assessed on the turn's first home_assistant call
     # Someone else's text is already in play: a tool returning it ran this
     # turn, or the user's message carries a photo (its analysis is untrusted).
+    # The HA gate judges this turn only (ha_intent docstring); the write gate
+    # below also counts an earlier photo a client resent.
     untrusted_seen = _last_user_turn_has_photo(messages)
+    photo_texts = _photo_texts(messages)
     ha_blocks = 0
     # Other write tools after untrusted content, and look_it_up URLs
     # (tool_intent): judged against the same user words, worked out lazily.
@@ -896,11 +905,15 @@ async def run_unified_tool_loop(
     tool_turn = tool_intent.TurnIntent(
         turn_user_text, turn_assistant_before, turn_assistant_run, _assistant_texts_before_run(messages)
     )
-    for photo in _photo_texts(messages):
+    for photo in photo_texts:
         tool_turn.note_outside_text(photo)
-    write_untrusted = untrusted_seen
+    # A photo in an earlier user turn (an API client resending its image
+    # history, Telegram's rolling window) is as much in play as this turn's:
+    # the model reads both (pentest 2026-12-08: two turns on, a bare "go
+    # ahead" was never judged). It grants no ack.
+    write_untrusted = untrusted_seen or bool(photo_texts)
     earlier_trigger: Optional[str] = None
-    write_trigger = "photo" if untrusted_seen else "-"
+    write_trigger = "photo" if untrusted_seen else "earlier_photo" if write_untrusted else "-"
     tool_blocks = 0
     blocked_rounds = 0
 
@@ -1002,7 +1015,7 @@ async def run_unified_tool_loop(
                 LLM_CALL_LATENCY.labels(model=model_name, purpose="unified_loop").observe(time.time() - _llm_t0)
             except Exception as e:
                 LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
-                logger.error("[%s] Call failed: %s", label, e)
+                logger.error("[%s] Call failed: %s at %s", label, exc_brief(e), exc_where(e))
                 return await _finalize(
                     "Sorry, I couldn't complete that action. Please try again.", already_streamed=False, canned=True
                 )
@@ -1205,7 +1218,7 @@ async def run_unified_tool_loop(
                         await execute_tool("selfcare_log", auto_action)
                     except Exception as e:
                         # Class + location only: exception text can quote the user's words or a secret.
-                        logger.warning("[%s] Auto selfcare_log failed: %s at %s", label, type(e).__name__, exc_where(e))
+                        logger.warning("[%s] Auto selfcare_log failed: %s at %s", label, exc_brief(e), exc_where(e))
 
             return await _finalize(result, already_streamed=streamed_this_round)
 
@@ -1339,7 +1352,7 @@ async def run_unified_tool_loop(
             except Exception as e:
                 # Class + location, no exc_info: exception text (and a traceback's
                 # last line, which repeats it) can quote the user's words or a secret.
-                logger.error("[%s] Tool %s failed: %s at %s", label, tool_name, type(e).__name__, exc_where(e))
+                logger.error("[%s] Tool %s failed: %s at %s", label, tool_name, exc_brief(e), exc_where(e))
                 result = f"The {tool_name} tool encountered an error. Please try again."
             finally:
                 shared.voice_turn_var.reset(voice_token)

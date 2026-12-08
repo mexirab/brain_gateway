@@ -343,8 +343,9 @@ async def _read_movement_sensor(kind: str, entity_id: str) -> Optional[Tuple[flo
     """One HA state read → (value, last_changed as local naive time), or None.
 
     Talks to HA directly (like jobs_monitoring) rather than through
-    ha_client.get_entity_state, which prints the entity id on errors. Never
-    raises, and never lets an exception's text (it holds the URL) reach a log.
+    ha_client.get_entity_state, so a failure never reaches a log with the
+    entity id. Never raises, and never lets an exception's text (it holds the
+    URL) reach a log.
     """
     from orchestrator.metrics import MOVEMENT_HEALTH_LAST_UPDATE
 

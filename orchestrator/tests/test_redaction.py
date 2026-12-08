@@ -8,13 +8,17 @@ secrets, since the module finds them by name suffix.
 from __future__ import annotations
 
 import re
+import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from orchestrator import redaction, tool_registry
+from orchestrator import redaction, shared, tool_registry
 from orchestrator.config import settings
+from orchestrator.metrics import LOG_LINES_WITHHELD_TOTAL
+from orchestrator.tests._helpers import metric_value
 
 SECRET = "s3cr3t-T0KEN-abcdef0123456789"
 
@@ -110,6 +114,35 @@ def test_redact_secrets_catches_a_value_with_stray_whitespace(monkeypatch):
     assert SECRET not in redaction.redact_secrets(f"header b'token {SECRET}'")
 
 
+def _backend(api_key):
+    return SimpleNamespace(config=SimpleNamespace(api_key=api_key))
+
+
+def test_redact_secrets_covers_profile_backend_api_keys(monkeypatch):
+    # init_backends takes these from the profile YAML (raw, or a ${ENV} that is
+    # not a setting): no setting holds them.
+    monkeypatch.setattr(shared, "primary_backend", _backend("yaml-model-key-0123456789"))
+    monkeypatch.setattr(shared, "fallback_backend", None)  # no fallback configured
+    monkeypatch.setattr(shared, "tts_backend", _backend(" yaml-tts-key-abcdef\n"))
+    text = "Bearer yaml-model-key-0123456789 / xi-api-key yaml-tts-key-abcdef"
+    assert redaction.redact_secrets(text) == "Bearer <redacted> / xi-api-key <redacted>"
+
+
+def test_redact_secrets_skips_empty_backend_keys(monkeypatch):
+    monkeypatch.setattr(shared, "primary_backend", _backend(""))  # local backend: no key
+    monkeypatch.setattr(shared, "fallback_backend", SimpleNamespace())  # no .config
+    monkeypatch.setattr(shared, "tts_backend", _backend(None))
+    assert redaction.redact_secrets("model answered 200") == "model answered 200"
+
+
+def test_redact_secrets_without_shared_loaded(monkeypatch):
+    # The log filter runs from the first log line, before shared is imported.
+    monkeypatch.delitem(sys.modules, "orchestrator.shared")
+    assert redaction._backend_api_keys() == []
+    monkeypatch.setattr(settings, "ha_token", SECRET, raising=False)
+    assert redaction.redact_secrets(f"token {SECRET}") == "token <redacted>"
+
+
 @pytest.mark.parametrize(
     "exc, prefix",
     [
@@ -132,3 +165,163 @@ async def test_execute_tool_error_text_is_redacted(configured_secrets, exc, pref
     assert out.startswith(prefix)
     assert SECRET not in out
     assert "<redacted>" in out
+
+
+# ---------------------------------------------------------------------------
+# RedactSecretsFilter: the log-handler backstop
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def filtered_logger():
+    """A private logger whose only handler carries the filter: (logger, capture)."""
+    import logging
+
+    from orchestrator.tests._helpers import LogCapture
+
+    log = logging.getLogger("orchestrator.tests.redaction_probe")
+    capture = LogCapture()
+    capture.addFilter(redaction.RedactSecretsFilter())
+    log.addHandler(capture)
+    old_level, old_propagate = log.level, log.propagate
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+    try:
+        yield log, capture
+    finally:
+        log.removeHandler(capture)
+        log.setLevel(old_level)
+        log.propagate = old_propagate
+
+
+def test_filter_scrubs_message_args(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] call failed: %s", f"Illegal header value b'Bearer {SECRET} '")
+    assert SECRET not in capture.text
+    assert "[PROBE] call failed: Illegal header value b'Bearer <redacted> '" in capture.text
+
+
+def test_filter_leaves_a_clean_record_alone(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
+    log.info("[PROBE] %d rows", 3)
+    record = capture.records[-1]
+    assert (record.msg, record.args) == ("[PROBE] %d rows", (3,))
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before
+
+
+def test_filter_scrubs_traceback(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    try:
+        raise RuntimeError(f"Illegal header value b'Bearer {SECRET} '")
+    except RuntimeError:
+        log.exception("[PROBE] boom")
+    assert SECRET not in capture.text
+    assert "[PROBE] boom" in capture.text
+    assert "RuntimeError: Illegal header value b'Bearer <redacted> '" in capture.text
+
+
+def test_json_formatter_prints_the_scrubbed_traceback(configured_secrets, filtered_logger):
+    import json
+
+    from orchestrator.log_config import JSONFormatter
+
+    log, capture = filtered_logger
+    try:
+        raise RuntimeError(f"token {SECRET}")
+    except RuntimeError:
+        log.exception("[PROBE] boom")
+    entry = json.loads(JSONFormatter().format(capture.records[-1]))
+    assert SECRET not in json.dumps(entry)
+    assert "RuntimeError: token <redacted>" in entry["exception"]
+
+
+def test_filter_fails_closed(configured_secrets, filtered_logger, monkeypatch):
+    def broken(text):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(redaction, "redact_secrets", broken)
+    log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
+    log.error("[PROBE] call failed: %s", SECRET)  # must not raise into the caller
+    assert SECRET not in capture.text
+    message = capture.records[-1].getMessage()
+    assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before + 1
+
+
+def test_filter_withholds_a_format_bug_with_its_location(filtered_logger):
+    log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
+    log.error("[PROBE] two %s %s", "one")  # wrong arg count: getMessage raises
+    message = capture.records[-1].getMessage()
+    assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before + 1
+
+
+def test_filter_scrubs_dict_args(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] auth %(header)s", {"header": f"Bearer {SECRET}"})
+    assert SECRET not in capture.text
+    assert "[PROBE] auth Bearer <redacted>" in capture.text
+
+
+def test_filter_scrubs_stack_info(configured_secrets):
+    import logging
+
+    stack = f"Stack (most recent call last):\n  probe(token={SECRET!r})"
+    record = logging.LogRecord("probe", logging.WARNING, __file__, 1, "[PROBE] here", None, None, sinfo=stack)
+    assert redaction.RedactSecretsFilter().filter(record) is True
+    assert SECRET not in record.stack_info
+    assert "probe(token='<redacted>')" in record.stack_info
+
+
+def test_filter_handles_exc_info_without_an_exception(configured_secrets, filtered_logger):
+    log, capture = filtered_logger
+    log.error("[PROBE] no exception: %s", SECRET, exc_info=True)  # outside an except
+    assert SECRET not in capture.text
+    assert "[PROBE] no exception: <redacted>" in capture.text
+
+
+def test_configure_logging_installs_the_filter():
+    import logging
+
+    from orchestrator.log_config import configure_logging
+
+    root, uv = logging.getLogger(), logging.getLogger("uvicorn")
+    saved_root, saved_level, saved_uv = list(root.handlers), root.level, list(uv.handlers)
+    uv_handler = logging.StreamHandler()
+    uv.addHandler(uv_handler)
+    try:
+        configure_logging("INFO")
+        configure_logging("INFO")  # idempotent: one filter per handler
+        for handler in (root.handlers[0], uv_handler):
+            assert sum(isinstance(f, redaction.RedactSecretsFilter) for f in handler.filters) == 1
+        # Payload libraries' args are dropped first, the rest is scrubbed after.
+        kinds = [type(f).__name__ for f in root.handlers[0].filters]
+        assert kinds.index("DropPayloadArgsFilter") < kinds.index("RedactSecretsFilter")
+    finally:
+        root.handlers[:] = saved_root
+        root.setLevel(saved_level)
+        uv.handlers[:] = saved_uv
+
+
+def test_log_ring_stores_scrubbed_lines(configured_secrets):
+    import logging
+
+    from orchestrator.log_buffer import LogRingBuffer
+
+    ring = LogRingBuffer(capacity=10)
+    log = logging.getLogger("orchestrator.tests.ring_probe")
+    log.addHandler(ring)
+    try:
+        try:
+            raise RuntimeError(f"token {SECRET}")
+        except RuntimeError:
+            log.exception("[PROBE] failed with %s", SECRET)
+    finally:
+        log.removeHandler(ring)
+    (entry,) = ring.errors()
+    assert SECRET not in entry["message"]
+    assert "[PROBE] failed with <redacted>" in entry["message"]
+    assert "RuntimeError: token <redacted>" in entry["message"]

@@ -791,6 +791,15 @@ SELF_AUDIT_TRUNCATED_TOTAL = Counter(
 for _group in ("orchestrator", "jupiter_other", "helios", "ups"):
     SELF_AUDIT_TRUNCATED_TOTAL.labels(group=_group)
 
+# redaction.RedactSecretsFilter could not render or scrub a log record (usually
+# a format-args bug at the calling line) and wrote "[log line withheld: ...]"
+# in its place. Any increase = a line Loki, check_system and the self-audit
+# never saw; the withheld line names the module and line to fix.
+LOG_LINES_WITHHELD_TOTAL = Counter(
+    "bgw_log_lines_withheld_total",
+    "Log lines replaced by a withheld notice because rendering or redaction failed",
+)
+
 # 1 = the brain's own journal (llama-server-primary) has no lines in Loki for
 # the last 30 min. Idle is normal: HeliosLogsSilent only fires when this is 1
 # WHILE llama-server's /metrics shows it served prompts in that window — the
@@ -2122,6 +2131,7 @@ MEDIA_JOBS_TOTAL = Counter(
     #          timeout | lost | error | bad_file | box_off   (a started job that failed)
     #          unreachable | waking | rejected | rejected_models   (ComfyUI didn't take it)
     #          busy | no_photo | unsafe | invalid | off   (refused before asking ComfyUI)
+    #          person | unchecked   (a picture from a photo: a person seen in it / the check didn't answer)
     ["kind", "outcome"],
 )
 for _k in ("picture", "video"):
@@ -2142,14 +2152,30 @@ for _k in ("picture", "video"):
         "unsafe",
         "invalid",
         "off",
+        "person",
+        "unchecked",
     ):
         MEDIA_JOBS_TOTAL.labels(kind=_k, outcome=_o)
 MEDIA_JOB_SECONDS = Histogram(
     "bgw_media_job_duration_seconds",
     "make_media job time from queueing to the file being in Jess's store (includes ComfyUI queue wait)",
     ["kind"],
-    buckets=(30, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
+    buckets=(10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
 )
+# The picture prompt rewrite before a job (media_prompt.py): ok = the rewrite
+# was used; refused = the job was refused; otherwise the brain's own prompt ran.
+MEDIA_PROMPT_REWRITE_TOTAL = Counter(
+    "bgw_media_prompt_rewrite_total",
+    "make_media picture prompt rewrites by outcome",
+    # mode: text | photo (a picture from the shared photo)
+    # outcome: ok | timeout | error | unusable (empty, short or refusing reply)
+    #          | skipped (photo the brain can't see) | discarded (it added what the picture can't have)
+    #          | refused (with the original it screened refuse: the job was refused)
+    ["mode", "outcome"],
+)
+for _m in ("text", "photo"):
+    for _o in ("ok", "timeout", "error", "unusable", "skipped", "discarded", "refused"):
+        MEDIA_PROMPT_REWRITE_TOTAL.labels(mode=_m, outcome=_o)
 
 # Web Push (orchestrator/webpush_manager.py).
 # result: ok | gone (404/410, row deleted) | auth (401/403 — VAPID key changed) |

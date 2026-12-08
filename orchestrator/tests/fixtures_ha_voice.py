@@ -180,8 +180,9 @@ class FakeHAServer:
 
     GET /api/states answers ``states`` (``(entity_id, friendly_name)`` pairs or
     raw state dicts); POST /api/services/... is recorded in ``service_calls``.
-    ``fail`` raises ConnectError, ``status`` answers that HTTP status instead,
-    ``delay`` holds every answer; ``calls`` counts requests.
+    ``fail`` raises ConnectError, ``status`` answers that HTTP status instead
+    (with ``body`` as its text), ``delay`` holds every answer; ``calls`` counts
+    requests.
     """
 
     def __init__(self, states, *, delay: float = 0.0):
@@ -189,6 +190,7 @@ class FakeHAServer:
         self.delay = delay
         self.fail = False
         self.status = 200
+        self.body = ""
         self.calls = 0
         self.service_calls: list[tuple[str, dict]] = []
 
@@ -205,7 +207,7 @@ class FakeHAServer:
         if self.fail:
             raise httpx.ConnectError("boom", request=request)
         if self.status != 200:
-            return httpx.Response(self.status)
+            return httpx.Response(self.status, text=self.body) if self.body else httpx.Response(self.status)
         if request.url.path == "/api/states":
             return httpx.Response(200, json=self._state_json())
         if request.url.path.startswith("/api/services/"):

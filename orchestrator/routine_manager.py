@@ -673,7 +673,7 @@ async def _fire_step_ha_action(step: RoutineStep) -> None:
             if result.success:
                 logger.info(f"[ROUTINE] HA action: {service} on {entity_id}", extra={"component": "routine"})
             else:
-                logger.warning(f"[ROUTINE] HA action failed: {result.message}")
+                logger.warning("[ROUTINE] HA action failed for step %s (%s): %s", step.id, service, result.reason)
     except Exception as e:
         logger.warning(f"[ROUTINE] HA action error: {e}", exc_info=True)
 

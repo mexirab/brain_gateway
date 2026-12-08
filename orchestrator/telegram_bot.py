@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from orchestrator.config import settings as _settings
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.model_auth import auth_headers
 from orchestrator.voice_style import current_reply_style
 
@@ -119,16 +120,6 @@ def _file_base() -> str:
     return f"{_settings.telegram_api_base.rstrip('/')}/file/bot{_settings.telegram_bot_token}"
 
 
-def _redact(text: str) -> str:
-    """Strip the bot token from a string headed for a log line.
-
-    Telegram's API design puts the token in the URL path, so httpx exception
-    messages (which embed the request URL) would otherwise leak it.
-    """
-    tok = _settings.telegram_bot_token
-    return text.replace(tok, "<bot-token>") if tok else text
-
-
 def _allowed_chat_ids() -> set:
     return {c.strip() for c in _settings.telegram_allowed_chat_id.split(",") if c.strip()}
 
@@ -187,8 +178,10 @@ async def _tg_call(
             return {"ok": False, "status_code": resp.status_code, "description": api_desc}
         return body
     except Exception as e:
-        logger.warning(f"[TELEGRAM] {method} failed: {type(e).__name__}: {_redact(str(e))}")
-        return {"ok": False, "error": f"{type(e).__name__}: {_redact(str(e))}"}
+        # Class + site only: httpx quotes the request URL, and Telegram puts the
+        # bot token in the URL path.
+        logger.warning("[TELEGRAM] %s failed: %s at %s", method, exc_brief(e), exc_where(e))
+        return {"ok": False, "error": exc_brief(e)}
 
 
 async def _send_text(
@@ -394,7 +387,8 @@ async def _ask_jess(chat_id: str, text: str) -> str:
         logger.error("[TELEGRAM] Chat route timed out")
         return "That took too long — the model may still be waking up. Give it a minute and ask me again."
     except Exception as e:
-        logger.error(f"[TELEGRAM] Chat relay failed: {type(e).__name__}: {e}")
+        # Class only: the relay request carried API_TOKEN.
+        logger.error("[TELEGRAM] Chat relay failed: %s at %s", exc_brief(e), exc_where(e))
         return "I couldn't reach the gateway just now. Try again in a minute."
 
     # Only commit to history on success, and cap the window.
@@ -433,7 +427,7 @@ async def _download_file(client: httpx.AsyncClient, file_id: str, max_bytes: int
             return None
         return content
     except Exception as e:
-        logger.warning("[TELEGRAM] file download failed: %s: %s", type(e).__name__, _redact(str(e)))
+        logger.warning("[TELEGRAM] file download failed: %s at %s", exc_brief(e), exc_where(e))
         return None
 
 
@@ -476,7 +470,7 @@ async def _transcribe(client: httpx.AsyncClient, audio: bytes, mime_type: str) -
             return None
         return (resp.json().get("text") or "").strip()
     except Exception as e:
-        logger.warning("[TELEGRAM] STT failed: %s: %s", type(e).__name__, _redact(str(e)))
+        logger.warning("[TELEGRAM] STT failed: %s at %s", exc_brief(e), exc_where(e))
         return None
 
 
@@ -516,7 +510,7 @@ async def _synthesize_speech(client: httpx.AsyncClient, text: str) -> Optional[b
         audio = resp.content
         return audio if audio else None
     except Exception as e:
-        logger.warning("[TELEGRAM] TTS failed: %s: %s", type(e).__name__, _redact(str(e)))
+        logger.warning("[TELEGRAM] TTS failed: %s at %s", exc_brief(e), exc_where(e))
         return None
 
 
@@ -537,7 +531,7 @@ async def _send_voice_reply(client: httpx.AsyncClient, chat_id: str, audio: byte
             return False
         return True
     except Exception as e:
-        logger.warning("[TELEGRAM] sendVoice failed: %s: %s", type(e).__name__, _redact(str(e)))
+        logger.warning("[TELEGRAM] sendVoice failed: %s at %s", exc_brief(e), exc_where(e))
         return False
 
 
@@ -749,7 +743,7 @@ async def _handle_photo_impl(client: httpx.AsyncClient, chat_id: str, msg: Dict[
             thinking=False,  # reasoning can eat the whole budget on a busy photo
         )
     except Exception as e:
-        logger.error("[TELEGRAM] Vision analysis failed: %s: %s", type(e).__name__, _redact(str(e)))
+        logger.error("[TELEGRAM] Vision analysis failed: %s at %s", exc_brief(e), exc_where(e))
         _done("vision_failed")
         await _send_text(client, chat_id, "I couldn't make sense of that photo just now — try again.", kind="system")
         return
@@ -968,7 +962,7 @@ async def _handle_update(client: httpx.AsyncClient, update: Dict[str, Any]) -> N
             TELEGRAM_UPDATE_TOTAL.labels(kind="other", result="ignored").inc()
     except Exception as e:
         TELEGRAM_UPDATE_TOTAL.labels(kind="message" if "message" in update else "callback", result="error").inc()
-        logger.error(f"[TELEGRAM] Update handling failed: {type(e).__name__}: {e}", exc_info=True)
+        logger.error("[TELEGRAM] Update handling failed: %s at %s", exc_brief(e), exc_where(e))
 
 
 def _dispatch(client: httpx.AsyncClient, update: Dict[str, Any]) -> None:
@@ -1111,7 +1105,7 @@ async def telegram_poll_loop() -> None:
                 raise
             except Exception as e:
                 logger.warning(
-                    f"[TELEGRAM] Poll error: {type(e).__name__}: {_redact(str(e))}; retrying in {backoff:.0f}s"
+                    "[TELEGRAM] Poll error: %s at %s; retrying in %.0fs", exc_brief(e), exc_where(e), backoff
                 )
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)

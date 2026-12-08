@@ -222,9 +222,8 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
     if result.success:
         logger.info(f"[HA] Success: {result.message}")
         return result.message
-    else:
-        logger.warning(f"[HA] Failed: {result.message}")
-        return f"Failed: {result.message}"
+    logger.warning("[HA] %s.%s failed: %s", domain, service, result.reason)
+    return result.message if result.message.startswith("Failed:") else f"Failed: {result.message}"
 
 
 def _is_known_wing(wing: str) -> bool:

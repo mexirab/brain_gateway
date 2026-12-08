@@ -680,6 +680,10 @@ class Settings(BaseSettings):
     # Optional LoRA in models/loras, applied to every picture at this strength.
     comfyui_picture_lora: str = ""
     comfyui_picture_lora_strength: float = 1.0
+    # Before a picture is queued, the brain rewrites its short prompt into the long
+    # paragraph Qwen-Image 2.1 draws best from (media_prompt.py; best effort, one
+    # extra brain call of a few seconds). False sends the brain's prompt as is.
+    comfyui_prompt_rewrite: bool = True
     # Video graph = Wan 2.2 TI2V 5B (Comfy-Org repackaged files). Empty = no videos.
     comfyui_video_model: str = "wan2.2_ti2v_5B_fp16.safetensors"
     # Jobs waiting at once; one more is refused with "wait for the others".

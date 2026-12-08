@@ -82,8 +82,10 @@ SENSITIVE = {
 }
 SENSITIVE_SUFFIXES = ("_text", "_query", "_title", "_message", "_content", "_desc")
 
-# `<result>.message` is a service/integration status string (HA, Pi-hole),
-# not user content; `self.<attr>` is the object's own config (instance names).
+# `<result>.message` is a Pi-hole status string, not user content; `self.<attr>`
+# is the object's own config (instance names). An HA ExecutionResult's .message
+# can carry HA's error body: HA failures log `.reason`, never `.message` (this
+# guard can't tell the two result types apart).
 ATTR_EXEMPT = {"message"}
 
 # Attribute reads that are identifiers/numbers no matter which object they are on.

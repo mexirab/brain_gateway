@@ -105,7 +105,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | pantry / meal_plan | Kitchen inventory (`out` also adds to the grocery list) and the weekly meal-prep plan (accept only on the user's say-so). Hidden unless `PANTRY_ENABLED`. |
 | query_budget | Budget history from the synced Actual dataset or old imports; `analyze` mode for synthesis. **[advanced]** |
 | helios_power | Wake, sleep or check the Helios GPU box via its HA smart plug. Hidden unless `HELIOS_WAKE_ENABLED`. |
-| make_media | Picture or 1-5 s video from fixed ComfyUI graphs; arrives later as a chat inbox card. Hidden unless `COMFYUI_ENABLED`. |
+| make_media | Picture or 1-5 s video from fixed ComfyUI graphs; arrives later as a chat inbox card. A picture from a photo: no people (brain check, fails closed). Hidden unless `COMFYUI_ENABLED`. |
 
 ## Key Files (load-bearing)
 

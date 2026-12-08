@@ -126,6 +126,21 @@ async def test_image_cache_keys_whole_uri_and_newest_is_last(loop_vision_on):
         assert list(shared._vision_image_cache.values())[-1] == a["image_url"]["url"]
 
 
+async def test_image_cache_records_when_each_photo_was_seen(loop_vision_on):
+    """make_media uses a start photo only while it is recent: every cached
+    photo has a time, refreshed when it is sent again, dropped with it."""
+    photos = [_img(f"photo {i}") for i in range(6)]
+    with patched_vision(AsyncMock(return_value="a photo")):
+        for photo in photos:
+            await vision_brain()._process_vision([{"role": "user", "content": [photo]}], {})
+        assert set(shared._vision_image_times) == set(shared._vision_image_cache)
+        assert len(shared._vision_image_cache) == 5  # the first photo and its time are gone
+        newest = list(shared._vision_image_cache)[-1]
+        shared._vision_image_times[newest] = 0.0  # seen long ago
+        await vision_brain()._process_vision([{"role": "user", "content": [photos[-1]]}], {})
+        assert shared._vision_image_times[newest] > 0.0
+
+
 # ----- analyze_image failures -----
 
 

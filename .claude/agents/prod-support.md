@@ -93,9 +93,9 @@ Promtail ships container logs to Loki on Jupiter (loopback-only: `http://localho
 
 **Query via API (from Jupiter)**:
 ```bash
-# Last 15 minutes of orchestrator errors
+# Last 15 minutes of orchestrator errors (JSON lines + uvicorn's plain-text tracebacks)
 curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query={container="brain-orchestrator"} |= "ERROR"' \
+  --data-urlencode 'query={container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"' \
   --data-urlencode 'start='$(date -u -d '15 min ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000 \
   --data-urlencode 'limit=100' | python3 -m json.tool
@@ -106,19 +106,17 @@ curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
   --data-urlencode 'start='$(date -u -d '1 hour ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000
 
-# Rate of LLM call errors per minute, last 30 min
-curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query=sum(rate({container="brain-orchestrator"} |= "llm_call_errors" [1m]))' \
-  --data-urlencode 'start='$(date -u -d '30 min ago' +%s)000000000 \
-  --data-urlencode 'end='$(date -u +%s)000000000
+# Rate of LLM call errors per minute: a metric, so ask Prometheus (no log line carries the name)
+curl -sG 'http://localhost:9090/api/v1/query' \
+  --data-urlencode 'query=sum(rate(bgw_llm_call_errors_total[1m]))'
 ```
 
 **Useful LogQL patterns** (orchestrator logs are structured JSON, so `| json` enables label extraction):
-- `{container="brain-orchestrator"} | json | level="ERROR"` — all errors
+- `{container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"` — all errors. `level` is a lowercase stream label (`error|warning|info|debug|critical`; `level="ERROR"` matches nothing); uvicorn's plain-text "Exception in ASGI application" tracebacks have no `level`, only `level_fallback="ERROR"`
 - `{container="brain-orchestrator"} | json | logger=~"orchestrator.unified_loop.*"` — specific module
 - `{container="brain-orchestrator"} |= "[MODEL]" | json | __error__=""` — model health events
 - `{container="brain-orchestrator"} | json | request_id="abc-123"` — trace a single request end-to-end
-- `rate({container="brain-orchestrator"} |~ "ERROR|CRITICAL" [5m])` — error rate
+- `sum(rate({container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR" [5m]))` — error rate
 
 **When Loki is the wrong tool**: during an active incident where you need the last 30 seconds of live output, `docker logs -f` is faster. Loki has a few-second ingestion delay.
 
@@ -270,6 +268,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_deploy_undeployed_green_commits` | Gauge | | Newer green pushes to main not deployed (0 = in sync, NaN = unknown) |
 | `bgw_deploy_undeployed_green_since_timestamp_seconds` | Gauge | | CI-pass time of the oldest undeployed green commit (`DeployDrift`) |
 | `bgw_deploy_drift_check_total` | Counter | result | Drift check outcomes (`DeployDriftCheckFailing`) |
+| `bgw_log_lines_withheld_total` | Counter | | Log lines `RedactSecretsFilter` replaced with `[log line withheld: …]` (render/scrub failed, usually a format-args bug; Loki `\|= "log line withheld"` names module:line). 0 = healthy |
 
 ---
 
