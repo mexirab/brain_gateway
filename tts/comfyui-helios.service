@@ -15,8 +15,9 @@
 # IPAddressAllow below (ufw is inactive on Helios; this BPF filter is the control). Any other LAN
 # device times out. The same filter blocks egress: no direct internet connections, so models are
 # staged by hand and there is no ComfyUI-Manager, no custom nodes (--disable-all-custom-nodes) and
-# no partner/API nodes (--offline); the DNS resolver's socket is out of reach too. No token or
-# proxy in front: nothing but Jupiter can connect. Known limits:
+# no partner/API nodes (--offline). Name lookups are out of reach too: the resolver's socket and
+# the D-Bus system bus (systemd-resolved answers lookups over it, outside this filter) are hidden.
+# No token or proxy in front: nothing but Jupiter can connect. Known limits:
 #   - The filter can't tell direction, so this process could also open connections TO Jupiter.
 #   - A source address on a flat LAN is not authentication, and the link is plain http: a LAN
 #     device that spoofs Jupiter's address (ARP) could reach ComfyUI and read prompts in transit.
@@ -24,6 +25,15 @@
 #   - "Only Jupiter" holds while Jupiter forwards nothing to Helios. Never give Jupiter a
 #     10.0.0.0/24 subnet route or exit node on Tailscale, a `tailscale serve` to :8188, or a proxy
 #     tile for it: that traffic would arrive NATed as 10.0.0.248 and pass the filter.
+#   - "Jupiter" means every Jupiter host process and every container not on an `internal` network
+#     (HA, SearXNG, the frontend, the kiosk's browser...), not only the orchestrator: ComfyUI takes
+#     JSON without checking Content-Type, so a page in a browser on Jupiter could queue graphs
+#     blind. Narrowing it needs Jupiter's FORWARD firewall (built, not installed): then allow
+#     10.0.0.195:8188 from the orchestrator's network only.
+#   - The loopback allow also works both ways: this process can reach Helios's loopback listeners
+#     (sshd, STT :8003, the brain :8080, whose key stays hidden), and the brain's known blind SSRF
+#     (docs/internal/LLAMA_SERVER_REMOTE_MEDIA.md) can send GETs here. Every ComfyUI GET route at
+#     the pinned commit is read-only; re-check that on a ComfyUI upgrade.
 #
 # GPU lock (two locks, checked 2026-12-08 with transient systemd-run units under this sandbox):
 #   1. DevicePolicy=closed + DeviceAllow /dev/nvidia1 only (minor 1 = the PRO 5000 at PCI 03:00.0;
@@ -54,7 +64,9 @@
 #   - --disable-metadata: outputs don't carry the graph (prompt included). Jess strips it from her
 #     own copy anyway.
 #   - Input (re-encoded start photos) and output live in RAM: /run/comfyui is its own 2 GiB tmpfs
-#     (tts/run-comfyui.mount; a size cap, so uploads can't fill Helios's shared /run). Emptied at
+#     (tts/run-comfyui.mount; a size cap, so uploads can't fill Helios's shared /run). Never
+#     swapped: Helios has a swap file, so the tmpfs is `noswap` and the process MemorySwapMax=0
+#     (prompts and photos in its memory don't reach the disk either); no core dumps. Emptied at
 #     every start and stop, gone at every Helios sleep (a power cut); /etc/tmpfiles.d/comfyui.conf
 #     (step 6) also deletes files untouched for 2 h at the daily systemd-tmpfiles-clean run. Jess
 #     collects a file within seconds and then deletes the job from /history. Uploads are capped at
@@ -70,7 +82,8 @@
 # dirs, only the GPU1 device nodes, lower CPU/IO weight than the brain (whose n-gram table is read
 # from host RAM by the CPU on every token), a memory cap with the OOM killer pointed here first,
 # and it starts after the brain on a wake. It refuses to start (ExecCondition: skipped, not
-# failed) while the installed brain unit can open GPU1 (a two-GPU rollback), and stops retrying
+# failed) while the brain unit can open GPU1 (a two-GPU rollback) or is missing, or while another
+# GPU1 tenant (qwen-tts, voxcpm-tts, vllm-primary) is enabled or running, and stops retrying
 # after 5 failed starts in 30 min. Do NOT add MemoryDenyWriteExecute or PrivateDevices=yes (both
 # break CUDA). Check with: systemd-analyze security comfyui
 #
@@ -113,9 +126,10 @@
 #   6. RAM-dir cleanup:
 #        printf 'e /run/comfyui/input - - - 2h\ne /run/comfyui/output - - - 2h\n' \
 #          | sudo tee /etc/tmpfiles.d/comfyui.conf >/dev/null
-#   7. This unit:
-#        scp tts/comfyui-helios.service labadmin@10.0.0.195:/tmp/ &&
-#          ssh labadmin@10.0.0.195 'sudo install -m 644 /tmp/comfyui-helios.service /etc/systemd/system/comfyui.service'
+#   7. This unit and its GPU1 check (ExecCondition):
+#        scp tts/comfyui-helios.service tts/comfyui-gpu1-free.sh labadmin@10.0.0.195:/tmp/ &&
+#          ssh labadmin@10.0.0.195 'sudo install -m 644 /tmp/comfyui-helios.service /etc/systemd/system/comfyui.service &&
+#            sudo install -D -m 755 /tmp/comfyui-gpu1-free.sh /usr/local/libexec/comfyui-gpu1-free'
 #        sudo systemctl daemon-reload && sudo systemctl enable --now comfyui
 #      Enabled at boot: Helios boots on every wake, and make_media needs ComfyUI up with the brain.
 # Check:
@@ -131,9 +145,9 @@
 # sudo systemctl disable --now comfyui. If the brain is rolled back to a unit that uses both GPUs
 # (tts/llama-server-primary-qwen4-q8.service), stop and disable this unit FIRST: they would share
 # GPU1. The ExecCondition below skips this unit while the brain unit lists /dev/nvidia1, so a
-# forgotten disable can't take GPU1 from a two-GPU brain at the next wake. It does NOT catch the 27B
-# rollback (tts/llama-server-primary-27b-q6k.service): that brain is GPU0-only, but its rollback
-# re-enables qwen-tts on GPU1, so disable this unit by hand there (that unit's header says so).
+# forgotten disable can't take GPU1 from a two-GPU brain at the next wake. For the 27B rollback
+# (GPU0-only brain, qwen-tts back on GPU1) it skips once qwen-tts is enabled; it only runs at a
+# start, so still disable this unit first (the 27B unit's header says so).
 [Unit]
 Description=ComfyUI for Jess make_media (GPU1 RTX PRO 5000 only, port 8188, Jupiter-only)
 # After the brain: on a wake, the brain's cold load gets the disk first.
@@ -171,8 +185,9 @@ BindReadOnlyPaths=/home/labadmin/models/comfyui
 PrivateTmp=yes
 PrivateIPC=yes
 ProtectProc=invisible
-# Not this unit's business: the brain's key, Docker, the DNS resolver (nothing here resolves names).
-InaccessiblePaths=-/etc/llama-server -/run/docker.sock -/var/run/docker.sock -/run/systemd/resolve
+# Not this unit's business: the brain's key, Docker, name lookups (the resolver and the D-Bus system
+# bus, where systemd-resolved also answers), tailscaled. Nothing here resolves names.
+InaccessiblePaths=-/etc/llama-server -/run/docker.sock -/var/run/docker.sock -/run/systemd/resolve -/run/dbus -/run/tailscale
 DevicePolicy=closed
 DeviceAllow=/dev/nvidia1 rw
 DeviceAllow=/dev/nvidiactl rw
@@ -208,10 +223,14 @@ OOMScoreAdjust=800
 # caches to this limit. Helios has 125 GB; the brain's n-gram table and page cache need the rest.
 MemoryHigh=24G
 MemoryMax=32G
+# Prompts and photos sit in this process's memory: never to Helios's swap file or a core dump.
+MemorySwapMax=0
+LimitCORE=0
 LogNamespace=comfyui
 
-# Skip (not fail) while the installed brain unit can open GPU1: a two-GPU rollback brain owns it.
-ExecCondition=/bin/sh -c '! grep -q "^DeviceAllow=/dev/nvidia1" /etc/systemd/system/llama-server-primary.service'
+# Skip (not fail) unless GPU1 is free: the brain unit loaded, closed, without /dev/nvidia1 (drop-ins
+# included), and no other GPU1 tenant enabled or running. `+`: runs outside the sandbox (no D-Bus).
+ExecCondition=+/usr/local/libexec/comfyui-gpu1-free
 # Refuse to start unless the env file is exactly one line naming a GPU UUID (an empty value would
 # mean every card the cgroup lets through, a typo no card; a second line would override the first).
 ExecStartPre=/bin/sh -c '[ "$$(grep -cv "^[[:space:]]*$$" /etc/comfyui/gpu.env)" = 1 ] && grep -qxE "CUDA_VISIBLE_DEVICES=GPU-[0-9a-fA-F-]+" /etc/comfyui/gpu.env'

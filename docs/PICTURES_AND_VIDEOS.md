@@ -122,7 +122,8 @@ checks, rollback. In short:
   (`IPAddressDeny=any` + `IPAddressAllow=127.0.0.1/32 10.0.0.248/32`) admits
   only Jupiter (the orchestrator's container traffic leaves Jupiter as
   10.0.0.248) and `127.0.0.1`, in both directions: no other LAN device, no
-  direct internet connection, and the DNS resolver is out of reach (models
+  direct internet connection, and name lookups are out of reach (the resolver
+  socket and the D-Bus system bus are hidden; models
   are copied in by hand; no ComfyUI-Manager, no custom nodes, no partner
   nodes). Helios stays off Tailscale, so Jess uses the LAN URL
   `http://10.0.0.195:8188` and no `COMFYUI_CONNECT_IP`. Plain http on the
@@ -131,18 +132,22 @@ checks, rollback. In short:
   transit. Static ARP entries on both boxes close that (host config, not
   done). "Only Jupiter" also needs Jupiter to forward nothing to Helios:
   never a Tailscale subnet route / exit node for 10.0.0.0/24, a
-  `tailscale serve` to `:8188`, or a proxy tile for it.
+  `tailscale serve` to `:8188`, or a proxy tile for it. "Jupiter" is every
+  Jupiter host process and every container not on an `internal` network, not
+  only the orchestrator, until Jupiter's FORWARD firewall is installed.
 - **GPU.** Two locks: the unit can open `/dev/nvidia1` only (never the 5090's
   `/dev/nvidia0`), and `CUDA_VISIBLE_DEVICES` is the PRO 5000's UUID from
   `/etc/comfyui/gpu.env` on Helios (not an index: with `/dev/nvidia0` blocked
   CUDA renumbers the PRO 5000 as device 0, so `CUDA_VISIBLE_DEVICES=1` finds
   no GPU). It runs at a lower CPU/IO weight than the brain, starts after it on
   a wake, has a RAM cap (`MemoryMax`; ComfyUI sizes its own caches to it) and
-  is the OOM killer's first pick. It is skipped (not failed) while the
-  installed brain unit can open GPU1 (a two-GPU rollback), and gives up after
-  5 failed starts in 30 min.
-- **Privacy.** `--disable-metadata`; input and output in RAM: `/run/comfyui`
-  is a 2 GiB tmpfs of its own (`tts/run-comfyui.mount`, so uploads can't fill
+  is the OOM killer's first pick. It is skipped (not failed) unless GPU1 is
+  free (`tts/comfyui-gpu1-free.sh`: the brain unit loaded and locked off
+  GPU1, no qwen-tts / voxcpm-tts / vllm-primary enabled or running), and
+  gives up after 5 failed starts in 30 min.
+- **Privacy.** `--disable-metadata`; input and output in RAM, never swapped
+  (Helios has a swap file: `noswap` tmpfs, `MemorySwapMax=0`, no core dumps):
+  `/run/comfyui` is a 2 GiB tmpfs of its own (`tts/run-comfyui.mount`, so uploads can't fill
   Helios's shared `/run`), emptied at every start and stop, gone at every
   Helios sleep, plus a 2 h tmpfiles cleanup; uploads capped at 16 MB;
   ComfyUI's database in memory. Its log has its own journal namespace kept in
