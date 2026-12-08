@@ -367,6 +367,7 @@ _GENERIC_BODY = {
     "selfcare": "Check-in waiting",
     "message": "Message from Jess",
     "media": "Your picture or video is ready",
+    "music": "Your song is ready",
 }
 # kind="message" cards always use these (never the text, whatever
 # WEBPUSH_SHOW_TEXT says): a briefing names meds and calendar events.
@@ -376,6 +377,7 @@ _MESSAGE_BODY = {
     "missed_recap": "Some reminders didn't reach you",
     "self_audit": "Jess system check ready",
     "media_failed": "A picture or video didn't work",
+    "music_failed": "A song didn't work",
 }
 
 
@@ -390,9 +392,9 @@ def fire_inbox_push(item: Dict[str, Any]) -> None:
     private = item.get("kind") == "selfcare" and item.get("ref") == "medication"
     if item.get("kind") == "message":
         body = _MESSAGE_BODY.get(item.get("ref"), _GENERIC_BODY["message"])
-    elif item.get("kind") == "media":
-        # Fixed text from inbox.add_media_item ("Your picture is ready").
-        body = item.get("text") or _GENERIC_BODY["media"]
+    elif item.get("kind") in ("media", "music"):
+        # Fixed text from inbox.add_media_item / add_music_item ("Your song is ready").
+        body = item.get("text") or _GENERIC_BODY[item["kind"]]
     elif settings.webpush_show_text and not private:
         body = item.get("text")
     else:

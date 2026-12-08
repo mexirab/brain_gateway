@@ -52,8 +52,8 @@ async def inbox_done(item_id: str):
     if err:
         return err
 
-    if item["kind"] in ("message", "media"):
-        # Informational card / finished picture: nothing to log — Dismiss only.
+    if item["kind"] in ("message", "media", "music"):
+        # Informational card / finished picture or song: nothing to log — Dismiss only.
         return JSONResponse({"ok": False, "error": "not_actionable"}, status_code=400)
 
     if item["kind"] == "reminder":

@@ -483,6 +483,22 @@ CREATE TABLE IF NOT EXISTS media_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_media_jobs_status ON media_jobs(status, created_at);
 
+-- make_music jobs (orchestrator/music_maker.py): one row per song sent to
+-- ACE-Step. status = queued | done | failed; seconds = the length asked for;
+-- file = basename in MUSIC_DIR once done; error = a short reason code. Never
+-- the style or the lyrics.
+CREATE TABLE IF NOT EXISTS music_jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    seconds INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_jobs_status ON music_jobs(status, created_at);
+
 -- Web Push subscriptions (orchestrator/webpush_manager.py), one per device.
 CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     endpoint TEXT PRIMARY KEY,

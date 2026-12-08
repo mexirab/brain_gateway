@@ -120,6 +120,13 @@ class ServiceRegistry:
                 url=settings.comfyui_url if settings.comfyui_enabled else "",
                 features_when_down=["make_media"],
             ),
+            # Same rule for make_music's ACE-Step box. The probe sends the key
+            # (GET /v1/models), so a wrong MUSIC_API_KEY shows as unhealthy too.
+            "acestep": ServiceInfo(
+                name="ACE-Step (songs)",
+                url=settings.music_url if settings.music_enabled else "",
+                features_when_down=["make_music"],
+            ),
         }
 
     def is_healthy(self, service_name: str) -> bool:
@@ -170,6 +177,15 @@ class ServiceRegistry:
             from orchestrator import media_maker
 
             svc.healthy, svc.last_error = await media_maker.probe(timeout)
+            svc.last_check = time.time()
+            SERVICE_HEALTHY.labels(service=name).set(1 if svc.healthy else 0)
+            return svc.healthy
+
+        if name == "acestep":
+            # music_maker's own probe: MUSIC_CONNECT_IP pinning + the bearer key.
+            from orchestrator import music_maker
+
+            svc.healthy, svc.last_error = await music_maker.probe(timeout)
             svc.last_check = time.time()
             SERVICE_HEALTHY.labels(service=name).set(1 if svc.healthy else 0)
             return svc.healthy

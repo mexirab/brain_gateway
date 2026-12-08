@@ -273,6 +273,20 @@ Tap the thumbnail for full size. To look closer at a picture, tap a spot (or the
 
 ---
 
+## Songs (optional)
+
+Off unless `MUSIC_ENABLED=true` (an ACE-Step server on a GPU box: `docs/MUSIC.md`). Works by voice too; the song arrives in the dashboard chat.
+
+| Say this | What happens |
+|----------|--------------|
+| "Make me a song about finishing the laundry" / "Write a lullaby for my nephew" | Jess writes the words, starts it and says it's on its way; within a minute or two a card with a player shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 1-minute jazzy jingle about Mondays" / "Make a lo-fi instrumental for focusing" | Same, 30 seconds to 4 minutes long (default 2); say "instrumental" for no singing |
+| "Turn this poem into a song" (with your own words) | Jess uses your words as the lyrics |
+
+Press play on the card; it pauses when Jess starts talking. **Save** opens the share sheet on a phone ("Save to Files") or downloads it on a computer. The card clears after a day, and Jess deletes her copy after a week. "Play a song" is still the speakers, not this.
+
+---
+
 ## Workouts (optional)
 
 | Say this | What happens |

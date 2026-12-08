@@ -2423,6 +2423,15 @@ async def _reg_make_media(arguments: dict) -> str:
     return await media_maker.tool_make_media(arguments)
 
 
+@register_tool("make_music")
+async def _reg_make_music(arguments: dict) -> str:
+    """Song on ACE-Step (music_maker.py): Jess's style + lyrics, made in the
+    background; the result arrives as an inbox card."""
+    from orchestrator import music_maker
+
+    return await music_maker.tool_make_music(arguments)
+
+
 @register_tool("spreadsheet")
 async def _reg_spreadsheet(arguments: dict) -> str:
     """Read/append/edit rows in allow-listed Grist documents (grist_client).

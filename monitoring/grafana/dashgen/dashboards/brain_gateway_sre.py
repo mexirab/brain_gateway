@@ -1659,6 +1659,43 @@ def build() -> dict:
     row, y = grid_row(media_row, y, heights=[8, 8])
     panels.extend(row)
 
+    # ------------------------------------------------- Songs (make_music)
+    # make_music (music_maker.py, off by default): ACE-Step on Saturn's 3090
+    # writes and sings the song inside one request; Jess downloads the mp3 and
+    # posts an inbox card. Refusals before the box (busy / unsafe / invalid /
+    # off) count here too: the tool returns them as text.
+    r, y = row_divider("Songs (make_music)", y)
+    panels.append(r)
+    music_row = [
+        timeseries(
+            "Song Jobs by Outcome (24h)",
+            [("sum by (outcome) (increase(bgw_music_jobs_total[24h])) > 0", "{{outcome}}")],
+            unit="none",
+            description=(
+                "started/done = jobs; timeout/lost/error/bad_file = a started job that failed (lost = an "
+                "orchestrator restart cut it off); unreachable/rejected_key = ACE-Step didn't answer or refused "
+                "the key, either before the job (refused in chat) or during it (a failure card); rejected_key: "
+                "MUSIC_API_KEY differs from the box's /etc/acestep.env; busy/unsafe/invalid/off = refused before "
+                "the box. The failed step + HTTP status are in the [MUSIC] log line. No data = MUSIC_ENABLED is "
+                "off or nothing was asked for."
+            ),
+        ),
+        timeseries(
+            "Request → Stored p50 / p95 (24h)",
+            [
+                ("histogram_quantile(0.5, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))", "p50"),
+                ("histogram_quantile(0.95, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))", "p95"),
+            ],
+            unit="s",
+            description=(
+                "Measured on the 3090 (XL turbo + 4B songwriter): 30 s of audio ~15 s, 60 s ~17 s; a second "
+                "song waits for the first. Deadline 15 min (then outcome=timeout)."
+            ),
+        ),
+    ]
+    row, y = grid_row(music_row, y, heights=[8, 8])
+    panels.extend(row)
+
     # ------------------------------------------------- Coder Box (jess-coder)
     # Sandboxed Qwen Code boxes (docs/CODER.md, off by default) reach the brain
     # only through the coder gate (coder_gate.py). Chat goes first: wait = time a
