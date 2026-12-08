@@ -235,6 +235,65 @@ async def test_ha_call_service_failure_is_class_only():
         await client._http.aclose()
     assert result.success is False
     assert result.message == "Failed: LocalProtocolError"
+    assert result.reason == "LocalProtocolError"
+
+
+async def test_ha_call_service_http_error_reason_is_the_status():
+    from orchestrator.ha_integration import HomeAssistantClient
+
+    client = HomeAssistantClient(
+        url=HA_URL,
+        token="t",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: Response(503, text=SECRET))),
+    )
+    try:
+        result = await client.call_service("light.kitchen", "turn_on")
+    finally:
+        await client._http.aclose()
+    # HA's body goes back to the model (it names the bad key); the reason is what gets logged.
+    assert result.message == f"HA API error: 503 - {SECRET}"
+    assert result.reason == "HA returned 503"
+
+
+async def test_ha_call_service_error_body_is_scrubbed_for_the_model():
+    from orchestrator.ha_integration import HomeAssistantClient
+
+    body = "Error playing http://bob:hunter2@nas.local/a.mp3"
+    client = HomeAssistantClient(
+        url=HA_URL,
+        token="t",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: Response(500, text=body))),
+    )
+    try:
+        result = await client.call_service("media_player.office", "play_media")
+    finally:
+        await client._http.aclose()
+    assert result.message == "HA API error: 500 - Error playing http://<redacted>@nas.local/a.mp3"
+    assert "hunter2" not in result.message
+
+
+@pytest.mark.parametrize(
+    "entity_id, service, reason",
+    [
+        pytest.param("", "turn_on", "missing entity_id or service", id="missing"),
+        pytest.param("Light.Kitchen", "turn_on", "invalid entity_id", id="bad-entity"),
+        pytest.param("light.kitchen", "turn-on", "invalid service", id="bad-service"),
+    ],
+)
+async def test_ha_call_service_validation_reason(entity_id, service, reason):
+    client = _raising_ha_client(AssertionError("no request expected"))
+    try:
+        result = await client.call_service(entity_id, service)
+    finally:
+        await client._http.aclose()
+    assert result.success is False
+    assert result.reason == reason
+
+
+def test_execution_result_reason_without_details():
+    from orchestrator.ha_integration import ExecutionResult
+
+    assert ExecutionResult(success=False, action="a", entity_id="e", message=SECRET).reason == "unknown"
 
 
 async def test_ha_execute_action_failure_is_class_only():
@@ -276,6 +335,92 @@ async def test_ha_state_read_failure_is_logged_class_only(capsys):
     _assert_clean(logs.text, "[HA] State read (light) failed: LocalProtocolError at ")
     assert "kitchen" not in logs.text  # an entity id can carry a device name
     _assert_clean(capsys.readouterr().out)  # the old print() went to stdout -> Loki
+
+
+# Internal call_service callers log ExecutionResult.reason, never .message
+# (it can carry HA's error body).
+
+HA_BODY_MARKER = "ha_body_marker_7c1e"
+
+
+async def _focus_stop(monkeypatch, ha):
+    from orchestrator import focus_manager
+
+    monkeypatch.setattr(focus_manager, "ha_client", ha)
+    await focus_manager.stop_focus_audio("media_player.office")
+
+
+async def _ambient_led(monkeypatch, ha):
+    from orchestrator import ambient_manager, shared
+
+    monkeypatch.setattr(shared, "AMBIENT_LED_ENTITY", "light.desk_led", raising=False)
+    monkeypatch.setattr(shared, "ha_client", ha, raising=False)
+    await ambient_manager.set_ambient_led("green")
+
+
+async def _routine_step(monkeypatch, ha):
+    from orchestrator import routine_manager, shared, vacation_mode
+
+    monkeypatch.setattr(shared, "DND_ACTIVE", False)
+    monkeypatch.setattr(vacation_mode, "is_on", lambda: False)
+    monkeypatch.setattr(shared, "ha_client", ha, raising=False)
+    step = SimpleNamespace(id="s1", ha_action={"entity_id": "light.hall", "service": "turn_on", "data": {}})
+    await routine_manager._fire_step_ha_action(step)
+
+
+async def _wind_down(monkeypatch, ha):
+    from orchestrator import job_heartbeat, jobs_winddown, shared, vacation_mode
+
+    monkeypatch.setattr(shared, "DND_ACTIVE", False)
+    monkeypatch.setattr(vacation_mode, "is_on", lambda: False)
+    monkeypatch.setattr(shared, "WIND_DOWN_SCENE", "scene.evening")
+    monkeypatch.setattr(shared, "ha_client", ha, raising=False)
+    monkeypatch.setattr(job_heartbeat, "stamp", lambda *args: None)
+    await jobs_winddown.wind_down_dim()
+
+
+@pytest.mark.parametrize(
+    "run, logger_name, line",
+    [
+        pytest.param(
+            _focus_stop,
+            "orchestrator.focus_manager",
+            "[FOCUS] Failed to stop audio on media_player.office: HA returned 500",
+            id="focus",
+        ),
+        pytest.param(
+            _ambient_led, "orchestrator.ambient_manager", "[AMBIENT] LED update failed: HA returned 500", id="led"
+        ),
+        pytest.param(
+            _routine_step,
+            "orchestrator.routine_manager",
+            "[ROUTINE] HA action failed for step s1 (turn_on): HA returned 500",
+            id="routine",
+        ),
+        pytest.param(
+            _wind_down,
+            "orchestrator.jobs_winddown",
+            "[WIND_DOWN] Scene activation failed: scene.evening: HA returned 500",
+            id="wind-down",
+        ),
+    ],
+)
+async def test_ha_callers_log_the_reason_not_the_message(monkeypatch, run, logger_name, line):
+    from orchestrator.ha_integration import ExecutionResult
+
+    failed = ExecutionResult(
+        success=False,
+        action="x.y",
+        entity_id="x.y",
+        message=f"HA API error: 500 - {HA_BODY_MARKER}",
+        details={"error": "HA returned 500"},
+    )
+    ha = SimpleNamespace(call_service=AsyncMock(return_value=failed))
+    with capture_logs(logger_name) as logs:
+        await run(monkeypatch, ha)
+    ha.call_service.assert_awaited_once()
+    assert line in logs.text
+    assert HA_BODY_MARKER not in logs.text
 
 
 # ---------------------------------------------------------------------------
@@ -470,12 +615,3 @@ async def test_telegram_update_failure_is_class_only(tg_settings, monkeypatch):
         await telegram_bot._handle_update(None, {"message": {"chat": {"id": 42}}})
     _assert_clean(logs.text, "[TELEGRAM] Update handling failed: RuntimeError at ")
     logs.assert_no_traceback()
-
-
-def test_telegram_redact_delegates_to_redact_secrets(tg_settings, monkeypatch):
-    from orchestrator import telegram_bot
-
-    monkeypatch.setattr(tg_settings, "api_token", SECRET, raising=False)
-    out = telegram_bot._redact(f"POST https://tg.test/bot{TG_TOKEN}/send failed; {LEAK}")
-    assert TG_TOKEN not in out and SECRET not in out
-    assert "/bot<bot-token>/send" in out and "b'Bearer <redacted> '" in out

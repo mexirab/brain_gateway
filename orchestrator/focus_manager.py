@@ -96,7 +96,7 @@ async def start_focus_audio(duration_minutes: int, player: str, soundscape: str 
         player, "play_media", {"media_content_id": url, "media_content_type": "music"}
     )
     if not result.success:
-        logger.error(f"[FOCUS] Failed to start audio on {player}: {result.message}")
+        logger.error(f"[FOCUS] Failed to start audio on {player}: {result.reason}")
     return result.success
 
 
@@ -124,7 +124,7 @@ async def start_focus_stream_audio(url: str, player: str) -> bool:
         player, "play_media", {"media_content_id": url, "media_content_type": "music"}
     )
     if not result.success:
-        logger.error(f"[FOCUS] Failed to start stream audio on {player}: {result.message}")
+        logger.error(f"[FOCUS] Failed to start stream audio on {player}: {result.reason}")
     return result.success
 
 
@@ -134,7 +134,7 @@ async def stop_focus_audio(player: str = None) -> bool:
     logger.info(f"[FOCUS] Stopping audio on {player}")
     result = await ha_client.call_service(player, "media_stop", {})
     if not result.success:
-        logger.error(f"[FOCUS] Failed to stop audio on {player}: {result.message}")
+        logger.error(f"[FOCUS] Failed to stop audio on {player}: {result.reason}")
     return result.success
 
 

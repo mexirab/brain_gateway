@@ -8,13 +8,17 @@ secrets, since the module finds them by name suffix.
 from __future__ import annotations
 
 import re
+import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from orchestrator import redaction, tool_registry
+from orchestrator import redaction, shared, tool_registry
 from orchestrator.config import settings
+from orchestrator.metrics import LOG_LINES_WITHHELD_TOTAL
+from orchestrator.tests._helpers import metric_value
 
 SECRET = "s3cr3t-T0KEN-abcdef0123456789"
 
@@ -110,6 +114,35 @@ def test_redact_secrets_catches_a_value_with_stray_whitespace(monkeypatch):
     assert SECRET not in redaction.redact_secrets(f"header b'token {SECRET}'")
 
 
+def _backend(api_key):
+    return SimpleNamespace(config=SimpleNamespace(api_key=api_key))
+
+
+def test_redact_secrets_covers_profile_backend_api_keys(monkeypatch):
+    # init_backends takes these from the profile YAML (raw, or a ${ENV} that is
+    # not a setting): no setting holds them.
+    monkeypatch.setattr(shared, "primary_backend", _backend("yaml-model-key-0123456789"))
+    monkeypatch.setattr(shared, "fallback_backend", None)  # no fallback configured
+    monkeypatch.setattr(shared, "tts_backend", _backend(" yaml-tts-key-abcdef\n"))
+    text = "Bearer yaml-model-key-0123456789 / xi-api-key yaml-tts-key-abcdef"
+    assert redaction.redact_secrets(text) == "Bearer <redacted> / xi-api-key <redacted>"
+
+
+def test_redact_secrets_skips_empty_backend_keys(monkeypatch):
+    monkeypatch.setattr(shared, "primary_backend", _backend(""))  # local backend: no key
+    monkeypatch.setattr(shared, "fallback_backend", SimpleNamespace())  # no .config
+    monkeypatch.setattr(shared, "tts_backend", _backend(None))
+    assert redaction.redact_secrets("model answered 200") == "model answered 200"
+
+
+def test_redact_secrets_without_shared_loaded(monkeypatch):
+    # The log filter runs from the first log line, before shared is imported.
+    monkeypatch.delitem(sys.modules, "orchestrator.shared")
+    assert redaction._backend_api_keys() == []
+    monkeypatch.setattr(settings, "ha_token", SECRET, raising=False)
+    assert redaction.redact_secrets(f"token {SECRET}") == "token <redacted>"
+
+
 @pytest.mark.parametrize(
     "exc, prefix",
     [
@@ -170,9 +203,11 @@ def test_filter_scrubs_message_args(configured_secrets, filtered_logger):
 
 def test_filter_leaves_a_clean_record_alone(configured_secrets, filtered_logger):
     log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
     log.info("[PROBE] %d rows", 3)
     record = capture.records[-1]
     assert (record.msg, record.args) == ("[PROBE] %d rows", (3,))
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before
 
 
 def test_filter_scrubs_traceback(configured_secrets, filtered_logger):
@@ -207,17 +242,21 @@ def test_filter_fails_closed(configured_secrets, filtered_logger, monkeypatch):
 
     monkeypatch.setattr(redaction, "redact_secrets", broken)
     log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
     log.error("[PROBE] call failed: %s", SECRET)  # must not raise into the caller
     assert SECRET not in capture.text
     message = capture.records[-1].getMessage()
     assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before + 1
 
 
 def test_filter_withholds_a_format_bug_with_its_location(filtered_logger):
     log, capture = filtered_logger
+    before = metric_value(LOG_LINES_WITHHELD_TOTAL)
     log.error("[PROBE] two %s %s", "one")  # wrong arg count: getMessage raises
     message = capture.records[-1].getMessage()
     assert message.startswith(redaction.WITHHELD) and "(test_redaction:" in message
+    assert metric_value(LOG_LINES_WITHHELD_TOTAL) == before + 1
 
 
 def test_filter_scrubs_dict_args(configured_secrets, filtered_logger):

@@ -148,11 +148,11 @@ Retention is 30 days (`retention_period: 720h`), but `limits_config.max_query_lo
 {host="helios", service="kernel"}                         # Helios kernel log
 {host="helios", level=~"error|critical"}                  # Helios errors
 {container="brain-orchestrator"} |~ "tool_call"          # Tool calls
-{container="brain-orchestrator"} | json | level="error"  # Errors (lowercase; orchestrator emits lowercase levels)
+{container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"  # Errors: JSON lines (lowercase level label) + uvicorn's plain-text tracebacks (level_fallback only)
 {container="brain-orchestrator"} |= "log line withheld"   # Should stay at 0 (see below)
 ```
 
-Orchestrator failure lines name the exception class (plus `(HTTP <status>)` when it carries a response) and where it was raised, never its message or a traceback: `[UNIFIED] Tool loop failed: HTTPStatusError (HTTP 503) at llm_backend.py:172 in chat_completion via _models.py:829 in raise_for_status` (our innermost frame, then the library's). `<redacted>` in a line is `redaction.RedactSecretsFilter` replacing a configured secret or a URL's `user:pass@` (the call site should not have logged it; find and fix it). A `[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)` line means the message could not be rendered or scrubbed, usually a format-args bug at that line.
+Orchestrator failure lines name the exception class (plus `(HTTP <status>)` when it carries a response) and where it was raised, never its message or a traceback: `[UNIFIED] Tool loop failed: HTTPStatusError (HTTP 503) at llm_backend.py:172 in chat_completion via _models.py:829 in raise_for_status` (our innermost frame, then the library's). `<redacted>` in a line is `redaction.RedactSecretsFilter` replacing a configured secret or a URL's `user:pass@` (the call site should not have logged it; find and fix it). A `[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)` line means the message could not be rendered or scrubbed, usually a format-args bug at that line. Each one bumps `bgw_log_lines_withheld_total` (Grafana "Log Lines Withheld (7d)", Background Jobs row of `brain_gateway_sre.py`; no alert: the line itself lands in Loki at its own level).
 
 ## Rendered Configs (templates → live bind mounts)
 

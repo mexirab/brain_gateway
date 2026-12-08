@@ -2316,8 +2316,19 @@ def build() -> dict:
             description="Cumulative drops per family since orchestrator start. "
             "Which family is being lost points at where to look first.",
         ),
+        # Same kind of silent loss for logs: redaction.RedactSecretsFilter
+        # replaced a line it could not render or scrub with a withheld notice.
+        stat(
+            "Log Lines Withheld (7d)",
+            "sum(increase(bgw_log_lines_withheld_total[7d])) or vector(0)",
+            unit="none",
+            thresholds=[(None, "green"), (1, "orange")],
+            description="Log lines the redacting filter could not render or scrub, written as "
+            "'[log line withheld: ...]: <Class> (<module>:<line>)' instead. Usually a format-args "
+            'bug at that line; find it in Loki with |= "log line withheld". 0 is healthy.',
+        ),
     ]
-    row, y = grid_row(scheduler_reliability_row, y, heights=[8, 8, 8])
+    row, y = grid_row(scheduler_reliability_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
     # Daily self-audit (F-014). Silently dead from ~June to 2026-10-02 (wrong
