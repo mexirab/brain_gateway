@@ -33,7 +33,7 @@ from httpx import Response
 
 from orchestrator.metrics import PAPERLESS_UPLOAD_TOTAL
 from orchestrator.paperless_manager import _default_tags_list, _sanitize_body, upload_file
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import capture_logs, metric_value
 from orchestrator.tests.fixtures_memory import PAPERLESS_BASE, make_settings
 from orchestrator.tool_handlers import _reg_paperless_save
 
@@ -323,7 +323,7 @@ class TestPaperlessSaveTool:
                 ("rejected", "400", "bad request"),
                 id="http-fail",
             ),
-            pytest.param({"success": False, "error": "ConnectError: dns"}, ("failed", "ConnectError"), id="error"),
+            pytest.param({"success": False, "error": "ConnectError"}, ("failed", "ConnectError"), id="error"),
         ],
     )
     async def test_upload_failure_surfaces_details(self, memory_paperless_on, paperless_inbox, result, needles):
@@ -389,7 +389,7 @@ class TestPaperlessRoute:
                 {"body": "bad request"},
                 id="http-fail-502",
             ),
-            pytest.param({"success": False, "error": "ConnectError: dns"}, 502, "ConnectError", {}, id="network-502"),
+            pytest.param({"success": False, "error": "ConnectError"}, 502, "ConnectError", {}, id="network-502"),
         ],
     )
     def test_upstream_failure(self, client, memory_paperless_on, result, status, error_part, extra):
@@ -446,3 +446,30 @@ def test_config_auto_disable(caplog, env, enabled):
         assert s.paperless_url == PAPERLESS_BASE
     if env["PAPERLESS_API_TOKEN"] == "short":
         assert any("PAPERLESS_ENABLED=true" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Upload error text is the class only (a malformed token's error quotes it)
+# ---------------------------------------------------------------------------
+
+SECRET = "s3cr3t-T0KEN-abcdef0123456789"
+# What httpx/h11 raise for a header value with trailing whitespace.
+LEAKY_EXC = httpx.LocalProtocolError(f"Illegal header value b'Bearer {SECRET} '")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        LEAKY_EXC,
+        httpx.ConnectError(f"refused {SECRET}"),
+        httpx.ReadTimeout(f"slow {SECRET}"),
+    ],
+    ids=["local-protocol", "connect", "timeout"],
+)
+async def test_paperless_upload_never_echoes_exception_text(memory_paperless_on, exc):
+    with capture_logs("orchestrator.paperless_manager") as cap, respx.mock(base_url=PAPERLESS_BASE) as mock:
+        mock.post("/api/documents/post_document/").mock(side_effect=exc)
+        result = await upload_file(b"x", "a.pdf")
+    assert result == {"success": False, "error": type(exc).__name__}
+    assert SECRET not in cap.text
+    assert type(exc).__name__ in cap.text  # the line was captured

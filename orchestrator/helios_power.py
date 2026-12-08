@@ -30,6 +30,7 @@ import asyncio
 import logging
 import math
 import time
+from http import HTTPStatus
 from typing import Any, Dict, Optional
 
 import httpx
@@ -70,6 +71,27 @@ _UNEXPECTED_FAILURE_POLLS = 5
 _UNEXPECTED_REWARN_EVERY = 60
 
 
+def _error_kind(exc: BaseException) -> str:
+    """Class name (plus the HTTP status for an HA error reply), never ``str(exc)``.
+
+    Exception text can carry a secret: with httpx, a malformed ``HA_TOKEN``
+    (stray space or newline) raises ``LocalProtocolError: Illegal header value
+    b'Bearer <the whole token> '``. This text goes to Loki, to ``check_system``
+    and back to the model as tool text, so it never includes the message.
+    """
+    name = type(exc).__name__
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        try:
+            # Our own fixed phrase, never the server's: 401 (bad token) and
+            # 404 (renamed plug entity) need different fixes.
+            phrase = f" {HTTPStatus(code).phrase}"
+        except ValueError:
+            phrase = ""
+        return f"{name} (HTTP {code}{phrase})"
+    return name
+
+
 def _ha_headers() -> Dict[str, str]:
     return {
         "Authorization": f"Bearer {_settings.ha_token}",
@@ -100,7 +122,7 @@ def _log_status_failure(exc: Exception) -> None:
       `_UNEXPECTED_FAILURE_POLLS` consecutive polls, then roughly hourly.
     - Everything else: DEBUG (invisible at the default log level).
     """
-    err = f"{type(exc).__name__}: {exc}"
+    err = _error_kind(exc)
     plug_was_on = _status_last_switch == "on"
 
     if _status_fail_count == 1:
@@ -142,7 +164,7 @@ async def wake_helios() -> Dict[str, Any]:
       {"ok": True, "action": "wake", "entity": "..."}
       {"ok": True, "skipped": "debounced", "retry_after_s": int}
       {"ok": False, "skipped": "disabled", "reason": "..."}
-      {"ok": False, "error": "TypeName: msg"}
+      {"ok": False, "error": "TypeName"}  (class only, see _error_kind)
     """
     from orchestrator.metrics import HELIOS_WAKE_TOTAL
 
@@ -182,9 +204,9 @@ async def wake_helios() -> Dict[str, Any]:
             resp.raise_for_status()
     except Exception as e:  # noqa: BLE001 — never raise into the caller
         _last_wake_monotonic = prev_wake
-        logger.error("[HELIOS] Wake failed for %s: %s: %s", entity, type(e).__name__, e)
+        logger.error("[HELIOS] Wake failed for %s: %s", entity, _error_kind(e))
         HELIOS_WAKE_TOTAL.labels(result="error").inc()
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": _error_kind(e)}
 
     logger.info("[HELIOS] Wake sent — turned on plug %s", entity)
     HELIOS_WAKE_TOTAL.labels(result="ok").inc()
@@ -230,7 +252,7 @@ async def sleep_helios() -> Dict[str, Any]:
       {"ok": False, "skipped": "disabled", "reason": "..."}
       {"ok": False, "skipped": "coder_active", "reason": "..."}
       {"ok": False, "skipped": "media_active", "reason": "..."}
-      {"ok": False, "error": "TypeName: msg"}
+      {"ok": False, "error": "TypeName"}  (class only, see _error_kind)
     """
     from orchestrator.metrics import HELIOS_SLEEP_TOTAL
 
@@ -270,9 +292,9 @@ async def sleep_helios() -> Dict[str, Any]:
             )
             resp.raise_for_status()
     except Exception as e:  # noqa: BLE001 — never raise into the caller
-        logger.error("[HELIOS] Sleep failed for %s: %s: %s", entity, type(e).__name__, e)
+        logger.error("[HELIOS] Sleep failed for %s: %s", entity, _error_kind(e))
         HELIOS_SLEEP_TOTAL.labels(result="error").inc()
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": _error_kind(e)}
 
     logger.info("[HELIOS] Sleep sent — hard-cut plug %s", entity)
     HELIOS_SLEEP_TOTAL.labels(result="ok").inc()
@@ -296,7 +318,7 @@ async def helios_power_status() -> Dict[str, Any]:
       {"ok": True, "switch": "on|off|unknown", "watts": float|None,
        "inferred": "running|asleep|unknown", "entity": "..."}
       {"ok": False, "skipped": "disabled", "reason": "..."}
-      {"ok": False, "error": "TypeName: msg"}
+      {"ok": False, "error": "TypeName"}  (class only, see _error_kind)
     """
     from orchestrator.metrics import HELIOS_STATUS_TOTAL
 
@@ -345,7 +367,7 @@ async def _read_power_status() -> Dict[str, Any]:
         _status_fail_count += 1
         _log_status_failure(e)
         HELIOS_STATUS_TOTAL.labels(result="error").inc()
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": _error_kind(e)}
 
     switch = (switch_state or {}).get("state", "unknown")
 

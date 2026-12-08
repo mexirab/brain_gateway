@@ -137,13 +137,17 @@ def init_backends(http_client: httpx.AsyncClient):
 
 
 def _resolve_api_key(value: str) -> str:
-    """Resolve API key — supports ${ENV_VAR} syntax for env var references."""
+    """Resolve API key — supports ${ENV_VAR} syntax for env var references.
+
+    Stripped: a stray space or newline makes httpx raise "Illegal header value
+    b'Bearer <the whole key> '", and that text reaches logs (config.py
+    strips the Settings keys the same way)."""
     if not value:
         return ""
     if value.startswith("${") and value.endswith("}"):
         env_name = value[2:-1]
-        return os.environ.get(env_name, "")
-    return value
+        return os.environ.get(env_name, "").strip()
+    return value.strip()
 
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ without reloading the module (the shared ``settings`` singleton stays intact).
 
 import pytest
 
+from orchestrator.tests._helpers import capture_logs
 from orchestrator.tests.fixtures_memory import make_settings
 
 
@@ -134,3 +135,69 @@ class TestVoiceThinkingConfig:
 
         assert isinstance(shared.VOICE_THINKING_ENABLED, bool)
         assert shared.VOICE_THINKING_ENABLED is settings.voice_thinking_enabled
+
+
+# ---------------------------------------------------------------------------
+# Header secrets: whitespace stripped at load, inner control characters dropped
+# ---------------------------------------------------------------------------
+# A stray space or newline makes httpx raise "Illegal header value b'Bearer
+# <the whole token> '", and that text used to reach Loki and tool results.
+
+_SECRET = "s3cr3t-T0KEN-abcdef0123456789"
+
+_HEADER__SECRETS = [
+    ("API_TOKEN", "api_token"),
+    ("HA_TOKEN", "ha_token"),
+    ("PAPERLESS_API_TOKEN", "paperless_api_token"),
+    ("GRIST_API_KEY", "grist_api_key"),
+    ("MODEL_API_KEY", "model_api_key"),
+    ("FALLBACK_MODEL_API_KEY", "fallback_model_api_key"),
+    ("TTS_API_KEY", "tts_api_key"),
+    ("RESEARCH_CONTEXT7_API_KEY", "research_context7_api_key"),
+]
+
+
+@pytest.mark.parametrize("env_name, field", _HEADER__SECRETS, ids=[f for _, f in _HEADER__SECRETS])
+@pytest.mark.parametrize(
+    "raw",
+    [f"{_SECRET} ", f"{_SECRET}\n", f"{_SECRET}\r", f"  {_SECRET}\t"],
+    ids=["space", "newline", "cr", "both-ends"],
+)
+def test_header_secret_is_stripped_at_load(env_name, field, raw):
+    assert getattr(make_settings(**{env_name: raw}), field) == _SECRET
+
+
+@pytest.mark.parametrize("env_name, field", _HEADER__SECRETS, ids=[f for _, f in _HEADER__SECRETS])
+# (No NUL case: an environment variable can't hold one.)
+@pytest.mark.parametrize("bad", ["\n", "\x1b", "\x7f"], ids=["newline", "esc", "del"])
+def test_header_secret_with_an_inner_control_character_is_dropped(env_name, field, bad):
+    # httpx would reject it on every request, and its error escapes the
+    # character, so redaction couldn't match the value: fail closed instead.
+    half = len(_SECRET) // 2
+    with capture_logs("orchestrator.config") as cap:
+        loaded = make_settings(**{env_name: f"{_SECRET[:half]}{bad}{_SECRET[half:]}"})
+    assert getattr(loaded, field) == ""
+    assert env_name in cap.text
+    assert _SECRET[:half] not in cap.text and _SECRET[half:] not in cap.text
+
+
+@pytest.mark.parametrize(
+    "value, env, expected",
+    [
+        pytest.param(f" {_SECRET}\n", {}, _SECRET, id="literal"),
+        pytest.param("${ZZ_PROBE_KEY}", {"ZZ_PROBE_KEY": f"{_SECRET} "}, _SECRET, id="env-reference"),
+        pytest.param("${ZZ_PROBE_KEY}", {}, "", id="env-unset"),
+    ],
+)
+def test_yaml_api_keys_are_stripped(monkeypatch, value, env, expected):
+    from orchestrator.shared import _resolve_api_key
+
+    monkeypatch.delenv("ZZ_PROBE_KEY", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert _resolve_api_key(value) == expected
+
+
+def test_passwords_keep_their_whitespace():
+    # A password's whitespace may be intentional: only header tokens are stripped.
+    assert make_settings(CALDAV_PASSWORD=" pass word ").caldav_password == " pass word "
