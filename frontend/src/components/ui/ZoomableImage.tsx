@@ -122,12 +122,21 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
       const r = frame.getBoundingClientRect();
       return { px: clientX - r.left - r.width / 2, py: clientY - r.top - r.height / 2 };
     };
+    // A trackpad sends a stream of events: follow it without easing, like a
+    // finger, until it goes quiet.
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const streaming = () => {
+      setMoving(true);
+      clearTimeout(idle);
+      idle = setTimeout(() => setMoving(false), 120);
+    };
     const onWheel = (e: WheelEvent) => {
       const v = viewRef.current;
       const { w, h } = size();
       if (e.ctrlKey) {
         // A trackpad pinch (Chrome, Firefox) or ctrl + wheel: zoom here.
         e.preventDefault();
+        streaming();
         const { px, py } = around(e.clientX, e.clientY);
         // One mouse-wheel notch (~100) is capped to about 1.6×; a pinch's small deltas pass as they are.
         const delta = Math.max(-50, Math.min(50, e.deltaY));
@@ -135,25 +144,31 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
       } else if (v.s > MIN_SCALE) {
         // Zoomed: scrolling looks around. At 1× the dialog scrolls as usual.
         e.preventDefault();
+        streaming();
         setView(clampView({ s: v.s, x: v.x - e.deltaX, y: v.y - e.deltaY }, w, h));
       }
     };
     // Safari on a Mac sends a trackpad pinch as gesture events, not ctrl +
     // wheel. iOS sends them for a two-finger touch too, but that pinch is
     // already handled with pointers, so only a pinch with no pointer down.
-    let gestureStart = 1;
+    // Step by step (each change against the last), so a pinch whose pointers
+    // went away halfway never multiplies a stale start.
+    let lastScale = 1;
     const onGestureStart = (e: Event) => {
-      if (pointers.current.size > 0) return;
-      e.preventDefault();
-      gestureStart = viewRef.current.s;
+      lastScale = 1;
+      if (pointers.current.size === 0) e.preventDefault();
     };
     const onGestureChange = (e: Event) => {
+      const g = e as SafariGesture;
+      const step = lastScale > 0 && g.scale > 0 ? g.scale / lastScale : 1;
+      lastScale = g.scale;
       if (pointers.current.size > 0) return;
       e.preventDefault();
-      const g = e as SafariGesture;
+      streaming();
+      const v = viewRef.current;
       const { w, h } = size();
       const { px, py } = around(g.clientX, g.clientY);
-      setView(zoomAt(viewRef.current, gestureStart * g.scale, px, py, w, h));
+      setView(zoomAt(v, v.s * step, px, py, w, h));
     };
     frame.addEventListener('wheel', onWheel, { passive: false });
     frame.addEventListener('gesturestart', onGestureStart);
@@ -161,7 +176,9 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
     // A turned phone or a resized window: keep the pan inside the new edges.
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       const { w, h } = size();
-      setView(clampView(viewRef.current, w, h));
+      const v = viewRef.current;
+      const next = clampView(v, w, h);
+      if (next.s !== v.s || next.x !== v.x || next.y !== v.y) setView(next);
     });
     resize?.observe(frame);
     return () => {
@@ -169,6 +186,7 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
       frame.removeEventListener('gesturestart', onGestureStart);
       frame.removeEventListener('gesturechange', onGestureChange);
       resize?.disconnect();
+      clearTimeout(idle);
     };
     // setView only writes a ref and a state setter: the listeners never need re-binding.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -180,7 +198,9 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Only a plain left press: a Mac's ctrl + click opens the context menu and
+    // often never sends its pointerup.
+    if (e.pointerType === 'mouse' && (e.button !== 0 || e.ctrlKey)) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const p = { x: e.clientX, y: e.clientY };
     pointers.current.set(e.pointerId, p);
@@ -198,6 +218,13 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
     const prev = pointers.current.get(e.pointerId);
     const g = gesture.current;
     if (!prev || !g) return;
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      // The button came up where we didn't hear it: the drag is over.
+      pointers.current.delete(e.pointerId);
+      gesture.current = null;
+      setMoving(false);
+      return;
+    }
     const p = { x: e.clientX, y: e.clientY };
     pointers.current.set(e.pointerId, p);
     if (pointers.current.size >= 2) {
@@ -266,7 +293,9 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
   const cursor = !zoomed ? 'cursor-zoom-in' : moving ? 'cursor-grabbing' : 'cursor-grab';
   // aria-disabled, not disabled: a button that greys out while focused keeps
   // its focus (a disabled one drops it). Pressed at a limit, it does nothing.
-  const btn = 'min-h-[44px] min-w-[44px] aria-disabled:opacity-50 aria-disabled:cursor-default';
+  const btn =
+    'min-h-[44px] min-w-[44px] aria-disabled:opacity-50 aria-disabled:cursor-default ' +
+    'aria-disabled:hover:bg-transparent aria-disabled:hover:text-content-secondary';
 
   return (
     <div>
@@ -279,7 +308,8 @@ export function ZoomableImage({ src, alt, className = '' }: Props) {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
-        onLostPointerCapture={onPointerEnd}
+        // The frame's own capture only: the picture inside never holds one.
+        onLostPointerCapture={(e) => e.target === e.currentTarget && onPointerEnd(e)}
         onKeyDown={onKeyDown}
         className={`isolate mx-auto w-fit max-w-full overflow-hidden rounded-lg touch-none select-none ${cursor} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50`}
       >

@@ -187,6 +187,46 @@ describe('ZoomableImage', () => {
     expect(pct()).toBe('250%');
   });
 
+  it('follows a Safari trackpad pinch step by step, but never while a finger is down', () => {
+    const { frame } = renderImage();
+    const gesture = (type: string, scale: number) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(e, { scale, clientX: 200, clientY: 150 });
+      act(() => {
+        frame.dispatchEvent(e);
+      });
+      return e;
+    };
+    gesture('gesturestart', 1);
+    expect(gesture('gesturechange', 2).defaultPrevented).toBe(true);
+    expect(pct()).toBe('200%');
+    gesture('gesturechange', 3); // 3 / 2 = 1.5× more
+    expect(pct()).toBe('300%');
+    // iOS sends gesture events for a two-finger touch too: the pointers drive that pinch.
+    fireEvent.pointerDown(frame, { pointerId: 1, clientX: 150, clientY: 150, pointerType: 'touch' });
+    gesture('gesturestart', 1);
+    expect(gesture('gesturechange', 2).defaultPrevented).toBe(false);
+    expect(pct()).toBe('300%');
+  });
+
+  it('ends a mouse drag whose button came up unheard', () => {
+    const { frame, img } = renderImage();
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    fireEvent.pointerDown(frame, { pointerId: 1, clientX: 200, clientY: 150, button: 0, buttons: 1, pointerType: 'mouse' });
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 240, clientY: 150, buttons: 1, pointerType: 'mouse' });
+    expect(img.style.transform).toBe('translate3d(40px, 0px, 0) scale(1.5)');
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 200, clientY: 150, buttons: 0, pointerType: 'mouse' });
+    fireEvent.pointerMove(frame, { pointerId: 1, clientX: 160, clientY: 150, buttons: 0, pointerType: 'mouse' });
+    expect(img.style.transform).toBe('translate3d(40px, 0px, 0) scale(1.5)');
+  });
+
+  it('ignores a right click and a ctrl + click', () => {
+    const { frame } = renderImage();
+    fireEvent.pointerDown(frame, { pointerId: 3, clientX: 300, clientY: 150, button: 0, ctrlKey: true, pointerType: 'mouse' });
+    fireEvent.pointerUp(frame, { pointerId: 3, clientX: 300, clientY: 150, button: 0, ctrlKey: true, pointerType: 'mouse' });
+    expect(pct()).toBe('100%');
+  });
+
   it('ignores a right click', () => {
     const { frame } = renderImage();
     fireEvent.pointerDown(frame, { pointerId: 1, clientX: 300, clientY: 150, button: 2, pointerType: 'mouse' });
