@@ -73,6 +73,19 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
+def exc_where(exc: BaseException) -> str:
+    """``file.py:line in func`` of the innermost frame: where an exception was
+    raised, never its message (exception text can carry user content or a
+    secret). Safe to log in place of ``exc_info``."""
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is None:
+        return "?"
+    code = tb.tb_frame.f_code
+    return f"{code.co_filename.rsplit('/', 1)[-1]}:{tb.tb_lineno} in {code.co_name}"
+
+
 def content_shape(text: Any) -> str:
     """Coarse, content-free description of model output for diagnostics:
     what it *looks like*, never what it says (safe to log)."""

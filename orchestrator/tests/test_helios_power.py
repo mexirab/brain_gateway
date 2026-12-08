@@ -41,7 +41,7 @@ from orchestrator.metrics import (
     HELIOS_STATUS_TOTAL,
     HELIOS_WAKE_TOTAL,
 )
-from orchestrator.tests._helpers import REPO_ROOT, metric_value
+from orchestrator.tests._helpers import REPO_ROOT, capture_logs, metric_value
 from orchestrator.tool_definitions import get_all_tools
 from orchestrator.tool_handlers import _reg_helios_power
 
@@ -930,3 +930,61 @@ async def test_tool_handler_reply(target, result, args, needles):
         out = (await _reg_helios_power(args)).lower()
     for needle in needles:
         assert needle in out
+
+
+# ---------------------------------------------------------------------------
+# Error text is the class only (a malformed HA_TOKEN's error quotes the token)
+# ---------------------------------------------------------------------------
+
+SECRET = "s3cr3t-T0KEN-abcdef0123456789"
+# What httpx/h11 raise for a header value with trailing whitespace.
+LEAKY_EXC = httpx.LocalProtocolError(f"Illegal header value b'Bearer {SECRET} '")
+
+
+async def test_helios_wake_and_sleep_never_echo_exception_text(helios_on):
+    with capture_logs("orchestrator.helios_power") as cap, respx.mock(base_url=_HA_URL) as mock:
+        mock.post("/api/services/switch/turn_on").mock(side_effect=LEAKY_EXC)
+        mock.post("/api/services/switch/turn_off").mock(side_effect=LEAKY_EXC)
+        with patch.object(helios_power, "_coder_using_brain", AsyncMock(return_value=False)):
+            woke = await wake_helios()
+            slept = await sleep_helios()
+
+    assert woke == {"ok": False, "error": "LocalProtocolError"}
+    assert slept == {"ok": False, "error": "LocalProtocolError"}
+    assert SECRET not in cap.text
+    assert "LocalProtocolError" in cap.text  # still diagnosable
+
+
+async def test_helios_status_failures_never_log_exception_text(helios_on):
+    # Plug ON at the last read, then enough failures to hit every log level
+    # _log_status_failure uses (INFO/WARNING first, DEBUG repeats, WARNING escalation).
+    with respx.mock(base_url=_HA_URL) as mock:
+        mock.get(f"/api/states/{_SWITCH}").mock(return_value=Response(200, json={"state": "on"}))
+        mock.get(f"/api/states/{_SENSOR}").mock(return_value=Response(200, json={"state": "200"}))
+        assert (await helios_power_status())["ok"] is True
+
+    with capture_logs("orchestrator.helios_power") as cap, respx.mock(base_url=_HA_URL) as mock:
+        mock.get(f"/api/states/{_SWITCH}").mock(side_effect=LEAKY_EXC)
+        results = [await helios_power_status() for _ in range(helios_power._UNEXPECTED_FAILURE_POLLS)]
+
+    assert all(r == {"ok": False, "error": "LocalProtocolError"} for r in results)
+    assert SECRET not in cap.text
+    assert any(r.levelno == logging.WARNING for r in cap.records)
+
+
+async def test_helios_http_error_keeps_the_status_code(helios_on):
+    with respx.mock(base_url=_HA_URL) as mock:
+        mock.post("/api/services/switch/turn_on").mock(return_value=Response(401, text=f"bad token {SECRET}"))
+        result = await wake_helios()
+    assert result == {"ok": False, "error": "HTTPStatusError (HTTP 401 Unauthorized)"}
+
+
+@pytest.mark.parametrize("action", ["wake", "sleep", "status"])
+async def test_helios_tool_text_never_carries_the_token(helios_on, action):
+    with respx.mock(base_url=_HA_URL, assert_all_called=False) as mock:
+        mock.post(url__regex=r"/api/services/switch/turn_(on|off)").mock(side_effect=LEAKY_EXC)
+        mock.get(url__regex=r"/api/states/.*").mock(side_effect=LEAKY_EXC)
+        with patch.object(helios_power, "_coder_using_brain", AsyncMock(return_value=False)):
+            out = await _reg_helios_power({"action": action})
+    assert SECRET not in out
+    assert "LocalProtocolError" in out

@@ -300,6 +300,8 @@ HA Companion push is optional and enabled by the profile's `notifications.mobile
 
 A few essential vars that always need to be set. These are usually defined in `.env` at the repo root:
 
+Secrets sent in a request header (`API_TOKEN`, `HA_TOKEN`, `MODEL_API_KEY`, `FALLBACK_MODEL_API_KEY`, `TTS_API_KEY`, `PAPERLESS_API_TOKEN`, `GRIST_API_KEY`, `RESEARCH_CONTEXT7_API_KEY`, and YAML `api_key: "${VAR}"` values) lose surrounding whitespace at load. One with a control character inside is ignored, with `[CONFIG] <VAR> contains a control character; ignoring it.` at ERROR (an empty `API_TOKEN` stops the orchestrator starting). Passwords are taken as written.
+
 | Variable | Purpose |
 |----------|---------|
 | `HA_TOKEN` | Home Assistant long-lived access token |

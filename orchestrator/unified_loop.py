@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from orchestrator import shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
 from orchestrator.llm_backend import thinking_off_kwargs
-from orchestrator.log_config import content_shape
+from orchestrator.log_config import content_shape, exc_where
 from orchestrator.metrics import (
     CHAT_STREAM_OUTCOME,
     EMPTY_REPLY_TOTAL,
@@ -1204,7 +1204,8 @@ async def run_unified_tool_loop(
                     try:
                         await execute_tool("selfcare_log", auto_action)
                     except Exception as e:
-                        logger.warning("[%s] Auto selfcare_log failed: %s", label, e)
+                        # Class + location only: exception text can quote the user's words or a secret.
+                        logger.warning("[%s] Auto selfcare_log failed: %s at %s", label, type(e).__name__, exc_where(e))
 
             return await _finalize(result, already_streamed=streamed_this_round)
 
@@ -1336,7 +1337,9 @@ async def run_unified_tool_loop(
             try:
                 result = await execute_tool(tool_name, arguments)
             except Exception as e:
-                logger.error("[%s] Tool %s failed: %s", label, tool_name, e, exc_info=True)
+                # Class + location, no exc_info: exception text (and a traceback's
+                # last line, which repeats it) can quote the user's words or a secret.
+                logger.error("[%s] Tool %s failed: %s at %s", label, tool_name, type(e).__name__, exc_where(e))
                 result = f"The {tool_name} tool encountered an error. Please try again."
             finally:
                 shared.voice_turn_var.reset(voice_token)

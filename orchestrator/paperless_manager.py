@@ -73,7 +73,7 @@ async def upload_file(
       {"success": True, "task_id": "...", "latency_ms": ...}
       {"success": False, "skipped": True, "reason": "disabled|missing_*"}
       {"success": False, "status_code": int, "body": "..."}
-      {"success": False, "error": "TypeName: msg"}
+      {"success": False, "error": "TypeName"}  (class only, never the message)
 
     Never raises. Every exit path increments PAPERLESS_UPLOAD_TOTAL exactly
     once — the invariant that makes Grafana honest. The `reason` label
@@ -170,18 +170,21 @@ async def upload_file(
             "status_code": resp.status_code,
             "body": body_snippet,
         }
+    # Class names only, never str(e): a malformed PAPERLESS_API_TOKEN (stray
+    # space or newline) makes httpx raise "Illegal header value b'Token <the
+    # whole token> '", and this text reaches Loki, check_system and the model.
     except httpx.TimeoutException as e:
         PAPERLESS_UPLOAD_TOTAL.labels(result="fail", reason="timeout").inc()
-        logger.error(f"[PAPERLESS] Upload timed out: {e}")
-        return {"success": False, "error": f"TimeoutException: {e}"}
+        logger.error("[PAPERLESS] Upload timed out: %s", type(e).__name__)
+        return {"success": False, "error": type(e).__name__}
     except httpx.ConnectError as e:
         PAPERLESS_UPLOAD_TOTAL.labels(result="fail", reason="connect_error").inc()
-        logger.error(f"[PAPERLESS] Upload connect failed: {e}")
-        return {"success": False, "error": f"ConnectError: {e}"}
+        logger.error("[PAPERLESS] Upload connect failed: %s", type(e).__name__)
+        return {"success": False, "error": type(e).__name__}
     except Exception as e:
         PAPERLESS_UPLOAD_TOTAL.labels(result="fail", reason="other").inc()
-        logger.error(f"[PAPERLESS] Upload failed: {type(e).__name__}: {e}")
-        return {"success": False, "error": f"{type(e).__name__}: {e}"}
+        logger.error("[PAPERLESS] Upload failed: %s", type(e).__name__)
+        return {"success": False, "error": type(e).__name__}
 
 
 # -- Read side (paperless_search / paperless_read) ---------------------------
