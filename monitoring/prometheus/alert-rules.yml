@@ -396,14 +396,40 @@ groups:
       # in the 30 days before 2026-10-27. Helios only: Jupiter's experiment 5080 is
       # filled on purpose (llama.cpp auto-fit leaves ~1 GiB), and its voice 5080 has
       # TTSGPUMemoryLow.
+      # The brain's card only (since 2026-12-08): GPU1, the RTX PRO 5000, runs ComfyUI
+      # for make_media (tts/comfyui-helios.service), and ComfyUI keeps models cached on
+      # its card on purpose, so "nearly full" there is normal. The 5090 is picked by the
+      # exporter's `name` label (nvidia_smi_gpu_info), never by UUID; a name that stops
+      # matching is HeliosBrainGPUUnmatched. A rollback to a two-GPU brain unit
+      # (tts/llama-server-primary-qwen4-q8.service) is watched on the 5090 only.
       - alert: HighVRAMUsage
-        expr: nvidia_smi_memory_total_bytes{node="helios"} - nvidia_smi_memory_used_bytes{node="helios"} < 2^30
+        expr: |
+          (
+            (nvidia_smi_memory_total_bytes{node="helios"} - nvidia_smi_memory_used_bytes{node="helios"})
+              and on(uuid) nvidia_smi_gpu_info{node="helios", name=~".*RTX 5090.*"}
+          ) < 2^30
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "Under 1 GiB VRAM free on a Helios GPU ({{ $value | humanize1024 }}B left)"
-          description: "Helios GPU {{ $labels.uuid }} has {{ $value | humanize1024 }}B of VRAM free. GPU0 (RTX 5090) carries the brain alone and GPU1 (RTX PRO 5000) is kept free (the TTS runs on Jupiter); on GPU0 a vision call or a very long prompt can fail to allocate and abort llama-server. Run `nvidia-smi` on Helios. If anything other than llama-server is on GPU0, stop it; don't start voxcpm-tts on Helios (the live voice is on Jupiter). If it is the brain itself, `sudo systemctl restart llama-server-primary` returns its pool memory."
+          summary: "Under 1 GiB VRAM free on the brain's GPU (Helios RTX 5090, {{ $value | humanize1024 }}B left)"
+          description: "Helios's RTX 5090 (GPU0) has {{ $value | humanize1024 }}B of VRAM free. It carries the brain alone, so a vision call or a very long prompt can fail to allocate and abort llama-server. GPU1 (RTX PRO 5000) holds ComfyUI for pictures/videos and isn't watched here. Run `nvidia-smi` on Helios. If anything other than llama-server is on GPU0, stop it (ComfyUI's unit can't open GPU0; don't start voxcpm-tts on Helios, the live voice is on Jupiter). If it is the brain itself, `sudo systemctl restart llama-server-primary` returns its pool memory."
+
+      # HighVRAMUsage and BrainOnCPU find the brain's card by the exporter's GPU name.
+      # Helios exporting GPUs but none named RTX 5090 (card swapped, the driver renamed
+      # it) would leave HighVRAMUsage silently unable to fire. Gated on Helios exporting
+      # anything, so a sleeping Helios is quiet.
+      - alert: HeliosBrainGPUUnmatched
+        expr: |
+          count(nvidia_smi_gpu_info{node="helios"}) > 0
+          unless on() count(nvidia_smi_gpu_info{node="helios", name=~".*RTX 5090.*"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+          node: helios
+        annotations:
+          summary: "Prometheus can't tell which Helios GPU is the brain's"
+          description: "Helios exports GPU metrics but no card is named like an RTX 5090, so HighVRAMUsage can't fire and BrainOnCPU's GPU check sees no card. See the names with `curl -s http://10.0.0.195:9400/metrics | grep nvidia_smi_gpu_info` (or `nvidia-smi -L` on Helios). If the brain moved to another card, update the name=~\".*RTX 5090.*\" matcher in both rules in monitoring/prometheus/alert-rules.yml."
 
       # Jess's voice card: one of Jupiter's two identical RTX 5080s (15.9 GiB). It should hold
       # only VoxCPM2: ~7.4 GiB fresh, ~9.3-9.7 GiB after a week of ordinary texts on Helios,
@@ -1383,10 +1409,12 @@ groups:
       # 10-15 incident, where a CPU-bound brain produced only 7 tokens in 10 min
       # before chat timed out. Backtest 2026-10-03..17 (27B on GPU0 alone): the only
       # 10-min windows under 60 tok/s were that incident (6.8) and its restart (58).
-      # The `unless` clause: a brain really on GPU holds > 50 % of a card (Unbound on
-      # the 5090 alone at 64K: ~77 %; the two-GPU rollbacks 55-90 %), so a slow
-      # window while either Helios GPU is >50 % full is contention (the TTS on GPU1 until
-      # it moved to Jupiter, or a very deep context), not CPU fallback.
+      # The `unless` clause: a brain really on GPU holds > 50 % of its card (Unbound on
+      # the 5090 alone at 64K: ~77 %; the two-GPU rollbacks 55-90 % of each), so a slow
+      # window while the 5090 is >50 % full is contention (a very deep context), not CPU
+      # fallback. The 5090 only: GPU1 runs ComfyUI since 2026-12-08 and fills up while
+      # it renders, which says nothing about where the brain is (picked by the exporter's
+      # `name` label, like HighVRAMUsage).
       # When the driver is broken the nvidia_smi series are absent, the `unless` matches
       # nothing, and the alert still fires.
       # HeliosGpuDriverBroken below fires hours earlier, without traffic.
@@ -1397,14 +1425,19 @@ groups:
               / rate(llamacpp:tokens_predicted_seconds_total{job="llama-primary"}[15m])
           ) < 30
           and increase(llamacpp:tokens_predicted_total{job="llama-primary"}[15m]) >= 1
-          unless on() (max(nvidia_smi_memory_used_bytes{node="helios"} / nvidia_smi_memory_total_bytes{node="helios"}) > 0.5)
+          unless on() (
+            max(
+              (nvidia_smi_memory_used_bytes{node="helios"} / nvidia_smi_memory_total_bytes{node="helios"})
+                and on(uuid) nvidia_smi_gpu_info{node="helios", name=~".*RTX 5090.*"}
+            ) > 0.5
+          )
         for: 2m
         labels:
           severity: warning
           node: helios
         annotations:
           summary: "Jess's brain is generating at {{ $value | printf \"%.0f\" }} tok/s — likely on CPU"
-          description: "Mean decode speed over 15 min is far below the ~200+ tok/s the brain does on Helios's RTX 5090, and no Helios GPU is more than half full. Check `nvidia-smi` and `journalctl -u llama-server-primary -b | grep -i cuda` on Helios; a driver/library mismatch is fixed by a reboot."
+          description: "Mean decode speed over 15 min is far below the ~200+ tok/s the brain does on Helios's RTX 5090, and the 5090 isn't even half full. Check `nvidia-smi` and `journalctl -u llama-server-primary -b | grep -i cuda` on Helios; a driver/library mismatch is fixed by a reboot."
 
       # llama-server runs with --api-key-file (2026-10-27). A key mismatch looks
       # exactly like "Helios asleep" to every probe, so it needs its own signals.

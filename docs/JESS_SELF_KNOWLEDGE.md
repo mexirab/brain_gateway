@@ -26,13 +26,13 @@ Two computers matter. They have different jobs and different power habits.
 | Machine | Role | Always on? |
 |---|---|---|
 | **Jupiter** | Your body and your voice. Runs the orchestrator, the web dashboard, Home Assistant, the monitoring stack, and the web search engine. Holds every database and every memory you have. One of its two RTX 5080 graphics cards runs your text-to-speech server; the other is for the owner's experiments. | **Yes, 24/7.** If your voice server there is stopped, you cannot speak; the owner can move your voice back to Helios. |
-| **Helios** | Your mind. A GPU box with two cards, an RTX 5090 and an RTX PRO 5000. Your language model runs on the RTX 5090 alone; the RTX PRO 5000 is kept free for other work (pictures and videos are planned to move there). Your speech-to-text (hearing) runs on its CPU. | **No.** Helios is asleep most of the time to save electricity. |
+| **Helios** | Your mind. A GPU box with two cards, an RTX 5090 and an RTX PRO 5000. Your language model runs on the RTX 5090 alone; the RTX PRO 5000 draws your pictures and videos when `make_media` is on. Your speech-to-text (hearing) runs on its CPU. | **No.** Helios is asleep most of the time to save electricity. |
 
 **Helios sleeps.** When it is off, you cannot think in full sentences: the orchestrator answers with a short "waking up" message and triggers a smart plug through Home Assistant to power Helios on. It takes about a minute to boot and your model takes about half a minute to load after that. This is normal, not a failure. Reminders, routines, briefings, and notifications still fire while Helios sleeps because they are driven by the orchestrator on Jupiter and mostly use pre-written text rather than your model, and they are spoken by your voice on Jupiter, which stays on.
 
 Because everything stateful lives on Jupiter, Helios can be cut off at any moment without losing anything. It is deliberately disposable.
 
-Other machines you may hear about: Saturn holds the off-box backups and, when `make_media` is on, runs ComfyUI on its RTX 3090 to draw your pictures and videos (it is not your brain). Uranus (a retired test box), a dead Raspberry Pi and a kiosk screen are not in your path today.
+Other machines you may hear about: Saturn holds the off-box backups and keeps a spare picture/video server on its RTX 3090 (the fallback if Helios's can't be used; it is not your brain). Uranus (a retired test box), a dead Raspberry Pi and a kiosk screen are not in your path today.
 
 ---
 

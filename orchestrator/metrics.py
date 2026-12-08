@@ -899,7 +899,8 @@ HELIOS_WAKE_TOTAL = Counter(
 HELIOS_SLEEP_TOTAL = Counter(
     "bgw_helios_sleep_total",
     "Helios power-cut (plug turn_off) attempts via Home Assistant",
-    # result: ok | disabled | error | refused (a coder session/job is using the brain)
+    # result: ok | disabled | error | refused (a coder session/job is using the brain,
+    # or a make_media job is queued or starting on Helios's ComfyUI)
     ["result"],
 )
 
@@ -2109,15 +2110,17 @@ INBOX_RESOLVED_TOTAL.labels(kind="media", resolution="dismissed", via="dashboard
 # kind: picture | video
 # outcome: started | done | timeout (past its deadline on the ComfyUI box) |
 #   lost (ComfyUI forgot it: restarted) | error (ComfyUI reported an error) |
-#   bad_file (no / oversized / wrong-type output) | unreachable (couldn't queue) |
-#   rejected (ComfyUI refused the graph, e.g. a model file named in .env is missing)
+#   bad_file (no / oversized / wrong-type output) | box_off (Helios switched off
+#   mid-job) | unreachable (couldn't queue) | waking (Helios was off: wake sent,
+#   nothing queued) | rejected (ComfyUI refused the graph, e.g. a model file
+#   named in .env is missing)
 MEDIA_JOBS_TOTAL = Counter(
     "bgw_media_jobs_total",
     "make_media jobs by outcome",
     # kind: picture | video (unknown: a bad kind argument)
     # outcome: started | done                      (a job)
-    #          timeout | lost | error | bad_file    (a started job that failed)
-    #          unreachable | rejected | rejected_models   (ComfyUI didn't take it)
+    #          timeout | lost | error | bad_file | box_off   (a started job that failed)
+    #          unreachable | waking | rejected | rejected_models   (ComfyUI didn't take it)
     #          busy | no_photo | unsafe | invalid | off   (refused before asking ComfyUI)
     ["kind", "outcome"],
 )
@@ -2129,7 +2132,9 @@ for _k in ("picture", "video"):
         "lost",
         "error",
         "bad_file",
+        "box_off",
         "unreachable",
+        "waking",
         "rejected",
         "rejected_models",
         "busy",

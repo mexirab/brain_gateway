@@ -1221,15 +1221,16 @@ async def helios_wake():
 async def helios_sleep():
     """Power Helios off (smart-plug turn_off via HA — a hard cut). Bearer-gated.
 
-    Returns 409 when the feature is disabled or a coder session/job is using
-    the brain (coder_gate), 502 on an HA error.
+    Returns 409 when the feature is disabled, a coder session/job is using
+    the brain (coder_gate) or a make_media job is running on Helios, 502 on
+    an HA error.
     """
     from orchestrator.helios_power import sleep_helios
 
     result = await sleep_helios()
     if result.get("ok"):
         return JSONResponse(result, status_code=200)
-    status_code = 409 if result.get("skipped") in ("disabled", "coder_active") else 502
+    status_code = 409 if result.get("skipped") in ("disabled", "coder_active", "media_active") else 502
     return JSONResponse(result, status_code=status_code)
 
 

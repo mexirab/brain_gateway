@@ -112,7 +112,9 @@ class ServiceRegistry:
             # Only when make_media is on: the box isn't part of Jess otherwise.
             # Checked at startup only (bgw_service_healthy is that snapshot,
             # not a live signal) and informational: make_media stays in the
-            # schema while the box is off, and start() answers "unreachable".
+            # schema while the box is off. On Helios (power-tiered, asleep most
+            # of the time) "down" at startup is the normal state, like the
+            # brain's: start() wakes it ("waking") or answers "unreachable".
             "comfyui": ServiceInfo(
                 name="ComfyUI (pictures + videos)",
                 url=settings.comfyui_url if settings.comfyui_enabled else "",

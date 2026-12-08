@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B-Unbound on the RTX 5090 alone (2026-12-08) — the live brain
 
 **Outcome:** on 2026-12-08 Jess's brain moved from the uncensored Qwen4-35B-A3B Q8_0, split across both Helios GPUs at 262K, to **Qwen4-35B-A3B-Unbound by nokeep, Q4_K_M, on the RTX 5090 alone at 64K**.
-- The point is the **RTX PRO 5000 (GPU1) is free**. The plan is to move picture/video work (ComfyUI, today on Saturn's RTX 3090) there.
+- The point is the **RTX PRO 5000 (GPU1) is free**. Picture/video work (ComfyUI for `make_media`) moved there from Saturn's RTX 3090 the same day (`tts/comfyui-helios.service`, `docs/PICTURES_AND_VIDEOS.md`).
 - Same engine (llama.cpp v1.1.1), same chat template family, same flags apart from the GPU placement, the context and the weights.
 - The Jess-level A/B was **not** run before the cutover (owner's call). Only the smoke checks below. See Known gaps.
 
@@ -76,7 +76,7 @@ The brain journal on Helios (2026-10-02 → 2026-12-08, 4,660 requests; it logs 
 
 ## Rollback
 
-`tts/llama-server-primary-qwen4-q8.service` header (~1 min): restore `llama-server-primary.service.qwen4-q8.bak`, `daemon-reload`, restart. It takes GPU1 back, so stop anything else on GPU1 first. Optionally set the three `.env` names back. Older rollbacks: Flash-Next, 27B (their unit headers).
+`tts/llama-server-primary-qwen4-q8.service` header (~1 min): restore `llama-server-primary.service.qwen4-q8.bak`, `daemon-reload`, restart. It takes GPU1 back, so stop ComfyUI there first (`sudo systemctl disable --now comfyui`; make_media back to Saturn: `docs/PICTURES_AND_VIDEOS.md`). Optionally set the three `.env` names back. Older rollbacks: Flash-Next, 27B (their unit headers).
 
 ## Known gaps
 
@@ -84,6 +84,6 @@ The brain journal on Helios (2026-10-02 → 2026-12-08, 4,660 requests; it logs 
 - **Stronger uncensoring.** The reply text itself has no control; medication-dose and untrusted-content rules stay soft prompt rules.
 - **MTP acceptance lower on prose** (36 % vs 50–66 %); decode is still at or above the Q8 build's.
 - **Thinking-off voice still untested** on Qwen4; `VOICE_THINKING_ENABLED=true` stays.
-- **GPU1 is free but nothing uses it yet.** ComfyUI on Helios is a separate design: Helios is off Tailscale and ComfyUI has no login, so it needs a LAN port only Jupiter can reach plus a token, and `make_media` must wake Helios first.
+- **GPU1 runs ComfyUI for `make_media`** (`tts/comfyui-helios.service`, `docs/PICTURES_AND_VIDEOS.md`). Helios is off Tailscale and ComfyUI has no login, so its port answers only Jupiter and loopback (the unit's `IPAddressAllow`), with no token or proxy, and `make_media` wakes Helios first. Rolling the brain back to the two-GPU Q8 unit means stopping ComfyUI first.
 - The Helios `voxcpm-tts` guard (`ExecStartPre` refusing next to `-c 262144`) no longer fires with this unit. That unit has **no API key** and admits the LAN, so enabling it would put an unauthenticated voice-clone endpoint on the LAN. The live voice stays on Jupiter; keep `voxcpm-tts` disabled on Helios (owner option: `sudo systemctl mask voxcpm-tts qwen-tts`, unmask for a deliberate rollback).
 - **64K and no history budget:** the dashboard resends the whole conversation and nothing trims it. Over 64K, llama-server refuses the prompt; the turn fails as a generic `tool_loop_failed` (the fallback hits the same server). Real traffic: p99 ≤ 25K. Never "fix" this with `--context-shift`.

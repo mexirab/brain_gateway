@@ -206,6 +206,43 @@ class TestSleepHelios:
         assert json.loads(route.calls[0].request.content) == {"entity_id": _SWITCH}
         assert metric_value(HELIOS_SLEEP_TOTAL, result="ok") == before + 1
 
+    async def test_refused_while_a_picture_or_video_is_made_on_helios(self, helios_on, monkeypatch):
+        """A power cut empties ComfyUI's queue on GPU1 (make_media)."""
+        from orchestrator import media_maker
+
+        monkeypatch.setattr(media_maker, "busy_on_helios", lambda: True)
+        before = metric_value(HELIOS_SLEEP_TOTAL, result="refused")
+        with respx.mock(base_url=_HA_URL, assert_all_called=False) as mock:
+            route = mock.post("/api/services/switch/turn_off").mock(return_value=Response(200, json=[]))
+            result = await sleep_helios()
+        assert result["ok"] is False and result["skipped"] == "media_active"
+        assert not route.called
+        assert metric_value(HELIOS_SLEEP_TOTAL, result="refused") == before + 1
+
+    async def test_a_media_lookup_error_allows_the_sleep(self, helios_on, monkeypatch, caplog):
+        from orchestrator import media_maker
+
+        def broken():
+            raise RuntimeError("locked SECRET-CONTENT")
+
+        monkeypatch.setattr(media_maker, "busy_on_helios", broken)
+        with (
+            caplog.at_level(logging.WARNING, logger="orchestrator.helios_power"),
+            respx.mock(base_url=_HA_URL) as mock,
+        ):
+            route = mock.post("/api/services/switch/turn_off").mock(return_value=Response(200, json=[]))
+            result = await sleep_helios()
+        assert result["ok"] is True and route.called
+        assert "RuntimeError" in caplog.text and "SECRET-CONTENT" not in caplog.text
+
+    async def test_sleep_route_409s_while_media_is_active(self, helios_on, monkeypatch):
+        async def refused():
+            return {"ok": False, "skipped": "media_active", "reason": "x"}
+
+        monkeypatch.setattr(helios_power, "sleep_helios", refused)
+        response = await api_routes.helios_sleep()
+        assert response.status_code == 409
+
     async def test_error_swallowed(self, helios_on):
 
         before = metric_value(HELIOS_SLEEP_TOTAL, result="error")
@@ -865,6 +902,13 @@ class TestToolGating:
             id="wake-debounced",
         ),
         pytest.param("sleep_helios", {"ok": True, "action": "sleep"}, {"action": "sleep"}, ("cut power",), id="sleep"),
+        pytest.param(
+            "sleep_helios",
+            {"ok": False, "skipped": "media_active", "reason": "x"},
+            {"action": "sleep"},
+            ("picture or video", "won't cut its power"),
+            id="sleep-media-active",
+        ),
         pytest.param(
             "helios_power_status",
             {"ok": True, "switch": "on", "watts": 150.0, "inferred": "running"},

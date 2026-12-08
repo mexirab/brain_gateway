@@ -1680,7 +1680,7 @@ STATIC_TOOLS = [
             "description": (
                 "Make a new picture, or a short video (1-5 s), on the home image box when the user asks for one "
                 '("make me a picture of…", "draw…", "make a video of…", "animate this photo"). It runs in '
-                "the background: a picture takes about a minute, a video about 2 minutes per second. The result "
+                "the background: a picture takes about a minute, a 5-second video about 3 minutes. The result "
                 "shows up in the chat inbox. Say it's on its way; never describe it as done."
             ),
             "parameters": {

@@ -2056,6 +2056,12 @@ async def _reg_helios_power(arguments: dict) -> str:
                 "A coding session is using Helios right now, so I won't cut its power. "
                 "End the session first, or ask again once it has been idle for 15 minutes."
             )
+        if result.get("skipped") == "media_active":
+            return (
+                "A picture or video is still being made on Helios, so I won't cut its power yet "
+                "(that would lose it). Ask again once it has shown up in the chat inbox, or switch "
+                "Helios's plug off in the Home Assistant app if it can't wait."
+            )
         return f"I couldn't put Helios to sleep: {result.get('error', 'unknown error')}"
 
     # status (default)
