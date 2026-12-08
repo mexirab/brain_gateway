@@ -60,6 +60,7 @@ Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to th
   - mode-router distress tags (mental-state data — log a count)
 - Query strings on HTTP access logs (`log_config.StripQueryStringFilter` on `uvicorn.access` drops them — they carried `?search=`/`?query=` text)
 - `/api/audio/` clip/stream names (tokenless route: the name is the only secret and the clip is a spoken reply; the same filter logs `/api/audio/…`)
+- Exception text (`str(e)`, or the traceback `exc_info=True` adds, whose last line repeats it) from code that handled user input or tool args: `list.index(<word>)` puts the word in the message. Log `type(e).__name__` (`tool_registry.execute_tool` does, and `test_execute_tool_logs_error_type_not_error_text` pins it; the AST guard doesn't check exception variables)
 
 **Log instead:** `len()`, ids (`reminder_id`, Google event id, Gmail message id, `quest_id`, task id), categories, counts, dict keys. For unparseable model output, log the parser error + `log_config.content_shape(text)` (content-free: code-fence / think-block / tool-call-block / json-like / text).
 

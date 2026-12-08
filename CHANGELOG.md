@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Tool errors log the exception class, never its text (2026-12-08)
+
+Branch `fix/tool-error-log-no-exception-text`.
+
+### Why
+
+A red-team test of `make_music` showed a handler crash putting the user's words into Loki: `tool_registry.execute_tool` logged `str(e)`, and an exception's text can quote the user or the model's arguments (`list.index(<word>)` → `'<word>' is not in list`). Loki keeps 30 days and the self-audit investigator reads it, on Anthropic's API when the Claude investigator is on.
+
+### What
+
+- `execute_tool`'s two failure lines (`[TOOL] Transient error in <tool> (<service>): …`, `[TOOL] Error executing <tool>: …`) now end with the exception class. `extra=` is unchanged. The text returned to the model still carries the error, so it can correct its call.
+- New test `test_execute_tool_logs_error_type_not_error_text` (`test_no_user_content_in_logs.py`): a handler raising with "secret words" (ValueError, TransientError, ExternalServiceError) leaves no trace of them in any `tool_registry` record. A repo-wide AST rule was not added: 387 existing logger calls log a caught exception.
+- `HighToolErrorRate` runbook text and `monitoring/README.md` say the line names only the class. The observability rules list exception text as never-log.
+
+### Upgrade
+
+None.
+
+### Files
+
+`orchestrator/tool_registry.py`, `orchestrator/tool_handlers.py` (a comment), `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
 ## [Unreleased] — Error-text follow-ups: HA failure reasons, class-only Telegram errors, withheld-line counter (2026-12-08)
 
 Branch `fix/error-text-followups`. Follows the entry below (PR #224).
