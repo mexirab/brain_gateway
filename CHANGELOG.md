@@ -26,6 +26,31 @@ None.
 
 `orchestrator/tool_registry.py`, `orchestrator/tool_handlers.py` (a comment), `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
 
+## [Unreleased] — Play highlighted chat text aloud (2026-12-08)
+
+Branch `feat/speak-selection`. Frontend only.
+
+### Why
+
+When a long spoken reply stops at "The rest is on screen." (2000-char budget) or gets paused, the owner wanted to highlight where it left off and have Jess read from there, and to replay any highlighted part.
+
+### What
+
+- Highlighting text in a finished Jess reply in `/chat` shows a bar above the message box: **Play selection** (the highlight, widened to whole words) and **Play from here** (to the end of that reply). Same TTS path and 2000-char budget as the replay button; buttons disabled while that reply's speech is still starting, or when the text has nothing speakable.
+- A start inside a code block or a markdown link no longer silences the rest of the reply.
+- A bubble's "tap to retry / replay" now repeats what was asked for (the selection), not always the whole reply.
+- The bar survives the iOS habit of clearing the highlight on a tap on the bar; closes on a tap elsewhere, Escape, ✕, send, call or chat switch; appears after a mouse drag ends; keeps the highlighted words in view.
+- Runbook: `TTSSynthesisFailing` row notes that a full voxcpm queue (503 busy) also counts as `upstream_error`.
+- **Pending an iPhone check** (no WebKit on Jupiter): first tap on the bar plays (vs. only clearing the highlight), bar closes on a tap elsewhere after playing, smooth handle drags in a long chat.
+
+### Files
+
+`frontend/src/lib/speech-selection.ts`, `frontend/src/hooks/useSpeakableSelection.ts`, `frontend/src/components/chat/SelectionSpeakBar.tsx` (+ tests, new), `frontend/src/components/chat/MessageBubble.tsx`, `frontend/src/app/(private)/chat/page.tsx`, `docs/VOICE_AND_TTS.md`, `docs/FRONTEND.md`, `docs/JESS_QUICK_START.md`, `monitoring/README.md`.
+
+### Upgrade
+
+None: the deploy rebuilds the frontend.
+
 ## [Unreleased] — Zoom into a picture in chat (2026-12-08)
 
 Branch `feat/chat-photo-zoom`. Frontend only.

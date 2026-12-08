@@ -561,18 +561,24 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 
 **Controls:** header Stop pill while speaking; starting a recording stops playback (mic stays enabled while Jess speaks); replay button on finished assistant bubbles (not error bubbles); 44px touch targets; always-mounted sr-only aria-live region announces failures.
 
+**Play selection / Play from here** (`lib/speech-selection.ts`, `hooks/useSpeakableSelection.ts`, `components/chat/SelectionSpeakBar.tsx`): highlighting text in a finished assistant bubble shows a bar docked above the input (not floated, so it never sits under the iOS Copy / Look Up menu): a preview, **Play selection** (the highlight widened to whole words) and **Play from here** (from the start of the highlighted word to the end of that reply), both through the same `speakText()` path with the same 2000-char budget. For resuming a reply that stopped at "The rest is on screen." or was paused.
+- Text comes from the message in React state, never the DOM: the bubble keeps `{content}` as ONE text node under `data-speak-uid`, so a selection's offset there is an index into the content. A start inside a ``` block gets its opening fence back, and a start inside a `[label](url)` backs up to the `[`, so the speech cleaner doesn't drop the rest of the reply.
+- The bar stays when the highlight vanishes because of a tap ON the bar (iOS clears the highlight on any tap outside the text, sometimes before the click lands) and closes on a tap elsewhere (pointerup with no highlight; a scroll is a pointercancel and keeps it), Escape, ✕, a send, a call or a chat switch. A mouse drag shows it on release, not mid-drag. It scrolls the highlighted words back into view when it takes height from the list. Hidden during a hands-free call.
+- Buttons are disabled while that reply's speech is still `loading` (a re-tap would only queue more work on the one-job-at-a-time voice card: a started synth can't be cancelled server-side) and when the text cleans to nothing (only a URL / code / emoji).
+- A bubble's "tap to retry / replay" notice repeats what was last asked for on that bubble (a played selection stays a selection; `replayText()`, `RETRY_STATUSES`).
+
 | Status | Trigger | UI |
 |--------|---------|----|
 | `blocked` | `NotAllowedError` | "Tap to play" |
 | `asleep` | HTTP 503 (TTS unreachable — the TTS server on Jupiter is stopped; status name kept from the Helios era) | "Jess's voice is offline — tap to retry" |
-| `interrupted` | iOS paused the element (screen lock, call, Siri). Since 2026-12-08 a screen wake lock (Safari 16.4+, 5 min cap) should hold off auto-lock from the first spoken sentence to the end of the reply (pending an iPhone check; a refusal logs `[wake]` in the console); a manual lock, a refused lock, or auto-lock during a long think before the first sentence still lands here. Replay starts from the beginning | "Voice paused — tap to replay" |
+| `interrupted` | iOS paused the element (screen lock, call, Siri). Since 2026-12-08 a screen wake lock (Safari 16.4+, 5 min cap) should hold off auto-lock from the first spoken sentence to the end of the reply (pending an iPhone check; a refusal logs `[wake]` in the console); a manual lock, a refused lock, or auto-lock during a long think before the first sentence still lands here. Replay repeats what was asked for: the whole reply, or a played selection | "Voice paused — tap to replay" |
 | `error` | other failure, 30 s client timeout | error text |
 
 **Backend:** `POST /api/tts/synthesize` (`orchestrator/routes_vision.py`) — caps 1000 chars / 2000 UTF-8 bytes, status contract in `TECHNICAL_REFERENCE.md` → Voice. Success pre-pads ~150 ms WAV silence (`TTS_SILENCE_PAD_MS`, same as `/v1/audio/speech`) and calls `shared.mark_voice_activity()`, so `reminder_manager`'s voice-session gate holds house-speaker announcements while the browser speaks (reminders: speakers only, at most ~10 min; phone push is immediate — see Reminder Voice Retry).
 
 **Metrics:** `bgw_dashboard_tts_total{result}` (`ok|unreachable|timeout|upstream_error|not_configured|bad_request|too_long`, pre-initialized). `bgw_voice_tts_seconds` observes SUCCESSFUL synth only, fed by `/v1/audio/speech` and `/api/tts/synthesize` (one sample per segment; buckets extend to 15 s and 20 s). Grafana TTS Synthesis row (`brain_gateway_sre.py`): "Dashboard TTS Outcomes" (replaced "TTS Call Rate"), "TTS Sentences (24h)" (was "TTS Calls (24h)"); TTS latency panel thresholds 3 s yellow / 6 s red (per-clip median is ~2–3 s live).
 
-**Tests:** `orchestrator/tests/test_tts_synthesize_route.py`, `frontend/src/lib/speech-text.test.ts`, `frontend/src/lib/speech-queue.test.ts`, `frontend/src/hooks/useVoiceRecorder.test.tsx`, `frontend/src/components/chat/ChatInput.test.tsx`.
+**Tests:** `orchestrator/tests/test_tts_synthesize_route.py`, `frontend/src/lib/speech-text.test.ts`, `frontend/src/lib/speech-queue.test.ts`, `frontend/src/lib/speech-selection.test.ts`, `frontend/src/hooks/useVoiceRecorder.test.tsx`, `frontend/src/hooks/useSpeakableSelection.test.tsx`, `frontend/src/components/chat/ChatInput.test.tsx`, `frontend/src/components/chat/SelectionSpeakBar.test.tsx`.
 
 **Known limits:**
 - Mic button near-silence (Nov 2026: on an iPhone recordings transcribed to nothing or one word, the button silently went back to the mic icon; call mode and the server were fine): root cause not confirmed, likely an iOS change. The fix copies how call mode opens the mic, and moves the unlock off the start tap (a suspect).
@@ -583,6 +589,7 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 - TTS unreachable (the Jupiter TTS server stopped): the first sentence waits for the connect failure (typically a few seconds) before "voice is offline".
 - ElevenLabs/OpenAI TTS backends: auto-spoken replies are sent to that provider.
 - iOS behaviour: spoken replies and call mode confirmed on a real iPhone (2026-10-14); the Nov 2026 mic-button changes are tested only in jsdom (vitest), not yet on the phone.
+- Play selection / Play from here: verified in jsdom and Playwright Chromium only. Unchecked on an iPhone: whether the first tap on the bar plays or only clears the highlight (then a second tap plays), whether the bar closes on a tap elsewhere after playing, and smoothness of handle drags in a long chat (each selection change re-renders the chat page).
 
 ## Hands-free call mode
 
