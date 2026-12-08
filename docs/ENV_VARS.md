@@ -432,6 +432,7 @@ ComfyUI on a GPU box draws them (`orchestrator/media_maker.py`; runbook, model f
 | `COMFYUI_PICTURE_MODEL` | (empty) | Qwen-Image 2.1-family checkpoint in ComfyUI `models/diffusion_models`. Empty = no pictures. |
 | `COMFYUI_PICTURE_LORA` | (empty) | Optional LoRA in `models/loras`, on every picture except the content screen's safe variant. |
 | `COMFYUI_PICTURE_LORA_STRENGTH` | `1.0` | LoRA strength, clamped −5…5 (non-finite → 1.0). |
+| `COMFYUI_PROMPT_REWRITE` | `true` | Before a picture is queued, the brain rewrites the tool's prompt into the long paragraph Qwen-Image wants (`media_prompt.py`; one call, at most 30 s, re-screened; any failure keeps the original). `false` sends the tool's prompt as is. |
 | `COMFYUI_VIDEO_MODEL` | `wan2.2_ti2v_5B_fp16.safetensors` | Wan 2.2 TI2V 5B in `models/diffusion_models`. Empty = no videos. At least one of the two models must be set. |
 | `COMFYUI_MAX_PENDING` | `3` | Jobs in flight at once (1–10); one more is refused "busy". |
 | `COMFYUI_MEDIA_DIR` | `/app/data/generated_media` | Where Jess keeps finished files (`<id>.png\|mp4`). Absolute, its own folder: `/app/data` itself or a parent of it disables the feature. Not backed up. |

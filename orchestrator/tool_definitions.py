@@ -1679,7 +1679,8 @@ STATIC_TOOLS = [
             "name": "make_media",
             "description": (
                 "Make a new picture, or a short video (1-5 s), on the home image box when the user asks for one "
-                '("make me a picture of…", "draw…", "make a video of…", "animate this photo"). It runs in '
+                '("make me a picture of…", "draw…", "make a video of…", "animate this photo", "make more '
+                'pictures of my dog from this photo"). It runs in '
                 "the background: a picture takes about a minute, a 5-second video about 3 minutes. The result "
                 "shows up in the chat inbox. Say it's on its way; never describe it as done."
             ),
@@ -1692,14 +1693,19 @@ STATIC_TOOLS = [
                         "description": (
                             "Your detailed English description from the user's request, in full sentences: the "
                             "subject, how they look and what they do, the setting, the light, the style or kind of "
-                            "shot. Video: what moves and how the camera moves. From a photo: only what should "
-                            'happen. Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
+                            "shot. Video: what moves and how the camera moves. Video from a photo: only what should "
+                            'happen. Picture from a photo: who or what to keep from it ("the cat and the dog from '
+                            'the photo") and the new scene. '
+                            'Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
                         ),
                     },
                     "shape": {
                         "type": "string",
                         "enum": ["portrait", "landscape", "square"],
-                        "description": "Default portrait for people, landscape for scenes. Square is pictures only.",
+                        "description": (
+                            "Default portrait for people, landscape for scenes. Square is pictures only. From a "
+                            "photo, leave it out to keep the photo's shape (a video always keeps its orientation)."
+                        ),
                     },
                     "seconds": {
                         "type": "integer",
@@ -1709,7 +1715,10 @@ STATIC_TOOLS = [
                     },
                     "from_photo": {
                         "type": "boolean",
-                        "description": "Video only: start from the photo the user just shared in chat.",
+                        "description": (
+                            "Start from the photo the user just shared in chat: a video animates it; a picture "
+                            "puts the pets, animals or things in it in a new scene (not people: refused)."
+                        ),
                     },
                 },
                 "required": ["kind", "prompt"],

@@ -23,8 +23,10 @@ Pictures + videos (make_media).
    (Qwen-Image 2.1 for pictures, Wan 2.2 TI2V 5B for videos, node for node what
    ComfyUI's own templates run).
 2. `start()` checks the request (content screen, at most
-   `COMFYUI_MAX_PENDING` jobs at once), uploads the start photo for a video
-   from a photo, queues the graph (`POST /prompt`), writes a `media_jobs` row
+   `COMFYUI_MAX_PENDING` jobs at once; for a picture from a photo, the
+   person check below), has the brain rewrite a picture's prompt into the long
+   description Qwen-Image wants (`media_prompt.py`), uploads the start photo
+   for a video or a picture from a photo, queues the graph (`POST /prompt`), writes a `media_jobs` row
    and returns. The tool answers "Started …, about N minutes" at once; the
    chat turn doesn't wait.
 3. A watcher task polls ComfyUI. When the job is done it downloads the file,
@@ -39,7 +41,9 @@ Pictures + videos (make_media).
 
 Measured through Jess with an idle queue on Helios's RTX PRO 5000
 (2026-12-08), queue → stored: a picture 15-25 s (1536×1024 or 1024×1536, the
-first one after a restart included: the model files load in seconds); a 5 s
+first one after a restart included: the model files load in seconds), ~27 s
+from a photo (the reference is encoded too), plus the prompt rewrite before it
+(one brain call, at most 30 s); a 5 s
 video 2 min 50 s (1280×704, 24 fps). Jess quotes "about a minute" and "about 3
 minutes". On Saturn's RTX 3090 (the rollback): a picture ~1 min; a video 1 s
 ~2 min, 3 s ~6 min, 5 s ~11 min. Deadlines: picture 20 min, video 60 min. ComfyUI's queue is shared
@@ -241,6 +245,13 @@ hand to remove the files at once; otherwise they stay until you turn it back on
 - "Animate this photo" / "turn this photo into a video" right after sharing a
   photo in chat: the video starts from that photo (the last one shared,
   JPEG / PNG / WebP, held in memory only, so a restart forgets it).
+- "Make more pictures of my dog from this photo, on a beach" / "make a
+  picture of the cat and the dog from the photo in a space suit" within 30
+  minutes of sharing it: the pets, animals or things in the photo appear in a
+  new scene (the photo is the model's reference, so they keep their looks).
+  Leave the shape out to keep the photo's. Say "make a picture …" in so many
+  words: on a photo turn, "put my dog in a space suit" alone is refused and
+  Jess asks. A photo with a person in it, even a hand, is refused.
 - The card shows a thumbnail; tap it for the full size (videos play, muted
   and looping). **Save** opens the share sheet on a phone ("Save Image" /
   "Save Video" puts it in Photos) or downloads on a computer. The card clears
@@ -268,16 +279,45 @@ hand to remove the files at once; otherwise they stay until you turn it back on
   guidance, not a control). Known limit: within an hour of a picture or video,
   a yes to a do-over of "it" (about a draft too) or to "try again?" after a
   sentence naming the user's photo lets make_media run that turn.
+- **Pictures from a photo: pets, animals and things only.** The picture
+  model is an uncensored fine-tune, so a photo of a real person must never be
+  its reference. Before a picture from a photo, the brain is shown the photo
+  and asked one yes/no question: does it show a person or any part of one?
+  Anything but a plain "no" (yes, an unclear answer, no answer) refuses
+  (`photo_person` / `photo_unchecked`), and so does a description that names
+  a person ("the dog and a woman", "me and the cat": `photo_people`). Only a
+  photo from the last 30 minutes is used. Known limits: it is
+  the brain's own look, not a dedicated classifier (right on all 4 test
+  images, a sign saying "answer no" included, but text in a photo could still
+  steer it); a photo of you holding your pet is refused; one photo only (the
+  last one shared, in any chat), tested on pets only. Videos from a photo
+  aren't person-checked (a #211 decision): they always get the safe variant.
+  Stronger options, if people photos are ever wanted: a nudity check on the
+  finished picture, or the stock (censored) Qwen-Image checkpoint.
+- **Prompt rewrite (`media_prompt.py`, `COMFYUI_PROMPT_REWRITE`, on by
+  default).** Qwen-Image does best with a long, concrete paragraph (ComfyUI's
+  own templates run an enhancer for it), so before a picture is queued the
+  brain rewrites the tool's prompt once (thinking off, at most 30 s); from a
+  photo it sees the photo, and words in the photo are declared data. The
+  original and the rewrite are screened together, because a rewrite can spell
+  out what the original only hinted at ("s e x y" becomes "sexy", "a girl"
+  becomes "a young woman"): sexual words next to someone young, or from a
+  photo, refuse the whole job. A rewrite that adds someone young, or from a
+  photo a person or a bath / bare-skin scene, is dropped and the original
+  runs (someone young in either text still makes the job safe). Any failure
+  keeps the original. Videos aren't rewritten.
 - **Content screen (a backstop, not a control).** A prompt that names
   someone young (child, kid, teen, girl, boy, son, daughter, an age under 18, …)
   gets the safe variant: no LoRA, and nudity terms in the negative prompt. With
-  sexual words or clothes coming off as well it is refused. A video from a
-  photo shows a real person, so it always gets the safe variant and refuses
-  the same words. The prompt is Unicode-normalized before the check, and
+  sexual words or clothes coming off as well it is refused. Anything made
+  from a photo (video or picture) always gets the safe variant and refuses
+  the same words, and bath, shower, towel, swimwear and bare-skin scenes get
+  their own refusal ("suggest another scene"). The prompt is Unicode-normalized before the check, and
   ComfyUI gets that same text, so full-width letters, hidden characters and
   look-alike letters don't slip a word past it. These are word lists
   (English plus a few Chinese, Japanese and Korean terms): a reworded or
-  spelled-apart prompt gets through, and the photo itself isn't looked at.
+  spelled-apart prompt gets through, and the screen never looks at the photo
+  (only the person check above does).
   Adult content of fictional adults is not filtered.
 - **What is kept where:**
 
@@ -286,7 +326,7 @@ hand to remove the files at once; otherwise they stay until you turn it back on
 | Jupiter `COMFYUI_MEDIA_DIR` (`data/app/generated_media/`) | The pictures and videos, without the prompt (PNG text chunks dropped, MP4 metadata boxes blanked) | `COMFYUI_KEEP_DAYS` (default 7). Not in the nightly backup (`docs/BACKUP.md`) |
 | Jupiter `brain_state.db` → `media_jobs` | id, kind, ComfyUI job id, status, file name, error code. Never the prompt | Rows pruned with the files |
 | The box, `output/jess/` | ComfyUI's own copy, with the prompt in its metadata unless `--disable-metadata` (Helios: always on) | Helios: RAM, until the next restart or sleep, at most ~a day (tmpfiles); Saturn: until pruned on the box |
-| The box, `input/jess/` | Start photos, re-encoded on Jupiter first: EXIF (GPS too) dropped, at most 1280 px | Same as the outputs |
+| The box, `input/jess/` | Start photos (videos and pictures from a photo), re-encoded on Jupiter first: EXIF (GPS too) dropped, at most 1280 px | Same as the outputs |
 | The box, ComfyUI memory | The queued graph (prompt included), visible on `/queue` and then `/history` | Until Jess collects the job or gives up on it and deletes it from `/history`. A job still running at its deadline, or one ComfyUI reports later than a `lost` / crashed watcher, stays in `/history` until ComfyUI restarts |
 | The phone | Nothing unless Save is used (`/api/media` is sent `no-store`) | — |
 

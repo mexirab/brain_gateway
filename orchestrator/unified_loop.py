@@ -884,7 +884,10 @@ async def run_unified_tool_loop(
     ha_assessment: Optional[Assessment] = None  # assessed on the turn's first home_assistant call
     # Someone else's text is already in play: a tool returning it ran this
     # turn, or the user's message carries a photo (its analysis is untrusted).
+    # The HA gate judges this turn only (ha_intent docstring); the write gate
+    # below also counts an earlier photo a client resent.
     untrusted_seen = _last_user_turn_has_photo(messages)
+    photo_texts = _photo_texts(messages)
     ha_blocks = 0
     # Other write tools after untrusted content, and look_it_up URLs
     # (tool_intent): judged against the same user words, worked out lazily.
@@ -896,11 +899,15 @@ async def run_unified_tool_loop(
     tool_turn = tool_intent.TurnIntent(
         turn_user_text, turn_assistant_before, turn_assistant_run, _assistant_texts_before_run(messages)
     )
-    for photo in _photo_texts(messages):
+    for photo in photo_texts:
         tool_turn.note_outside_text(photo)
-    write_untrusted = untrusted_seen
+    # A photo in an earlier user turn (an API client resending its image
+    # history, Telegram's rolling window) is as much in play as this turn's:
+    # the model reads both (pentest 2026-12-08: two turns on, a bare "go
+    # ahead" was never judged). It grants no ack.
+    write_untrusted = untrusted_seen or bool(photo_texts)
     earlier_trigger: Optional[str] = None
-    write_trigger = "photo" if untrusted_seen else "-"
+    write_trigger = "photo" if untrusted_seen else "earlier_photo" if write_untrusted else "-"
     tool_blocks = 0
     blocked_rounds = 0
 

@@ -2122,6 +2122,7 @@ MEDIA_JOBS_TOTAL = Counter(
     #          timeout | lost | error | bad_file | box_off   (a started job that failed)
     #          unreachable | waking | rejected | rejected_models   (ComfyUI didn't take it)
     #          busy | no_photo | unsafe | invalid | off   (refused before asking ComfyUI)
+    #          person | unchecked   (a picture from a photo: a person seen in it / the check didn't answer)
     ["kind", "outcome"],
 )
 for _k in ("picture", "video"):
@@ -2142,14 +2143,30 @@ for _k in ("picture", "video"):
         "unsafe",
         "invalid",
         "off",
+        "person",
+        "unchecked",
     ):
         MEDIA_JOBS_TOTAL.labels(kind=_k, outcome=_o)
 MEDIA_JOB_SECONDS = Histogram(
     "bgw_media_job_duration_seconds",
     "make_media job time from queueing to the file being in Jess's store (includes ComfyUI queue wait)",
     ["kind"],
-    buckets=(30, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
+    buckets=(10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
 )
+# The picture prompt rewrite before a job (media_prompt.py): ok = the rewrite
+# was used; refused = the job was refused; otherwise the brain's own prompt ran.
+MEDIA_PROMPT_REWRITE_TOTAL = Counter(
+    "bgw_media_prompt_rewrite_total",
+    "make_media picture prompt rewrites by outcome",
+    # mode: text | photo (a picture from the shared photo)
+    # outcome: ok | timeout | error | unusable (empty, short or refusing reply)
+    #          | skipped (photo the brain can't see) | discarded (it added what the picture can't have)
+    #          | refused (with the original it screened refuse: the job was refused)
+    ["mode", "outcome"],
+)
+for _m in ("text", "photo"):
+    for _o in ("ok", "timeout", "error", "unusable", "skipped", "discarded", "refused"):
+        MEDIA_PROMPT_REWRITE_TOTAL.labels(mode=_m, outcome=_o)
 
 # Web Push (orchestrator/webpush_manager.py).
 # result: ok | gone (404/410, row deleted) | auth (401/403 — VAPID key changed) |
