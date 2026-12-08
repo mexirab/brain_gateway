@@ -28,9 +28,20 @@ import httpx
 
 from orchestrator.ha_guard import DEVICE_SETTING_REFUSAL, check_ha_call, device_setting_reason
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
+from orchestrator.log_config import exc_where
 from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED
 
 logger = logging.getLogger(__name__)
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Why an HA request failed, safe to return to the model or log: the HTTP
+    status, or the exception class. Never str(exc): every request here carries
+    HA_TOKEN, and httpx can quote it ("Illegal header value b'Bearer <token> '")."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HA returned {exc.response.status_code}"
+    return type(exc).__name__
+
 
 # Try to import rapidfuzz for better matching, fall back to simple matching
 try:
@@ -703,7 +714,7 @@ class HomeAssistantClient:
                 success=False,
                 action=cmd.action,
                 entity_id=entity.entity_id,
-                message=f"Failed to execute: {e}",
+                message=f"Failed to execute: {_failure_reason(e)}",
             )
 
     def _get_service_for_action(self, action: str, domain: str) -> Optional[str]:
@@ -836,7 +847,7 @@ class HomeAssistantClient:
                 success=False,
                 action=f"{domain}.{service}",
                 entity_id=entity_id,
-                message=f"Failed: {str(e)}",
+                message=f"Failed: {_failure_reason(e)}",
             )
 
     async def get_entity_state(self, entity_id: str) -> Optional[Dict[str, Any]]:
@@ -850,7 +861,10 @@ class HomeAssistantClient:
             resp.raise_for_status()
             return resp.json()
         except Exception as e:
-            print(f"[ha_integration] Error getting state for {entity_id}: {e}")
+            # Domain only: an entity id can carry a device (phone) name.
+            logger.warning(
+                "[HA] State read (%s) failed: %s at %s", entity_id.split(".", 1)[0], _failure_reason(e), exc_where(e)
+            )
             return None
 
     def format_entity_summary(self) -> str:

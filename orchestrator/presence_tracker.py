@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional
 
 from orchestrator import shared
+from orchestrator.log_config import exc_brief, exc_where
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ async def poll_presence() -> None:
                 _state.current_room = None
 
     except Exception as e:
-        logger.warning(f"[PRESENCE] Poll failed: {e}")
+        logger.warning("[PRESENCE] Poll failed: %s at %s", exc_brief(e), exc_where(e))
 
 
 def get_presence() -> Dict[str, Any]:

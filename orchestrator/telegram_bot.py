@@ -48,7 +48,9 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from orchestrator.config import settings as _settings
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.model_auth import auth_headers
+from orchestrator.redaction import redact_secrets
 from orchestrator.voice_style import current_reply_style
 
 logger = logging.getLogger(__name__)
@@ -120,13 +122,18 @@ def _file_base() -> str:
 
 
 def _redact(text: str) -> str:
-    """Strip the bot token from a string headed for a log line.
+    """Strip the bot token, then every other configured secret, from a string
+    headed for a log line.
 
     Telegram's API design puts the token in the URL path, so httpx exception
-    messages (which embed the request URL) would otherwise leak it.
+    messages (which embed the request URL) would otherwise leak it. The rest
+    is ``redaction.redact_secrets`` (the relay to our own chat route carries
+    API_TOKEN).
     """
     tok = _settings.telegram_bot_token
-    return text.replace(tok, "<bot-token>") if tok else text
+    if tok:
+        text = text.replace(tok, "<bot-token>")
+    return redact_secrets(text)
 
 
 def _allowed_chat_ids() -> set:
@@ -394,7 +401,8 @@ async def _ask_jess(chat_id: str, text: str) -> str:
         logger.error("[TELEGRAM] Chat route timed out")
         return "That took too long — the model may still be waking up. Give it a minute and ask me again."
     except Exception as e:
-        logger.error(f"[TELEGRAM] Chat relay failed: {type(e).__name__}: {e}")
+        # Class only: the relay request carried API_TOKEN.
+        logger.error("[TELEGRAM] Chat relay failed: %s at %s", exc_brief(e), exc_where(e))
         return "I couldn't reach the gateway just now. Try again in a minute."
 
     # Only commit to history on success, and cap the window.
@@ -968,7 +976,7 @@ async def _handle_update(client: httpx.AsyncClient, update: Dict[str, Any]) -> N
             TELEGRAM_UPDATE_TOTAL.labels(kind="other", result="ignored").inc()
     except Exception as e:
         TELEGRAM_UPDATE_TOTAL.labels(kind="message" if "message" in update else "callback", result="error").inc()
-        logger.error(f"[TELEGRAM] Update handling failed: {type(e).__name__}: {e}", exc_info=True)
+        logger.error("[TELEGRAM] Update handling failed: %s at %s", exc_brief(e), exc_where(e))
 
 
 def _dispatch(client: httpx.AsyncClient, update: Dict[str, Any]) -> None:

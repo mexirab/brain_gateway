@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — No exception text in logs or replies after a secret-carrying request; redacting log filter (2026-12-08)
+
+Branch `fix/error-text-class-only`. Follows the 2026-12-08 entry below (PR #223); PR #221 (class-only `execute_tool` log lines) may land before or after it and also adds an entry here.
+
+### Why
+
+PR #223's reviewers listed the sites that still logged or returned `str(e)` (or a traceback) after a request carrying `HA_TOKEN`, `MODEL_API_KEY`, `TTS_API_KEY` or `API_TOKEN`. httpx quotes a malformed token whole (`Illegal header value b'Bearer <token> '`), and those lines reach Loki (30 days), `check_system` (read back to the model) and the self-audit investigator (Anthropic's API when configured). Two of them also stored the text in announcement history and returned it to `/api/announce`, and `ha_integration` returned it to the model and `/api/ha/command`.
+
+### What
+
+- Class-only errors (new `log_config.exc_brief(e)`: the class, plus `(HTTP <status>)` when the exception carries a response; logs add `at <file:line in func>`): `reminder_manager` (`_announce_voice` — no more `logger.exception`, the line names the announcement type; announcement history and the returned `error` hold the class; speaker connection errors, the volume floor, phone notifications), `presence_tracker`, `jobs_monitoring` closet temperature, `api_routes` announce + temperatures, `ha_integration` (`Failed: <Class>` / `HA returned <status>` to the model; `get_entity_state`'s `print()` is now a WARNING naming the domain, not the entity id), `unified_loop` (5 sites), `cloud_brain` (tool loop, both fallbacks, the fast path, the stream's error payload), `vision_handler.analyze_image` (the catch site every photo caller reaches; no traceback), `meal_manager` photo estimate (`Vision call failed (<Class>)`), ntfy push + confirm (headers carry the token and signed Done/Snooze URLs), the fallback-model health probe, the typed-error handler in `orchestrator.py`, `telegram_bot` relay + update handler (no traceback).
+- `log_config.exc_where`: when a library raised, it names our innermost frame first (`reminder_manager.py:441 in _announce_voice via default.py:118 in map_httpcore_exceptions`). Every httpx error is raised from that one httpx line, so the old output named no call site.
+- `bgw_tts_errors_total{error_type}`: with class-only error text, `ConnectError` / `ConnectTimeout` still count as `connection`, so they stay out of `tts_error` (which `TTSSynthesisFailing` counts). A `ReadError` whose old message said "Connection reset" now counts as `tts_error`. Gap (documented in `monitoring/README.md`): the orchestrator failing to reach a TTS the probe can reach fires no alert.
+- New `redaction.RedactSecretsFilter`: a handler filter that runs `redact_secrets()` on every record's message, traceback and stack info, and fails closed (`[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)`, which also replaces logging's own dump of a bad format-args call). `log_config.configure_logging` adds it to the root handler and uvicorn's own handlers (ASGI exception tracebacks bypass the root); every `LogRingBuffer` carries one. `JSONFormatter` prints the scrubbed `exc_text`. A backstop: call sites stay class-only.
+- `telegram_bot._redact` keeps its `<bot-token>` marker, then delegates to `redact_secrets()`.
+- Tests: `test_error_text_class_only.py` (each site raises a token-quoting error: the class reaches the log line and the returned text, the token never does; plus the TTS error-type buckets), filter cases in `test_redaction.py`, and `exc_where` library-frame + `exc_brief` cases in `test_log_config.py`.
+
+### Upgrade
+
+None. Lines that used to carry exception text now say `<Class> at <file:line in func>`; announcement history rows written from now on hold the class only. Older rows and Loki lines may still hold raw error text; to check: `SELECT count(*) FROM announcement_history WHERE error LIKE '%Bearer%' OR error LIKE '%Illegal header%'` and a Loki search for `Illegal header value`. Rotate any token that shows up.
+
+### Files
+
+`orchestrator/redaction.py`, `orchestrator/log_config.py`, `orchestrator/log_buffer.py`, `orchestrator/reminder_manager.py`, `orchestrator/presence_tracker.py`, `orchestrator/jobs_monitoring.py`, `orchestrator/api_routes.py`, `orchestrator/ha_integration.py`, `orchestrator/unified_loop.py`, `orchestrator/cloud_brain.py`, `orchestrator/vision_handler.py`, `orchestrator/meal_manager.py`, `orchestrator/selfcare_manager.py` (a docstring), `orchestrator/orchestrator.py`, `orchestrator/telegram_bot.py`, `orchestrator/tests/test_error_text_class_only.py` (new), `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_log_config.py`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
 ## [Unreleased] — Pictures from a shared photo + better picture prompts (2026-12-08)
 
 Branch `feat/picture-from-photo`.

@@ -27,6 +27,7 @@ from orchestrator.bearer_auth import bearer_token_matches
 from orchestrator.focus_manager import tool_start_focus, tool_stop_focus
 from orchestrator.ha_guard import HA_LISTED_DOMAINS, check_ha_call, ha_entity_allowed
 from orchestrator.ha_registry import entity_view, get_registry_meta
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     FALLBACK_ONLINE,
     FOCUS_ACTIVE,
@@ -196,7 +197,7 @@ async def health(req: Request):
         resp = await shared._http.get(f"{FALLBACK_MODEL_URL}/models", timeout=3.0)
         fallback_online = resp.status_code == 200
     except Exception as e:
-        logger.debug("Fallback model health check failed: %s", e)
+        logger.debug("[MODEL] Fallback model health check failed: %s at %s", exc_brief(e), exc_where(e))
 
     tool_names = [t["function"]["name"] for t in get_all_tools()]
 
@@ -811,7 +812,7 @@ async def announce_tts(body: AnnounceRequest):
         logger.info(f"[ANNOUNCE] TTS on {body.speaker or 'default'} ({len(body.text)} chars)")
         return {"ok": True, "text": body.text, "speaker": body.speaker or "default"}
     except Exception as e:
-        logger.error(f"[ANNOUNCE] Failed: {e}")
+        logger.error("[ANNOUNCE] Failed: %s at %s", exc_brief(e), exc_where(e))
         return JSONResponse({"ok": False, "error": "TTS announcement failed"}, status_code=500)
 
 
@@ -853,7 +854,7 @@ async def get_temperatures() -> dict:
             else:
                 readings[label] = {"temperature": None, "error": f"HTTP {resp.status_code}"}
         except Exception as e:
-            logger.error(f"[TEMP] Failed to read {label} sensor: {e}")
+            logger.error("[TEMP] Failed to read %s sensor: %s at %s", label, exc_brief(e), exc_where(e))
             readings[label] = {"temperature": None, "error": "Sensor read failed"}
 
     # Calculate delta if both readings available
