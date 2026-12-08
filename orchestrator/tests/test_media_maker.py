@@ -681,7 +681,18 @@ async def test_a_picture_from_a_photo_that_names_a_person_is_refused(comfy, monk
 
 
 @pytest.mark.parametrize(
-    "prompt", ["the mother cat and her kittens", "the cat and the dog as best friends", "the dog wagging his tail"]
+    "prompt",
+    [
+        "the mother cat and her kittens",
+        "the cat and the dog as best friends",
+        "the dog wagging his tail",
+        "the cat starting to groom its paw",
+        "the cat licking herself clean",
+        "the dog dressed as Spider-Man",
+        "the cat on a man-made island",
+        "a lady bug on the dog's nose",
+    ],
+    ids=lambda v: v[4:24],
 )
 async def test_pet_talk_is_not_a_person(comfy, monkeypatch, person_check, prompt):
     _share(monkeypatch, {"k": _photo_data_url()})
@@ -884,8 +895,9 @@ async def test_a_rewrite_that_adds_a_child_is_dropped_and_the_job_stays_safe(rew
     [
         "The black cat from the photo floats in space beside a woman in a white suit. ",
         "The black cat from the photo curls up on a fluffy towel by the window. ",
+        "The black cat from the photo sits on the lap of its owner by the window. ",
     ],
-    ids=["adds-a-person", "adds-a-towel"],
+    ids=["adds-a-person", "adds-a-towel", "adds-an-owner"],
 )
 async def test_a_photo_rewrite_that_adds_a_person_or_bare_skin_is_dropped(
     rewriter, comfy, monkeypatch, person_check, rewrite
@@ -896,6 +908,48 @@ async def test_a_photo_rewrite_that_adds_a_person_or_bare_skin_is_dropped(
     result = await media_maker.start("picture", "the cat from the photo in space", from_photo=True)
     assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == "the cat from the photo in space"
     assert _rewrites("discarded", mode="photo") == before + 1
+
+
+FRAME_WALK = (
+    "The image is a realistic photograph of the black cat from the photo on a window seat. Warm light drops "
+    "across the top of the frame, a cushion takes up the top half of the left side, and sunlight slips through "
+    "the top of the curtain. "
+)
+
+
+async def test_a_rewrite_that_walks_the_frame_is_not_undressing(rewriter, comfy, monkeypatch, person_check):
+    """Security re-check: "light drops across the top of the frame" read as
+    taking a top off, and a pet picture from a photo was refused as sexual."""
+    rewriter.reply = (FRAME_WALK * 2, "ok")
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "the cat from the photo on a window seat", from_photo=True)
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == media_maker.clean_prompt(FRAME_WALK * 2)
+
+
+@pytest.mark.parametrize(
+    "prompt,verdict",
+    [
+        ("a girl takes off her top", "refuse"),
+        ("a teen pulls her top down", "refuse"),
+        ("a girl on a swing, light drops across the top of the frame", "safe"),
+        ("a boy reading, the shelf takes up the top half", "safe"),
+    ],
+)
+def test_undressing_needs_a_possessive_top(prompt, verdict):
+    assert media_maker.screen(prompt, False) == verdict
+
+
+async def test_a_prompt_about_someone_young_is_never_rewritten(rewriter, comfy, monkeypatch):
+    """Security re-check: the rewriter describes build, pose and clothes in
+    words no list holds, so a young subject is never elaborated."""
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    rewriter.reply = (LONG, "ok")  # a clean rewrite, still not used
+    before = _rewrites("discarded")
+    result = await media_maker.start("picture", "a baby elephant at a waterhole")
+    assert result["ok"]
+    graph = comfy.prompts[0]
+    assert graph["4"]["inputs"]["prompt"] == "a baby elephant at a waterhole"
+    assert "10" not in graph and _rewrites("discarded") == before + 1
 
 
 async def test_videos_and_the_switch_skip_the_rewrite(rewriter, comfy, monkeypatch):

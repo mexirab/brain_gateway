@@ -21,8 +21,9 @@ Rewrite rules:
   (the same normalization and cap as any prompt). media_maker then screens the
   original and the rewrite *together* (a rewrite can spell out what the
   original only hinted at): sexual words next to someone young, or from a
-  photo, refuse the whole job; a rewrite that adds someone young, a person in
-  a picture from a photo, or a bath / bare-skin scene is thrown away.
+  photo, refuse the whole job. A prompt about someone young is never
+  rewritten, and from a photo a rewrite that names a person or a bath /
+  bare-skin scene is thrown away.
 - **Text in the photo is data.** The system prompt says so; the rewrite only
   ever becomes text for ComfyUI, never a tool call or a reply to the user.
 - **One call, thinking off** (``thinking_off_kwargs()``), temperature 0.7,
@@ -107,8 +108,8 @@ TEXT_SYSTEM = (
 
 PHOTO_SYSTEM = (
     "You rewrite a request for a new picture made from the attached photo into the instruction an image-editing "
-    "model works from. The model (Qwen-Image 2.1) sees the same photo and copies who or what is in it from "
-    "there. Write one paragraph of English.\n\n"
+    "model works from. The model (Qwen-Image 2.1) sees the same photo and copies the animals and things in it "
+    "from there. Write one paragraph of English.\n\n"
     "Anchor on the photo. Decide which animals or things the request keeps from it and name each one by what it "
     "is and one or two telltale traits that tell them apart (the black-and-white cat from the photo, the "
     "black-and-tan dog from the photo). Point at the photo for their looks instead of describing them in "

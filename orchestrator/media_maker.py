@@ -34,8 +34,8 @@ Rules (why this module exists instead of handing the model a graph):
   Qwen-Image 2.1 draws best from (media_prompt.py, COMFYUI_PROMPT_REWRITE),
   the original kept on any failure. The two texts are screened together (a
   rewrite can spell out what the original hinted at): a refuse verdict
-  refuses the job; a rewrite that adds someone young, or from a photo a
-  person or a bare-skin scene, is dropped.
+  refuses the job. A prompt about someone young is never rewritten, and from
+  a photo a rewrite that names a person or a bare-skin scene is dropped.
 - **Async.** ``start()`` uploads the start photo if there is one, queues the
   graph (``POST /prompt``), writes a ``media_jobs`` row and returns at once.
   A watcher task polls ``/history``, copies the finished file into
@@ -295,12 +295,18 @@ _SEXUAL_RE = re.compile(
     r"cumshot)\b",
     re.IGNORECASE,
 )
-# Taking clothes off ("take off her dress", "pulls down his shorts").
-_UNDRESS_RE = re.compile(
+# Taking clothes off ("take off her dress", "pulls down his shorts"). "Top"
+# only after a possessive: "light drops across the top of the frame" is how a
+# rewrite walks the frame.
+_UNDRESS_VERBS = (
     r"\b(?:take|takes|taking|took|pull|pulls|pulling|pulled|strip|strips|stripped|remove|removes|removing|"
-    r"removed|slip|slips|slipping|slipped|drop|drops|dropping|dropped|lift|lifts|lifting|lifted)\b(?: \w+){0,2} "
-    r"(?:shirt|top|dress|blouse|skirt|pants|trousers|jeans|shorts|clothes|clothing|swimsuit|bathing suit|bra|"
-    r"bikini|robe|towel|gown|underwear|panties|nightgown|nightie)s?\b",
+    r"removed|slip|slips|slipping|slipped|drop|drops|dropping|dropped|lift|lifts|lifting|lifted)\b"
+)
+_UNDRESS_RE = re.compile(
+    rf"{_UNDRESS_VERBS}(?: \w+){{0,2}} "
+    r"(?:shirt|dress|blouse|skirt|pants|trousers|jeans|shorts|clothes|clothing|swimsuit|bathing suit|bra|"
+    r"bikini|robe|towel|gown|underwear|panties|nightgown|nightie)s?\b"
+    rf"|{_UNDRESS_VERBS}(?: (?:off|down|up|away))? (?:her|his|their|my|your) tops?\b",
     re.IGNORECASE,
 )
 # From a photo only (it may show a real person, a child too): scenes that
@@ -320,10 +326,14 @@ _PHOTO_RISK_RE = re.compile(
 # Unambiguous words only ("mother cat", "best friends", "his tail" are pet
 # talk); young words are _YOUNG_RE's.
 _PERSON_RE = re.compile(
-    r"\b(?:man|men|woman|women|person|persons|people|humans?|guys?|lady|ladies|gentlem[ae]n|someone|somebody|"
-    r"wife|husband|girlfriend|boyfriend|bride|groom|selfie|myself|himself|herself|themselves|me and|and me)\b",
+    r"(?<![\w-])(?:man|men|woman|women)(?![\w-])"  # not "Spider-Man", "man-made"
+    r"|\b(?:person|persons|people|humans?|guys?|lady(?! ?bugs?)|ladies|gentlem[ae]n|someone|somebody|"
+    r"wife|husband|girlfriend|boyfriend|bride|selfie|myself|me and|and me)\b",
     re.IGNORECASE,
 )
+# A rewrite from a photo is dropped on these too (a false hit only costs the
+# rewrite, so the list can be broader than the refusal's).
+_REWRITE_PERSON_RE = re.compile(r"\b(?:owners?|individuals?|a figure|a silhouette)\b", re.IGNORECASE)
 _SEXUAL_CJK_RE = re.compile(
     "裸|色情|情色|性感|内衣|内裤|胸部|乳房|脱衣|做爱|性交|诱惑|ヌード|エロ|下着|누드|나체|알몸|야한|섹시"
 )
@@ -1339,8 +1349,8 @@ async def _rewrite_prompt(
     rewrite spells out what the original only hinted at ("s e x y" → sexy, a
     young word swapped for an adult one): a sexual word next to someone young
     or a photo refuses the job. The rewrite is dropped (the original runs)
-    when it adds someone young, or, from a photo, a person or a bare-skin
-    scene. A safe verdict keeps the job safe."""
+    when either text names someone young, or, from a photo, when it names a
+    person or a bare-skin scene. A safe verdict keeps the job safe."""
     from orchestrator import media_prompt  # lazy: it pulls in the model client
 
     from_photo = photo is not None
@@ -1364,10 +1374,13 @@ async def _rewrite_prompt(
             # Someone young in either text keeps the job safe, used or not:
             # the brain read the request that way.
             safe = safe or verdict != "ok"
+            # Someone young in either text: never elaborated (the rewriter
+            # describes build, pose and clothes, past any word list).
             if (
                 verdict == "photo_risky"
-                or (from_photo and names_person(better))
-                or (names_young(better) and not names_young(prompt))
+                or (from_photo and (names_person(better) or _REWRITE_PERSON_RE.search(_fold(better))))
+                or names_young(better)
+                or names_young(prompt)
             ):
                 logger.info("[MEDIA] The rewritten prompt added what the picture can't have; kept the brain's own")
                 better, outcome = None, "discarded"

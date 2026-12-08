@@ -302,10 +302,12 @@ hand to remove the files at once; otherwise they stay until you turn it back on
   original and the rewrite are screened together, because a rewrite can spell
   out what the original only hinted at ("s e x y" becomes "sexy", "a girl"
   becomes "a young woman"): sexual words next to someone young, or from a
-  photo, refuse the whole job. A rewrite that adds someone young, or from a
-  photo a person or a bath / bare-skin scene, is dropped and the original
-  runs (someone young in either text still makes the job safe). Any failure
-  keeps the original. Videos aren't rewritten.
+  photo, refuse the whole job. A prompt about someone young is never
+  rewritten (the rewriter describes build, pose and clothes in words no list
+  holds), and from a photo a rewrite that names a person or a bath /
+  bare-skin scene is dropped: the original runs (someone young in either text
+  still makes the job safe). Any failure keeps the original. Videos aren't
+  rewritten.
 - **Content screen (a backstop, not a control).** A prompt that names
   someone young (child, kid, teen, girl, boy, son, daughter, an age under 18, …)
   gets the safe variant: no LoRA, and nudity terms in the negative prompt. With
