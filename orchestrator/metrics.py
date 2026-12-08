@@ -2041,6 +2041,7 @@ TOOL_INTENT_TOOLS = (
     "modify_workout",
     "log_set",
     "make_media",
+    "make_music",
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
@@ -2114,6 +2115,9 @@ INBOX_RESOLVED_TOTAL.labels(kind="message", resolution="superseded", via="renewe
 # kind="media" (make_media results) is dismiss-only too.
 INBOX_ITEMS_TOTAL.labels(kind="media")
 INBOX_RESOLVED_TOTAL.labels(kind="media", resolution="dismissed", via="dashboard")
+# kind="music" (make_music results) is dismiss-only too.
+INBOX_ITEMS_TOTAL.labels(kind="music")
+INBOX_RESOLVED_TOTAL.labels(kind="music", resolution="dismissed", via="dashboard")
 
 # -- Pictures + videos (media_maker.py, `make_media`) -------------------------
 # kind: picture | video
@@ -2176,6 +2180,36 @@ MEDIA_PROMPT_REWRITE_TOTAL = Counter(
 for _m in ("text", "photo"):
     for _o in ("ok", "timeout", "error", "unusable", "skipped", "discarded", "refused"):
         MEDIA_PROMPT_REWRITE_TOTAL.labels(mode=_m, outcome=_o)
+
+# -- Songs (music_maker.py, `make_music`) --------------------------------------
+MUSIC_JOBS_TOTAL = Counter(
+    "bgw_music_jobs_total",
+    "make_music jobs by outcome",
+    # outcome: started | done                                   (a job)
+    #          timeout | lost | error | bad_file | unreachable | rejected_key   (a started job that failed)
+    #          busy | unsafe | invalid | off | unreachable | rejected_key     (refused before starting)
+    ["outcome"],
+)
+for _o in (
+    "started",
+    "done",
+    "timeout",
+    "lost",
+    "error",
+    "bad_file",
+    "unreachable",
+    "rejected_key",
+    "busy",
+    "unsafe",
+    "invalid",
+    "off",
+):
+    MUSIC_JOBS_TOTAL.labels(outcome=_o)
+MUSIC_JOB_SECONDS = Histogram(
+    "bgw_music_job_duration_seconds",
+    "make_music job time from the tool call to the song being in Jess's store (includes the box being busy)",
+    buckets=(10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200),
+)
 
 # Web Push (orchestrator/webpush_manager.py).
 # result: ok | gone (404/410, row deleted) | auth (401/403 — VAPID key changed) |

@@ -231,6 +231,9 @@ ComfyUI on Saturn stays installed (`comfyui.service` there, enabled at boot).
 **Back to Saturn:** set `COMFYUI_URL` / `COMFYUI_CONNECT_IP` to Saturn's (step
 2) and force-recreate the orchestrator. Jobs still queued on Helios at that
 moment end as `lost` or `timeout` with a card. Helios's own unit can stay.
+Saturn's `comfyui` unit is disabled and conflicts with `acestep` (songs,
+`docs/MUSIC.md`) on the same 3090: `sudo systemctl start comfyui` stops the
+music box, so songs are off until you switch back.
 
 **Turning it off:** `COMFYUI_ENABLED=false`, force-recreate the orchestrator.
 Queued rows stay as they are (harmless). Delete `data/app/generated_media/` by

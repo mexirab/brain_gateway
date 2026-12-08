@@ -1725,6 +1725,46 @@ STATIC_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_music",
+            "description": (
+                "Make a new song, or an instrumental, on the home music box when the user asks for one "
+                '("make me a song about…", "write a song for…", "compose a lullaby", "make a jingle"). Write the '
+                "lyrics yourself from their idea unless they gave their own. It runs in the background, about a "
+                "minute. The song shows up in the chat inbox. Say it's on its way; never describe it as done."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style": {
+                        "type": "string",
+                        "description": (
+                            "One or two English sentences: genre, mood, tempo feel, instruments and the voice, "
+                            'e.g. "warm acoustic folk, fingerpicked guitar, soft female vocal, hopeful".'
+                        ),
+                    },
+                    "lyrics": {
+                        "type": "string",
+                        "description": (
+                            "The full lyrics, one sung line per line, in sections tagged [Verse], [Chorus], "
+                            "[Bridge], [Outro]. Short, singable lines. A 2-minute song is about two verses, the "
+                            "chorus twice and a bridge. Leave out for an instrumental."
+                        ),
+                    },
+                    "instrumental": {"type": "boolean", "description": "No vocals."},
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 240,
+                        "description": "Song length, default 120.",
+                    },
+                },
+                "required": ["style"],
+            },
+        },
+    },
 ]
 
 # Expert model tool — added dynamically when enabled
@@ -1808,6 +1848,10 @@ RESEARCH_TOOL_NAMES: frozenset[str] = frozenset({"look_it_up"})
 # forces it off on incomplete config); the handler stays registered and self-gates.
 MEDIA_TOOL_NAMES: frozenset[str] = frozenset({"make_media"})
 
+# Songs (music_maker.py) — hidden unless MUSIC_ENABLED (config.py forces it off
+# on incomplete config); the handler stays registered and self-gates.
+MUSIC_TOOL_NAMES: frozenset[str] = frozenset({"make_music"})
+
 # Assembled tool-list cache. Rebuilt only when the HA tool cache refreshes
 # (every ~5 min) or a feature flag flips — get_all_tools/get_voice_tools are
 # called on every LLM round, including tool-continuation rounds. The cache key
@@ -1832,6 +1876,7 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "GRIST_ENABLED", False),
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
         getattr(shared, "COMFYUI_ENABLED", False),
+        getattr(shared, "MUSIC_ENABLED", False),
     )
     if key != _tools_cache_key:
         static = STATIC_TOOLS
@@ -1853,6 +1898,8 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in RESEARCH_TOOL_NAMES]
         if not getattr(shared, "COMFYUI_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in MEDIA_TOOL_NAMES]
+        if not getattr(shared, "MUSIC_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in MUSIC_TOOL_NAMES]
         tools = [ha_tool] + static
         if shared.EXPERT_ENABLED and shared.JESS_ADVANCED:
             tools.append(_EXPERT_TOOL)
@@ -1927,6 +1974,9 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         # the chat inbox + a push, never in the reply. Hidden unless
         # COMFYUI_ENABLED (filtered from the full list).
         "make_media",
+        # "Make me a song about…" likewise (inbox + push). Hidden unless
+        # MUSIC_ENABLED.
+        "make_music",
     }
 )
 

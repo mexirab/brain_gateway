@@ -4,6 +4,33 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Jess makes songs: `make_music` on ACE-Step 1.5 (2026-12-08)
+
+Branch `feat/make-music`. Default off (`MUSIC_ENABLED`).
+
+### Why
+
+With ComfyUI moved to Helios's PRO 5000, Saturn's RTX 3090 runs ACE-Step 1.5 (XL turbo DiT + the 4B songwriter LM). The owner asked for Jess to be wired into it the way she is into ComfyUI: ask for a song, get a card in chat.
+
+### What
+
+- **`make_music` tool** (`orchestrator/music_maker.py`, new; the docstring is the spec): Jess writes a style line and the lyrics (or `instrumental`), 30–240 s. `start()` checks the request and runs a content screen (media_maker's word lists over style + lyrics; adult love-song words like "baby" / "girl" count as young only next to a youth word, a stated age or a lullaby), probes the box with the key, writes a `music_jobs` row and returns at once. A task holds one `POST /release_task` open, reads `/query_result`, downloads the MP3 from `/v1/audio` under a size cap (no compressed answers), checks the magic bytes, strips ID3 / APE / Lyrics3 tags and posts a `music` inbox card + Web Push; a failure posts a `music_failed` card. A restart loses an in-flight song (ACE-Step hands out the task id only at the end): `resume_pending()` closes it with an "ask me again" card. Orphan rows are swept by the next start.
+- **`GET /api/music/{id}`** (`routes_music.py`, new): the stored MP3 for a done row only, `no-store`, symlinks refused.
+- **Dashboard:** `SongCard.tsx` (new) plays the song inline, pauses when Jess speaks or another song plays, Save via share sheet / download.
+- **Write gate:** `tool_intent` family `music` (phrases only: "make me a song about…", "sing me a…", "turn this poem into a song"; not "play a song", "a song review", "tune-up"). In `VOICE_TOOL_NAMES` and `ha_intent.TRUSTED_RESULT_TOOLS`.
+- **Config:** `MUSIC_*` (`docs/ENV_VARS.md` → Songs); a bad value turns the feature off with an ERROR line, never a crash. `service_registry` probes `acestep` at startup.
+- **Metrics:** `bgw_music_jobs_total{outcome}`, `bgw_music_job_duration_seconds`; Grafana row "Songs (make_music)". No alert.
+- **Box files:** `music/acestep.service` + `music/launch.py` (repo copies of the live Saturn unit; the launcher passes the key inside the process so it never shows in `ps`). The box runs with `LOGURU_LEVEL=WARNING` (ACE-Step logs style and lyrics at INFO).
+- Songs are left out of the nightly backup (`scripts/backup_state.py`).
+
+### Upgrade
+
+Box side is done on Saturn (`docs/MUSIC.md` → Install). To turn it on, Jupiter `.env`: `MUSIC_ENABLED=true`, `MUSIC_URL=https://<box>.<tailnet>.ts.net:7860`, `MUSIC_CONNECT_IP=<box's 100.x>`, `MUSIC_API_KEY=<same as /etc/acestep.env>`, then `docker compose up -d --force-recreate orchestrator`. Adds ~1.2 KB to every voice turn's tool schema while on.
+
+### Files
+
+`orchestrator/music_maker.py`, `routes_music.py`, `tests/test_music_maker.py` (new); `config.py`, `shared.py`, `metrics.py`, `state_store.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `api_routes.py`, `tool_definitions.py`, `tool_handlers.py`, `tool_intent.py`, `ha_intent.py`, `orchestrator.py`, `service_registry.py`; `scripts/backup_state.py`; `frontend/src/components/chat/SongCard.tsx` + `.test.tsx` (new), `InboxTray.tsx`, `lib/api.ts`, `lib/types.ts`, `lib/speech-clip-bus.ts`; `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + rendered JSON; `music/` (new); `.env.example`; docs: `docs/MUSIC.md` (new), `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `monitoring/README.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `docs/PRIVACY.md`, `docs/FRONTEND.md`, `docs/BACKUP.md`, `CLAUDE.md`.
+
 ## [Unreleased] — Tool errors log the exception class, never its text (2026-12-08)
 
 Branch `fix/tool-error-log-no-exception-text`.

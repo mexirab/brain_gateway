@@ -1,7 +1,8 @@
 /**
- * Tiny pub/sub that tells listeners (the chat avatar) when a TTS clip starts
- * playing on the shared reply <audio> element. Listeners read the blob and
- * the element's currentTime; they must never touch playback itself.
+ * Tiny pub/sub that tells listeners (the chat avatar, song cards) when a TTS
+ * clip starts playing on the shared reply <audio> element. Listeners may read
+ * the blob and the element's currentTime and may pause their own audio (a song
+ * card does); they must never touch the reply element's playback.
  */
 export type SpeechClipListener = (clip: Blob, el: HTMLAudioElement) => void;
 

@@ -47,6 +47,7 @@ from orchestrator.routes_documents import router as documents_router
 from orchestrator.routes_inbox import router as inbox_router
 from orchestrator.routes_meals import router as meals_router
 from orchestrator.routes_media import router as media_router
+from orchestrator.routes_music import router as music_router
 from orchestrator.routes_palace import router as palace_router
 from orchestrator.routes_pantry import router as pantry_router
 from orchestrator.routes_paperless import router as paperless_router
@@ -118,6 +119,7 @@ router.include_router(coder_router)
 router.include_router(documents_router)
 router.include_router(inbox_router)
 router.include_router(media_router)
+router.include_router(music_router)
 router.include_router(webpush_router)
 router.include_router(shopping_router)
 router.include_router(tasks_router)

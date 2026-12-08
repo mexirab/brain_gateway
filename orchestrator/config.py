@@ -694,6 +694,24 @@ class Settings(BaseSettings):
     comfyui_media_dir: str = "/app/data/generated_media"
     comfyui_keep_days: int = 7
 
+    # -- Songs (music_maker.py, `make_music` tool) --------------------------------
+    # ACE-Step 1.5 on another box makes them through the REST API built into its
+    # web UI; Jess writes the style + lyrics. Default off. docs/MUSIC.md.
+    music_enabled: bool = False
+    # e.g. https://<box>.<tailnet>.ts.net:7860 (tailnet only, via Tailscale Serve)
+    music_url: str = ""
+    # Optional: connect to this IP instead of resolving the URL's host name
+    # (containers can't resolve MagicDNS). TLS still checks the URL's host name.
+    music_connect_ip: str = ""
+    # ACE-Step's --api-key (the box's /etc/acestep.env); sent to MUSIC_URL only.
+    music_api_key: str = ""
+    # Songs being made at once; one more is refused with "wait for the others".
+    music_max_pending: int = 2
+    # Finished songs, served to the dashboard by /api/music/{id}; pruned after
+    # music_keep_days (the inbox card clears after a day; Save keeps one).
+    music_dir: str = "/app/data/generated_music"
+    music_keep_days: int = 7
+
     # -- Coder box gate (coder_gate.py, docs/internal/CODER_PLAN.md) --------------
     # Model access for sandboxed Qwen Code boxes on coder-net. Off = the gate's
     # routes answer 404; the coder-net guard in BearerAuthMiddleware stays on.
@@ -1033,6 +1051,44 @@ class Settings(BaseSettings):
             return float(text)
         except ValueError:
             return -1.0
+
+    @field_validator("music_enabled", mode="before")
+    @classmethod
+    def _music_enabled_parse(cls, v):
+        """A typo (`MUSIC_ENABLED=ture`) must not stop the orchestrator: it
+        reads as off, with an ERROR line. Optional-feature config logs, never
+        raises."""
+        if isinstance(v, bool) or v is None:
+            return bool(v)
+        text = str(v).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text not in ("", "0", "false", "no", "off"):
+            import logging
+
+            logging.getLogger(__name__).error("[CONFIG] MUSIC_ENABLED is not true/false; make_music stays off.")
+        return False
+
+    @field_validator("music_max_pending", "music_keep_days", mode="before")
+    @classmethod
+    def _music_int_parse(cls, v, info):
+        """A non-number (`MUSIC_KEEP_DAYS=7d`) must not stop the orchestrator:
+        the default, with an ERROR line. Empty = unset = the default."""
+        default = cls.model_fields[info.field_name].default
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+        text = "" if v is None else str(v).strip()
+        if not text:
+            return default
+        try:
+            return int(text)
+        except ValueError:
+            import logging
+
+            logging.getLogger(__name__).error(
+                "[CONFIG] %s is not a whole number; using %d.", info.field_name.upper(), default
+            )
+            return default
 
     def voice_match_device_set(self) -> frozenset[str]:
         """Configured devices that have voice match on (empty = off everywhere)."""
@@ -1437,6 +1493,68 @@ class Settings(BaseSettings):
                     "[CONFIG] COMFYUI_URL is plain http to a host off loopback, the LAN and the tailnet: "
                     "prompts and photos travel unencrypted."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validate_music_config(self) -> "Settings":
+        """Auto-disable `make_music` on incomplete ACE-Step config and clamp its
+        knobs. Loud error log, never raises (same rule as ComfyUI / Grist).
+        Stricter than ComfyUI on plain http: every request carries the key."""
+        import ipaddress
+        import logging
+
+        log = logging.getLogger(__name__)
+        object.__setattr__(self, "music_max_pending", min(max(self.music_max_pending, 1), 5))
+        object.__setattr__(self, "music_keep_days", min(max(self.music_keep_days, 1), 3650))
+        if not self.music_enabled:
+            return self
+
+        import os.path
+        from pathlib import PurePosixPath
+
+        import httpx
+
+        try:
+            url = httpx.URL(self.music_url) if self.music_url else None
+        except (httpx.InvalidURL, ValueError, TypeError):
+            url = None
+        folder_raw = os.path.normpath(self.music_dir or ".")
+        if folder_raw.startswith("/"):
+            folder_raw = "/" + folder_raw.lstrip("/")  # normpath keeps a leading "//"
+        folder = PurePosixPath(folder_raw)
+        data = PurePosixPath("/app/data")
+        media = PurePosixPath(os.path.normpath(self.comfyui_media_dir or "/"))
+        problem = None
+        if url is None or url.scheme not in ("http", "https") or not url.host:
+            problem = "MUSIC_URL is missing or not an http(s) URL"
+        elif url.path not in ("", "/") or url.query or url.fragment or url.userinfo:
+            problem = "MUSIC_URL must be the server root (no path, query or user)"
+        elif len(key := self.music_api_key.strip()) < 32 or not (key.isascii() and key.isprintable()) or " " in key:
+            problem = "MUSIC_API_KEY is missing, shorter than 32 characters, or not plain printable characters"
+        elif data not in folder.parents or media in (folder, *folder.parents):
+            # Under the data volume, and not make_media's folder or inside it
+            # (/tmp/brain_audio is served without a token). Deletes go by row
+            # (<id>.mp3 of music_jobs), so another folder's files stay safe.
+            problem = "MUSIC_DIR must be a folder of its own under /app/data"
+        elif self.music_connect_ip:
+            try:
+                ipaddress.ip_address(self.music_connect_ip)
+            except ValueError:
+                problem = "MUSIC_CONNECT_IP is not an IP address"
+        if not problem and url.scheme == "http":
+            target = self.music_connect_ip or url.host
+            try:
+                ip = ipaddress.ip_address(target)
+                private = ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+            except ValueError:
+                private = target == "localhost"
+            if not private:
+                problem = (
+                    "MUSIC_URL is plain http to a host off loopback and the tailnet (the key would travel unencrypted)"
+                )
+        if problem:
+            log.error("[CONFIG] MUSIC_ENABLED=true but %s; disabling make_music.", problem)
+            object.__setattr__(self, "music_enabled", False)
         return self
 
     @model_validator(mode="after")

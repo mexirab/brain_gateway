@@ -631,6 +631,14 @@ async def _shutdown_logic():
     except Exception as e:
         logger.warning("[MEDIA] Stopping watchers failed: %s", type(e).__name__)
 
+    # make_music jobs: their rows stay queued; the next start closes them as lost.
+    try:
+        from orchestrator import music_maker
+
+        await music_maker.shutdown()
+    except Exception as e:
+        logger.warning("[MUSIC] Stopping jobs failed: %s", type(e).__name__)
+
     # Stop progressive reply synthesis before the shared HTTP client closes
     # (a producer would otherwise fail on it and log a false chunk_failed).
     from orchestrator import audio_stream
@@ -735,6 +743,19 @@ async def _startup_logic():
             await media_maker.resume_pending()
         except Exception as e:
             logger.error("[MEDIA] Startup resume failed: %s", type(e).__name__, exc_info=True)
+    if _cfg.music_enabled:
+        # make_music, after Web Push is up: prune old songs, then close the jobs
+        # a restart cut off (ACE-Step can't hand them over any more) with a card.
+        from orchestrator import music_maker
+
+        try:
+            await asyncio.to_thread(music_maker.cleanup_old)
+        except Exception as e:
+            logger.error("[MUSIC] Startup prune failed: %s", type(e).__name__, exc_info=True)
+        try:
+            await music_maker.resume_pending()
+        except Exception as e:
+            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s", type(e).__name__, exc_info=True)
 
     # Pantry (F-015): a scan mid-vision when the process died can't resume —
     # flip it to failed so the review page offers Retry instead of spinning.
@@ -1472,6 +1493,13 @@ async def _startup_logic():
                 media_maker.cleanup_old()
             except Exception as e:
                 logger.error("[MEDIA] Cleanup failed: %s", type(e).__name__, exc_info=True)
+        if _cfg.music_enabled:
+            try:
+                from orchestrator import music_maker
+
+                music_maker.cleanup_old()
+            except Exception as e:
+                logger.error("[MUSIC] Cleanup failed: %s", type(e).__name__, exc_info=True)
         try:
             webpush_manager.prune_stale_subscriptions()
         except Exception as e:

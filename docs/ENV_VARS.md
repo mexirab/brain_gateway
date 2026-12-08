@@ -438,6 +438,20 @@ ComfyUI on a GPU box draws them (`orchestrator/media_maker.py`; runbook, model f
 | `COMFYUI_MEDIA_DIR` | `/app/data/generated_media` | Where Jess keeps finished files (`<id>.png\|mp4`). Absolute, its own folder: `/app/data` itself or a parent of it disables the feature. Not backed up. |
 | `COMFYUI_KEEP_DAYS` | `7` | Files and `media_jobs` rows older than this are pruned (startup + the daily `inbox_housekeeping` job), 1–3650. The inbox card itself goes after 24 h. |
 
+## Songs (`make_music` tool)
+
+ACE-Step 1.5 on a GPU box makes them (`orchestrator/music_maker.py`; runbook, box install and network: `docs/MUSIC.md`). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`. `validate_music_config` (`config.py`) clamps the numbers and, on an incomplete setup, logs `[CONFIG] MUSIC_ENABLED=true but …; disabling make_music.` and forces it off; a value that isn't true/false or a whole number logs an ERROR and reads as off / the default (never raises).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `MUSIC_ENABLED` | `false` | Enable `make_music`. When off it is removed from the LLM schema (`MUSIC_TOOL_NAMES`) and no task, prune or `/api/music` file exists; the handler stays registered and self-gates. Exposed as `shared.MUSIC_ENABLED`. Turning it on sends the style and lyrics to the music box — `docs/PRIVACY.md`. |
+| `MUSIC_URL` | (empty) | ACE-Step's server root, `http(s)://host:port`, no path, query or user. Live: `https://<box>.<tailnet>.ts.net:7860` via Tailscale Serve. Plain `http` is allowed only to loopback or a `100.64.0.0/10` address (every request carries the key). Required. |
+| `MUSIC_CONNECT_IP` | (empty) | IP to connect to instead of resolving `MUSIC_URL`'s host (containers can't resolve MagicDNS): the box's Tailscale `100.x` address. The Host header and TLS (SNI + certificate check) keep the URL's name. Must be an IP. |
+| `MUSIC_API_KEY` | (empty) | Bearer key for ACE-Step's REST API, the same value as `ACESTEP_API_KEY` in the box's `/etc/acestep.env`. At least 32 printable ASCII characters, no spaces. Required. Sent only to `MUSIC_URL`'s origin. |
+| `MUSIC_MAX_PENDING` | `2` | Songs in flight at once (1–5); one more is refused "busy". The box makes one at a time, so the second waits. |
+| `MUSIC_DIR` | `/app/data/generated_music` | Where Jess keeps finished songs (`<id>.mp3`). Absolute, a folder of its own under `/app/data` (not make_media's folder or inside it), or the feature turns off. Not backed up. |
+| `MUSIC_KEEP_DAYS` | `7` | Songs and `music_jobs` rows older than this are pruned (startup + the daily `inbox_housekeeping` job), 1–3650. The inbox card itself goes after 24 h. |
+
 ## Coder box gate
 
 Brain access for sandboxed Qwen Code boxes on `coder-net` (`orchestrator/coder_gate.py`; routes + rules: `TECHNICAL_REFERENCE.md` → Coder Gate; the box itself: `docs/CODER.md`; plan: `docs/internal/CODER_PLAN.md`). Off by default; turning it on is part of the box setup (`docs/CODER.md` → Setup). `validate_coder_config` (`config.py`) replaces a non-finite number with the default, clamps every number below, and on a bad network layout logs `[CONFIG] …; coder gate disabled, coder-net guard stays on.` and forces `CODER_ENABLED` off (never raises). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`.

@@ -89,7 +89,7 @@ counts as a write):
   logging and ``routine_action`` done (a fake "meds taken" stops the meds
   nudge), ``helios_power`` sleep (a hard power cut of the brain's box);
 - makes something that arrives later with a push: ``make_media`` (a picture
-  or video);
+  or video), ``make_music`` (a song);
 - lists and records: ``shopping_list``, ``add_task`` / ``complete_task`` /
   ``drop_task``, ``pantry``, ``meal_plan``, ``spreadsheet`` writes, and the
   workout writes (``workout_setup``, ``modify_workout``, ``log_set``), whose
@@ -411,6 +411,7 @@ ROUTINE = "routine"
 HELIOS = "helios"
 WORKOUT = "workout"
 MEDIA = "media"
+MUSIC = "music"
 
 
 @dataclass(frozen=True)
@@ -508,6 +509,7 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     "log_set": GatedTool(_fs(WORKOUT)),
     # Queues GPU work and a push later; no outside text may start it.
     "make_media": GatedTool(_fs(MEDIA)),
+    "make_music": GatedTool(_fs(MUSIC)),
 }
 
 # Judged on every turn by the URL rule, not by the families.
@@ -1132,6 +1134,20 @@ def _fold(words: str, family: str) -> str:
     return _WORKOUT_FOLD_RE.sub(lambda m: m.group(0).replace(" ", ""), words) if family == WORKOUT else words
 
 
+# Song nouns for the MUSIC phrases (singular or plural). No "track" ("make a
+# track of my spending") and no "record" ("make a record of it").
+_MUSIC_NOUN_RX = (
+    r"(?:song|tune|jingle|melody|melodies|lullaby|lullabies|ballad|anthem|beat|rap|instrumental|soundtrack|"
+    r"serenade|ditty|ditties)s?"
+)
+# After a MUSIC phrase's noun: not part of another thing ("a song review", "a
+# tune-up", "a beat sheet", "music theory notes", "music mode"). The phrases
+# see words joined by spaces, so "tune-up" arrives as "tune up".
+_MUSIC_NOT_A_SONG = (
+    r"(?!\w| up\b| by (?:beat|step)\b| (?:reviews?|lists?|playlists?|recommendations?|suggestions?|titles?|names?|charts?|quiz|quizzes|"
+    r"requests?|saber|sheets?|mix(?:es)?|rankings?|analysis|analyses|summary|summaries|essays?|notes|"
+    r"flashcards?|theory|history|mode|channels?|stations?|bells?|apps?|players?|videos?)\b)"
+)
 # Media nouns for the MEDIA phrases (singular or plural).
 _MEDIA_NOUN_RX = (
     r"(?:picture|pic|image|photo|video|clip|drawing|painting|illustration|artwork|wallpaper|portrait|animation|"
@@ -1399,6 +1415,26 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
         r"(?:video|clip|animation|gif|picture|painting|drawing|cartoon|sketch)",
         r"bring (?:this|that|the|my|it)(?: \w+){0,2} to life",
     ),
+    # Asking for a new song in so many words, same shape as MEDIA: a creation
+    # verb, a count word, up to three describing words and a song noun that
+    # isn't part of another thing ("a song review", "a song list"). "play a
+    # song" / "find me a song" don't make one. Plus "sing me a / something …"
+    # ("sing me the news" reads it out), "make some music" and "turn this poem
+    # into a song".
+    MUSIC: _rx(
+        r"(?:make|create|generate|write|compose|produce|sing|record)(?: me| us)? "
+        r"(?:a|an|another|some|more|one|two|three|\d+)(?: (?!(?:from|of|in|on|with|about|for|to|out|into|off|at|"
+        r"by|this|that|the|my|your|his|her|their|its|our|these|those|using|without)\b)\w+){0,3} "
+        + _MUSIC_NOUN_RX
+        + _MUSIC_NOT_A_SONG,
+        r"sing (?:me|us) (?:a|an|another|some|something|one)\b",
+        r"(?:make|create|compose|write|generate)(?: me| us)? (?:some |a little |a bit of )?music" + _MUSIC_NOT_A_SONG,
+        # "set my alarm to a song" sets an alarm: no alarm / timer / ringtone /
+        # playlist / reminder objects.
+        r"(?:turn|put|set|make) (?:this|that|it|these|those|my|the)"
+        r"(?: (?!(?:alarms?|timers?|ringtones?|playlists?|reminders?|wake)\b)\w+){0,3} (?:to|into) (?:a |an )?"
+        r"(?:music|song|tune|melody|jingle|lullaby|rap)" + _MUSIC_NOT_A_SONG,
+    ),
 }
 
 # Family verbs that are often nouns: they count unless a determiner comes
@@ -1540,8 +1576,9 @@ _FAMILY_WRITE_VERBS: Dict[str, FrozenSet[str]] = {
     MEMORY: _STORAGE_VERBS,
     FOCUS: _terms("start starting begin kick run set"),
     HELIOS: _terms("sleep shutdown hibernate suspend unplug"),
-    # None: only the MEDIA phrases count (see _FAMILY_PHRASES).
+    # None: only the MEDIA / MUSIC phrases count (see _FAMILY_PHRASES).
     MEDIA: frozenset(),
+    MUSIC: frozenset(),
 }
 _DETERMINERS = _terms(
     "a an the my your our his her their its this that these those any some every each new last latest recent one"
@@ -1588,6 +1625,12 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     MEDIA: _terms(
         "picture pictures pic pics image images photo photos video videos clip clips drawing drawings painting "
         "paintings illustration illustrations artwork wallpaper wallpapers portrait portraits animation selfie gif"
+    ),
+    MUSIC: _terms(
+        # Not "beat", "rap", "music", "anthem", "instrumental": nouns of other
+        # families too ("the beets you'll beat"), and a MUSIC phrase carries
+        # its own noun anyway.
+        "song songs tune tunes jingle jingles melody melodies lullaby lullabies ballad ballads soundtrack serenade"
     ),
 }
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {
