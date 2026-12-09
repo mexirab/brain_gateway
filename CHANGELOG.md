@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light pairing QR draws right away; runbook recreates after `.env` edits (2026-12-09)
+
+Branch `fix/light-pair-qr-eof`. Found while pairing the real phone on Jupiter.
+
+### Fixed
+- **`scripts/light_pair.py` showed the QR only after the pairing window closed.** It called `sys.stdout.close()` to hand the payload to `qrencode`, but Python opens fd 1 with `closefd=False`, so the pipe stayed open until the script exited. The new `_end_stdout()` points fd 1 at /dev/null, which closes the pipe while the script waits for the phone.
+- **`docs/LIGHT_PHONE.md` told you to edit `.env` without a recreate.** That covered setup steps 2 and 4, the lost-phone token and `LIGHT_ENABLED=false`. Each was a silent no-op: the orchestrator reads `/app/.env` once at start, and plain `up -d` sees no compose change. Each step now ends in `docker compose up -d --force-recreate orchestrator`.
+  - "Cut everything off" now starts with `tailscale funnel --https=10000 off`.
+  - The push-host step says what `--list` and the registration log can and can't show.
+  - Step 7 says the rendered QR is the token: keep it out of captured output, with a PNG recipe under `umask 077`.
+
+### Docs
+- `docs/ENV_VARS.md` preamble and a CLAUDE.md line: after any `.env` edit, force-recreate the service.
+
+### Upgrade actions
+None. The deploy recreates nothing: the change is a host script, tests and docs.
+
+### Files
+`scripts/light_pair.py`, `orchestrator/tests/test_light_pair_script.py` (new), `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
 ## [Unreleased] — Light Phone bridge: `/light/v1` for the Light Phone III "Jess" tool (2026-12-08)
 
 Branch `feat/light-phone-bridge`. Default off (`LIGHT_ENABLED`, compose profile `light`).
