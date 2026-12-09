@@ -1406,6 +1406,22 @@ class TestVoiceSizeLimits:
         async def chat():
             return {"ok": True}
 
+        @app.get("/light/v1/status")
+        async def status():
+            return {"ok": True}
+
+        @app.delete("/light/v1/device")
+        async def unpair():
+            return {"ok": True}
+
+        @app.post("/api/chat")
+        async def api_chat():
+            return {"ok": True}
+
+        @app.post("/api/light/devices")
+        async def api_light():
+            return {"ok": True}
+
         return TestClient(app)
 
     def test_voice_path_gets_its_own_cap(self, size_app):
@@ -1427,6 +1443,38 @@ class TestVoiceSizeLimits:
             yield b"x" * 1000
 
         assert size_app.post("/light/v1/voice/turn", content=body()).status_code == 411
+
+    def test_chunked_body_refused_on_every_light_route(self, size_app):
+        # Without Content-Length the 16 KB cap can't be checked up front, and
+        # a handler would read the whole stream (request.json()).
+        def body():
+            yield b"x" * (64 * 1024)
+
+        assert size_app.post("/light/v1/chat", content=body()).status_code == 411
+        assert size_app.request("DELETE", "/light/v1/device", content=body()).status_code == 411
+        assert size_app.request("GET", "/light/v1/status", content=body()).status_code == 411
+        # The exact-path voice route, spelled with the trailing newline the router still serves.
+        assert size_app.post("/light/v1/voice/turn%0a", content=body()).status_code == 411
+
+    def test_transfer_encoding_beside_content_length_refused(self, size_app):
+        # h11 reads the chunked body and ignores the length, so the cap would
+        # check the stated number, not the real body: refuse the pair outright.
+        r = size_app.post("/light/v1/chat", content=b"{}", headers={"Transfer-Encoding": "chunked"})
+        assert r.status_code == 411
+
+    def test_bodiless_light_requests_and_other_routes_unchanged(self, size_app):
+        def body():
+            yield b"{}"
+
+        # No body, no length: a normal GET / DELETE from the phone.
+        assert size_app.get("/light/v1/status").status_code == 200
+        assert size_app.delete("/light/v1/device").status_code == 200
+        # A sized empty JSON body (what the phone sends for "done" / "new chat").
+        assert size_app.post("/light/v1/chat", json={}).status_code == 200
+        # Outside /light/ chunked bodies keep working (only the listed uploads need a length),
+        # including the dashboard's /api/light/* admin routes.
+        assert size_app.post("/api/chat", content=body()).status_code == 200
+        assert size_app.post("/api/light/devices", content=body()).status_code == 200
 
 
 class TestVoiceRoutes:

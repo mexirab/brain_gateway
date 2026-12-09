@@ -699,7 +699,7 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
   - 429 `locked_out` + `Retry-After` for bad tokens during a lockout (more than 20 bad tokens in 60 s → 15 min, not counted again);
   - 400 `bad_device` (`X-Light-Device` must be a lowercase UUID);
   - 429 `rate_limited` (more than 120 requests a minute per device).
-- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`), except exactly `POST /light/v1/voice/turn`: `light_voice.max_body()` (`LIGHT_VOICE_MAX_SECONDS` × 16 kHz × 2 + 4 KB), Content-Length required (411), read with a cap (`request_body.read_capped`).
+- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`), except exactly `POST /light/v1/voice/turn`: `light_voice.max_body()` (`LIGHT_VOICE_MAX_SECONDS` × 16 kHz × 2 + 4 KB), read with a cap (`request_body.read_capped`). Any `/light/` request carrying `Transfer-Encoding` gets 411 (any method, even beside a Content-Length, which h11 would ignore), so no handler reads an unsized body.
 - Every phone route except `POST /device` and `DELETE /device` returns 409 `not_registered` / `not_approved` unless the device is registered and approved. Each call stamps `last_seen_at`.
 
 Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.

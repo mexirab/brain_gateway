@@ -289,8 +289,18 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         path = _routed_path(request)
         content_length = request.headers.get("content-length")
         # A chunked body has no Content-Length and would skip the cap entirely.
-        # Enforced for the pantry upload (other routes predate this check).
-        if not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS:
+        # Refused on the upload routes in _LENGTH_REQUIRED_PATHS (other /api
+        # routes predate this check), and on every /light/ route any request
+        # that carries Transfer-Encoding at all, whatever the method and even
+        # with a Content-Length beside it: h11 (uvicorn's fallback parser when
+        # httptools is missing) reads the chunked body and ignores the length,
+        # so the cap below would check the wrong number. The bridge is
+        # published off the tailnet, its bodies are small JSON or one WAV, and
+        # the phone always sends Content-Length. A GET with neither header has
+        # no body and passes.
+        if (path.startswith("/light/") and "transfer-encoding" in request.headers) or (
+            not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS
+        ):
             return JSONResponse({"error": "Content-Length required"}, status_code=411)
         if content_length:
             if path == LIGHT_VOICE_PATH and request.method == "POST":

@@ -25,7 +25,7 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
 
 1. **Funnel** publishes one port (10000). Funnel only allows 443, 8443 and 10000, and on Jupiter the other two are tailnet-only Tailscale Serve ports: 443 is the dashboard, 8443 is the whole orchestrator API. **Never funnel 443 or 8443.**
 2. **Caddy** (`deploy/light-edge/Caddyfile`):
-   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The one exception to 16 KB is `POST /light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip). The orchestrator holds that path to `light_voice.max_body()`, requires Content-Length there (411), and gives every other path, method or spelling 16 KB;
+   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The one exception to 16 KB is `POST /light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip). The orchestrator holds that path to `light_voice.max_body()`, gives every other path, method or spelling 16 KB, and refuses any `/light/` request that carries `Transfer-Encoding` (411), so every body has a checked length;
    - has header/body/idle timeouts and no access log;
    - runs read-only with `cap_drop: ALL` and pids/memory/CPU limits.
 3. **Edge confinement** (`orchestrator/light_auth.py`, checked first in `BearerAuthMiddleware`):
@@ -207,10 +207,9 @@ Caddy logs only to `docker logs light-edge`.
 
 ## Known limits
 
-- **Unverified on real hardware.** Push delivery through Light's production gateway, and whether a sideloaded tool can post notifications (light-sdk #343), both need checking on the phone.
+- **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
-- **Unbounded chunked bodies.** The 16 KB body cap relies on Content-Length (Caddy caps edge traffic). A tailnet caller holding LIGHT_TOKEN could stream a larger chunked body to most routes; the voice upload refuses chunked bodies (411) and reads with a cap.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
 - **No Grafana row yet.**
 - **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.
