@@ -2415,3 +2415,34 @@ LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
 )
 for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
     LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)
+# kind: turn (the phone spoke) | speak ("Hear it" on a typed reply).
+# result: done | empty (nothing heard) | stt_down | tts_down | brain_error |
+#         bad_audio | busy | rate_limited | duplicate | error
+LIGHT_VOICE_TURNS_TOTAL = Counter(
+    "bgw_light_voice_turns_total",
+    "Voice turns and spoken replies for a Light Phone",
+    ["kind", "result"],
+)
+for _k in ("turn", "speak"):
+    for _r in (
+        "done",
+        "empty",
+        "stt_down",
+        "tts_down",
+        "brain_error",
+        "bad_audio",
+        "busy",
+        "rate_limited",
+        "duplicate",
+        "error",
+    ):
+        LIGHT_VOICE_TURNS_TOTAL.labels(kind=_k, result=_r)
+# stage: transcribe (incl. a Helios wake) | think (the chat turn) | speak (all TTS segments)
+LIGHT_VOICE_STAGE_SECONDS = Histogram(
+    "bgw_light_voice_stage_seconds",
+    "Time a Light Phone voice job spent in each stage",
+    ["stage"],
+    buckets=(0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300),
+)
+for _s in ("transcribe", "think", "speak"):
+    LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)

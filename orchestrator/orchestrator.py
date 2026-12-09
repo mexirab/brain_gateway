@@ -55,6 +55,8 @@ from orchestrator import (
     coder_gate,
     job_heartbeat,
     light_auth,
+    light_chat,
+    light_voice,
     shared,
     state_store,  # REST API routes (infrastructure endpoints)
 )
@@ -249,10 +251,18 @@ _PATH_UPLOAD_LIMITS = {
 
 # Light Phone bridge: every /light/v1 body is a small JSON object (a chat
 # message is ≤ LIGHT_CHAT_MAX_CHARS). The light-edge proxy caps it at 16 KB too.
+# One exception: the tap-to-talk clip (POST only, exact path), a 16 kHz mono
+# WAV of at most LIGHT_VOICE_MAX_SECONDS (light_voice.max_body(); Caddy: 1 MB).
 LIGHT_MAX_BODY = 16 * 1024
+LIGHT_VOICE_PATH = "/light/v1/voice/turn"
 
 # Upload routes that refuse chunked (length-less) bodies.
-_LENGTH_REQUIRED_PATHS = {"/api/pantry/scan", "/api/documents/suggest-name", "/api/self_audit/alert"}
+_LENGTH_REQUIRED_PATHS = {
+    "/api/pantry/scan",
+    "/api/documents/suggest-name",
+    "/api/self_audit/alert",
+    LIGHT_VOICE_PATH,
+}
 
 
 def _routed_path(request: Request) -> str:
@@ -283,7 +293,9 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         if not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS:
             return JSONResponse({"error": "Content-Length required"}, status_code=411)
         if content_length:
-            if path.startswith("/light/"):
+            if path == LIGHT_VOICE_PATH and request.method == "POST":
+                limit = light_voice.max_body()
+            elif path.startswith("/light/"):
                 limit = LIGHT_MAX_BODY
             elif request.method == "POST":
                 limit = _PATH_UPLOAD_LIMITS.get(path) or (
@@ -556,6 +568,7 @@ async def chat_completions(req: Request):
     #   2) OpenAI-style STT client — our /v1/audio/transcriptions proxy sets a consume-on-read
     #      flag; the next chat request within VOICE_FLAG_WINDOW_SEC is voice.
     is_voice = False
+    phone_voice = False  # a Light Phone voice turn: spoken style, but not voice in the house
     client_ip = req.client.host if req.client else ""
     ha_ip = os.environ.get("HA_URL", "").replace("http://", "").replace("https://", "").split(":")[0]
     first_content = str(raw_msgs[0].get("content", "")) if raw_msgs else ""
@@ -588,6 +601,11 @@ async def chat_completions(req: Request):
         logger.info("[CHAT] Voice user query (%d chars)", len(user_text))
         # Replace messages: drop HA system/history, keep just the latest user query
         body["messages"] = [{"role": "user", "content": user_text}]
+    elif light_chat.is_voice_relay(req.headers):
+        # The Light Phone's tap-to-talk turn, relayed by light_chat with a
+        # per-process token (no outside caller can set it).
+        is_voice = phone_voice = True
+        logger.info("[CHAT] Light Phone voice turn")
     elif shared.consume_voice_flag():
         is_voice = True
         logger.info("[CHAT] Detected STT-proxy voice turn (beacon consumed)")
@@ -595,7 +613,10 @@ async def chat_completions(req: Request):
     # Update the sticky voice-activity timestamp (used by reminder_manager to
     # suppress announcements mid-conversation). Covers HA Assist too — its
     # path doesn't go through the STT proxy, so STT-side marking misses it.
-    if is_voice:
+    # Not for a phone voice turn: the owner may be away, and marking it would hold
+    # back house-speaker announcements for a minute (a suppressed calendar alert
+    # is marked sent, so it would be lost).
+    if is_voice and not phone_voice:
         shared.mark_voice_activity()
 
     from orchestrator.cloud_brain import conversation_id_var
@@ -654,12 +675,16 @@ async def _shutdown_logic():
     # Light Phone chat jobs are RAM-only: say how many a restart drops, so a
     # "my reply never came" can be matched to a deploy.
     try:
-        from orchestrator import light_chat
-
         dropped = light_chat.active_jobs()
         unread = light_chat.unread_replies()
-        if dropped or unread:
-            logger.info("[LIGHT] Shutdown drops %d unfinished phone chat job(s), %d unread reply(ies)", dropped, unread)
+        voice = light_voice.active_jobs()
+        if dropped or unread or voice:
+            logger.info(
+                "[LIGHT] Shutdown drops %d unfinished phone chat job(s), %d unread reply(ies), %d voice job(s)",
+                dropped,
+                unread,
+                voice,
+            )
     except Exception as e:
         logger.debug("[LIGHT] Shutdown job count failed: %s", type(e).__name__)
 

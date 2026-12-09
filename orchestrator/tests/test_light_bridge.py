@@ -1118,3 +1118,627 @@ class TestRoutes:
 
         r = TestClient(app).post("/light/v1/chat", content=b"x" * (orch.LIGHT_MAX_BODY + 1))
         assert r.status_code == 413
+
+
+# ===========================================================================
+# Today (the merged calendar on the phone)
+# ===========================================================================
+
+
+def _cal_event(title: str, hour: int, source: str, all_day: bool = False):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from orchestrator import shared
+    from orchestrator.calendar_types import CalendarEvent
+
+    tz = ZoneInfo(shared.TIMEZONE)
+    now = datetime.now(tz)
+    start = now.replace(hour=0 if all_day else hour, minute=0, second=0, microsecond=0)
+    end = start + (timedelta(days=1) if all_day else timedelta(minutes=30))
+    return CalendarEvent(
+        id=f"src-{title}", title=title, start=start, end=end, all_day=all_day, source=source, location=""
+    )
+
+
+@pytest.fixture
+def calendar_stub(monkeypatch):
+    """calendar_sources.get_events answering a set response; counts calls."""
+    from orchestrator import calendar_sources
+    from orchestrator.calendar_types import CalendarResponse
+
+    state = {"calls": 0, "resp": CalendarResponse(success=True, events=[])}
+
+    async def fake_get_events(start, end, timeout=8.0):
+        state["calls"] += 1
+        state["window"] = (start, end)
+        return state["resp"]
+
+    monkeypatch.setattr(calendar_sources, "get_events", fake_get_events)
+    monkeypatch.setattr(calendar_sources, "health", lambda: {"phone_sync": {"expected": True, "age_minutes": 42}})
+    return state
+
+
+class TestToday:
+    def test_merged_events_with_work_flag(self, light_client, admin_client, calendar_stub):
+        from orchestrator import calendar_sources
+        from orchestrator.calendar_types import CalendarResponse
+
+        work = _cal_event("Standup", 9, "exchange")
+        home = _cal_event("Dentist", 15, "caldav")
+        calendar_stub["resp"] = CalendarResponse(success=True, events=[work, home])
+        _register_approved(light_client, admin_client)
+        r = light_client.get("/light/v1/today", headers=_headers())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert [e["title"] for e in body["events"]] == ["Standup", "Dentist"]
+        assert [e["work"] for e in body["events"]] == [True, False]
+        assert body["events"][0]["id"] == calendar_sources.alert_key(work)
+        assert body["unavailable"] == [] and body["work_synced_minutes"] == 42
+        assert "description" not in body["events"][0]
+        start, end = calendar_stub["window"]
+        assert (end - start).days == 1 and start.hour == 0
+
+    def test_complete_answer_cached_partial_not(self, light_client, admin_client, calendar_stub):
+        from orchestrator.calendar_types import CalendarResponse
+
+        _register_approved(light_client, admin_client)
+        light_client.get("/light/v1/today", headers=_headers())
+        light_client.get("/light/v1/today", headers=_headers())
+        assert calendar_stub["calls"] == 1
+        light_client.get("/light/v1/today?days=2", headers=_headers())
+        assert calendar_stub["calls"] == 2  # its own cache entry
+        routes_light.reset_for_tests()
+        calendar_stub["resp"] = CalendarResponse(success=True, events=[], failed_sources=["exchange"])
+        r1 = light_client.get("/light/v1/today", headers=_headers())
+        light_client.get("/light/v1/today", headers=_headers())
+        assert calendar_stub["calls"] == 4
+        assert r1.json()["unavailable"] == ["work"]
+
+    def test_no_calendar_configured(self, light_client, admin_client, calendar_stub):
+        from orchestrator.calendar_types import CalendarResponse
+
+        calendar_stub["resp"] = CalendarResponse(success=False, error="No calendar is configured")
+        _register_approved(light_client, admin_client)
+        assert light_client.get("/light/v1/today", headers=_headers()).status_code == 503
+
+    def test_gates(self, light_client, admin_client, calendar_stub, monkeypatch):
+        assert light_client.get("/light/v1/today", headers=_headers()).status_code == 409
+        _register_approved(light_client, admin_client)
+        assert light_client.get("/light/v1/today?days=3", headers=_headers()).status_code == 400
+        monkeypatch.setattr(settings, "light_today_enabled", False)
+        assert light_client.get("/light/v1/today", headers=_headers()).status_code == 404
+
+    def test_device_answer_advertises_features(self, light_client, admin_client, monkeypatch):
+        from orchestrator import calendar_sources, shared
+
+        monkeypatch.setattr(settings, "light_show_text", False)
+        monkeypatch.setattr(calendar_sources, "is_configured", lambda: True)
+        monkeypatch.setattr(settings, "stt_url", "http://stt.test:8003")
+        monkeypatch.setattr(shared, "tts_backend", _FakeTTS())
+        features = _register_approved(light_client, admin_client)["features"]
+        assert features["today"] is True and features["voice"] is True and features["show_text"] is False
+
+    def test_features_off_when_they_could_never_work(self, light_client, admin_client, monkeypatch):
+        from orchestrator import calendar_sources, shared
+
+        monkeypatch.setattr(calendar_sources, "is_configured", lambda: False)
+        monkeypatch.setattr(settings, "stt_url", "")
+        monkeypatch.setattr(shared, "tts_backend", _FakeTTS())
+        features = _register_approved(light_client, admin_client)["features"]
+        assert features["today"] is False and features["voice"] is False
+
+
+# ===========================================================================
+# Voice (tap to talk + spoken replies)
+# ===========================================================================
+
+
+def _wav(seconds: float = 1.0, rate: int = 16000, channels: int = 1, width: int = 2, amp=3000) -> bytes:
+    """A sine WAV; ``amp`` may be a list of amplitudes, one per equal slice."""
+    import io
+    import math
+    import struct
+    import wave
+
+    amps = amp if isinstance(amp, list) else [amp]
+    n = int(seconds * rate)
+    frames = bytearray()
+    for i in range(n):
+        a = amps[min(len(amps) - 1, i * len(amps) // max(1, n))]
+        v = int(a * math.sin(2 * math.pi * 220 * i / rate))
+        sample = struct.pack("<h", v) if width == 2 else struct.pack("<B", (v >> 8) + 128)
+        frames += sample * channels
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+class _FakeTTS:
+    audio_format = "audio/wav"
+
+    def __init__(self, fail: bool = False):
+        self.calls: list = []
+        self.fail = fail
+
+    async def synthesize(self, text, voice=None, style=""):
+        self.calls.append(text)
+        if self.fail:
+            raise httpx.ConnectError("tts down")
+        return _wav(0.4, rate=24000)
+
+
+async def _settle() -> None:
+    from orchestrator import light_voice
+
+    for _ in range(50):
+        pending = [t for t in (*light_voice._bg_tasks, *light_chat._bg_tasks) if not t.done()]
+        if not pending:
+            return
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.fixture
+def voice_on(tmp_db, light_on, monkeypatch):
+    """Paired device, STT up and saying ``state["text"]``, a fake TTS."""
+    from orchestrator import light_voice, shared, stt_client
+
+    _pair()
+    light_voice.reset_for_tests()
+    state = {"up": True, "text": "what's on my calendar today", "transcribed": 0, "wakes": 0}
+
+    async def reachable(client):
+        return state["up"]
+
+    async def wait_ready(client, timeout_s):
+        return state.get("wakes_up", False)
+
+    async def transcribe(client, audio, filename, mime_type, timeout=60.0):
+        state["transcribed"] += 1
+        state["audio"] = audio
+        return state["text"]
+
+    async def wake():
+        state["wakes"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(stt_client, "reachable", reachable)
+    monkeypatch.setattr(stt_client, "wait_ready", wait_ready)
+    monkeypatch.setattr(stt_client, "transcribe", transcribe)
+    monkeypatch.setattr("orchestrator.helios_power.wake_helios", wake)
+    monkeypatch.setattr(
+        light_push, "fire_wake", lambda reason, device_id=None: state.setdefault("pushed", []).append(reason)
+    )
+    tts = _FakeTTS()
+    monkeypatch.setattr(shared, "tts_backend", tts)
+    state["tts"] = tts
+    yield state
+    light_voice.reset_for_tests()
+
+
+class TestVoiceAudio:
+    def test_envelope_follows_loudness(self):
+        from orchestrator import light_voice
+
+        levels, duration_ms = light_voice.envelope(_wav(1.0, amp=[800, 8000]))
+        assert duration_ms == 1000
+        assert len(levels) == light_voice.ENVELOPE_FPS
+        assert all(0 <= v <= 255 for v in levels)
+        quiet, loud = levels[: len(levels) // 2 - 1], levels[len(levels) // 2 + 1 :]
+        assert max(quiet) < min(loud) and max(loud) >= 240
+
+    def test_envelope_of_silence_and_non_wav(self):
+        from orchestrator import light_voice
+
+        assert set(light_voice.envelope(_wav(0.5, amp=0))[0]) == {0}
+        assert light_voice.envelope(b"ID3 not a wav") == ([], 0)
+
+    @pytest.mark.parametrize(
+        "kwargs,error",
+        [
+            pytest.param({"channels": 2}, "bad_audio_format", id="stereo"),
+            pytest.param({"width": 1}, "bad_audio", id="8-bit"),
+            pytest.param({"rate": 44100}, "bad_audio_format", id="44k"),
+            pytest.param({"seconds": 0.1}, "too_short", id="short"),
+            pytest.param({"seconds": 4.5}, "too_long", id="long"),
+        ],
+    )
+    def test_clip_checks(self, kwargs, error, monkeypatch):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(settings, "light_voice_max_seconds", 3)
+        assert light_voice._check_wav(_wav(**kwargs))[0] == error
+
+    def test_good_clip(self):
+        from orchestrator import light_voice
+
+        error, seconds, clean = light_voice._check_wav(_wav(2.0))
+        assert error is None and abs(seconds - 2.0) < 0.01
+        assert clean == _wav(2.0)  # already canonical: rebuilt byte for byte
+
+    def test_only_a_rebuilt_wav_is_forwarded(self):
+        """A short first fmt chunk with a codec tag (ffmpeg would decode by it) and an
+        extra chunk: parse_wav reads the later PCM fmt, and what goes to STT is a
+        fresh 44-byte PCM header plus the samples, never the upload."""
+        import struct
+
+        from orchestrator import light_voice
+
+        pcm = _wav(1.0)[44:]
+        decoy_fmt = b"fmt " + struct.pack("<I", 14) + struct.pack("<HHIIH", 0x0055, 1, 16000, 2000, 1)
+        pcm_fmt = b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
+        extra = b"LIST" + struct.pack("<I", 4) + b"INFO"
+        body = b"WAVE" + decoy_fmt + pcm_fmt + extra + b"data" + struct.pack("<I", len(pcm)) + pcm
+        crafted = b"RIFF" + struct.pack("<I", len(body)) + body
+        error, _, clean = light_voice._check_wav(crafted)
+        assert error is None
+        assert clean == light_voice._pcm16_wav(pcm, 16000)
+        assert clean.count(b"fmt ") == 1 and b"LIST" not in clean and len(clean) == 44 + len(pcm)
+
+    def test_body_cap_covers_the_longest_clip(self, monkeypatch):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(settings, "light_voice_max_seconds", 30)
+        assert len(_wav(30.0)) <= light_voice.max_body() <= 1_000_000  # Caddy: max_size 1MB
+
+
+class TestVoiceSizeLimits:
+    @pytest.fixture
+    def size_app(self, light_on):
+        import orchestrator.orchestrator as orch
+
+        app = FastAPI()
+        app.add_middleware(orch.RequestSizeLimitMiddleware)
+
+        @app.post("/light/v1/voice/turn")
+        async def turn():
+            return {"ok": True}
+
+        @app.get("/light/v1/voice/turn")
+        async def turn_get():
+            return {"ok": True}
+
+        @app.post("/light/v1/chat")
+        async def chat():
+            return {"ok": True}
+
+        return TestClient(app)
+
+    def test_voice_path_gets_its_own_cap(self, size_app):
+        from orchestrator import light_voice
+
+        assert size_app.post("/light/v1/voice/turn", content=b"x" * 200_000).status_code == 200
+        assert size_app.post("/light/v1/voice/turn", content=b"x" * (light_voice.max_body() + 1)).status_code == 413
+
+    def test_every_other_light_body_stays_small(self, size_app):
+        import orchestrator.orchestrator as orch
+
+        assert size_app.post("/light/v1/chat", content=b"x" * (orch.LIGHT_MAX_BODY + 1)).status_code == 413
+        # The exception is POST-only and exact-path.
+        r = size_app.request("GET", "/light/v1/voice/turn", content=b"x" * (orch.LIGHT_MAX_BODY + 1))
+        assert r.status_code == 413
+
+    def test_chunked_voice_upload_refused(self, size_app):
+        def body():
+            yield b"x" * 1000
+
+        assert size_app.post("/light/v1/voice/turn", content=body()).status_code == 411
+
+
+class TestVoiceRoutes:
+    def _post(self, client, audio, ctype="audio/wav", msg="voice-0000001"):
+        return client.post(
+            "/light/v1/voice/turn",
+            headers={**_headers(), "Content-Type": ctype, "X-Client-Msg-Id": msg},
+            content=audio,
+        )
+
+    def test_unpaired_and_feature_off(self, light_client, admin_client, monkeypatch):
+        assert self._post(light_client, _wav()).status_code == 409
+        _register_approved(light_client, admin_client)
+        monkeypatch.setattr(settings, "light_voice_enabled", False)
+        assert self._post(light_client, _wav()).status_code == 404
+        r = light_client.post("/light/v1/voice/speak", headers=_headers(), json={"chat_job_id": "0" * 32})
+        assert r.status_code == 404
+
+    def test_wrong_type_and_oversize(self, light_client, admin_client, monkeypatch):
+        from orchestrator import light_voice
+
+        _register_approved(light_client, admin_client)
+        assert self._post(light_client, _wav(), ctype="audio/mpeg").status_code == 415
+        monkeypatch.setattr(light_voice, "max_body", lambda: 1000)
+        assert self._post(light_client, _wav()).status_code == 413
+
+    def test_bad_clip_and_msg_id(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        r = self._post(light_client, _wav(channels=2))
+        assert r.status_code == 400 and r.json()["error"] == "bad_audio_format"
+        assert self._post(light_client, _wav(), msg="x").status_code == 400
+
+    def test_busy_and_retry_answered_before_reading(self, light_client, admin_client, monkeypatch):
+        from orchestrator import light_voice
+
+        _register_approved(light_client, admin_client)
+        light_voice.reset_for_tests()
+        job = light_voice._new_job(DEVICE, "turn", "voice-0000020")  # running
+        reads = []
+        real_read = routes_light._read_capped
+        monkeypatch.setattr(routes_light, "_read_capped", lambda request, limit: reads.append(1))
+        r = self._post(light_client, _wav(), msg="voice-0000020")
+        assert r.status_code == 202 and r.json()["job_id"] == job["id"]
+        r = self._post(light_client, _wav(), msg="voice-0000021")
+        assert r.status_code == 429 and r.json()["error"] == "busy"
+        assert reads == []
+        light_voice.reset_for_tests()
+        # Another upload from this phone still being read: also refused unread.
+        assert light_voice.begin_upload(DEVICE)
+        r = self._post(light_client, _wav(), msg="voice-0000022")
+        assert r.status_code == 429 and reads == []
+        light_voice.end_upload(DEVICE)
+        monkeypatch.setattr(routes_light, "_read_capped", real_read)
+        assert self._post(light_client, _wav(channels=2), msg="voice-0000023").status_code == 400
+        assert light_voice.begin_upload(DEVICE)  # the slot was released after that read
+        light_voice.reset_for_tests()
+
+    def test_unknown_job_and_segment(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        assert light_client.get("/light/v1/voice/jobs/nope", headers=_headers()).status_code == 404
+        assert light_client.get(f"/light/v1/voice/jobs/{'a' * 32}", headers=_headers()).status_code == 404
+        r = light_client.get(f"/light/v1/voice/jobs/{'a' * 32}/audio/0", headers=_headers())
+        assert r.status_code == 404
+
+
+class TestVoicePipeline:
+    async def test_turn_transcribes_relays_as_voice_and_speaks(self, voice_on):
+        from orchestrator import light_voice
+
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(
+                return_value=_chat_reply("You have two meetings. Standup is at nine.")
+            )
+            status, body = light_voice.start_turn(DEVICE, "voice-0000001", _wav(1.0))
+            assert status == 202
+            await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "done" and job["transcript"] == "what's on my calendar today"
+        assert job["reply"].startswith("You have two meetings")
+        assert job["segments"] and job["speech_done"]
+        seg = job["segments"][0]
+        assert seg["media_type"] == "audio/wav" and seg["duration_ms"] == 400
+        assert len(seg["envelope"]) == 20
+        audio, media_type = light_voice.segment_audio(DEVICE, body["job_id"], 0)
+        assert audio.startswith(b"RIFF") and media_type == "audio/wav"
+        # The relay carries the voice marker, and only this process's token passes.
+        sent = route.calls.last.request
+        assert light_chat.is_voice_relay(sent.headers)
+        assert not light_chat.is_voice_relay({light_chat.VOICE_RELAY_HEADER: "guess"})
+        assert not light_chat.is_voice_relay({light_chat.VOICE_RELAY_HEADER: "café"})  # no TypeError
+        # STT got the rebuilt clip, not the upload.
+        assert voice_on["audio"] == light_voice._check_wav(_wav(1.0))[2]
+        assert json.loads(sent.content)["messages"][-1]["content"] == "what's on my calendar today"
+        assert light_chat.history(DEVICE)[-2]["content"] == "what's on my calendar today"
+        # Read while polling: the chat reply counts as seen, no wake needed.
+        assert light_chat.unacked_replies(DEVICE) == []
+        assert "pushed" not in voice_on
+
+    async def test_retry_with_same_id_is_one_turn(self, voice_on):
+        from orchestrator import light_voice
+
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("once"))
+            _, first = light_voice.start_turn(DEVICE, "voice-0000002", _wav())
+            _, again = light_voice.start_turn(DEVICE, "voice-0000002", _wav())
+            await _settle()
+        assert first["job_id"] == again["job_id"]
+        assert voice_on["transcribed"] == 1 and route.call_count == 1
+
+    async def test_one_active_turn_per_device(self, voice_on):
+        from orchestrator import light_voice
+
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("x"))
+            assert light_voice.start_turn(DEVICE, "voice-0000003", _wav())[0] == 202
+            status, body = light_voice.start_turn(DEVICE, "voice-0000004", _wav())
+            await _settle()
+        assert status == 429 and body["error"] == "busy"
+
+    async def test_nothing_heard(self, voice_on):
+        from orchestrator import light_voice
+
+        voice_on["text"] = ""
+        _, body = light_voice.start_turn(DEVICE, "voice-0000005", _wav())
+        await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "empty" and job["reply"] is None
+
+    async def test_stt_asleep_wakes_helios(self, voice_on, monkeypatch):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(settings, "helios_wake_enabled", True)
+        voice_on["up"], voice_on["wakes_up"] = False, True
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("awake now"))
+            _, body = light_voice.start_turn(DEVICE, "voice-0000006", _wav())
+            await _settle()
+        assert voice_on["wakes"] == 1
+        assert light_voice.get_job(DEVICE, body["job_id"])["status"] == "done"
+
+    @pytest.mark.parametrize("wake_on", [pytest.param(True, id="wake-times-out"), pytest.param(False, id="wake-off")])
+    async def test_stt_unavailable(self, voice_on, monkeypatch, wake_on):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(settings, "helios_wake_enabled", wake_on)
+        voice_on["up"], voice_on["wakes_up"] = False, False
+        _, body = light_voice.start_turn(DEVICE, "voice-0000007", _wav())
+        await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "error" and job["error"] == "stt_down" and job["message"]
+        assert voice_on["transcribed"] == 0
+
+    async def test_tts_down_keeps_the_text_reply(self, voice_on, monkeypatch):
+        from orchestrator import light_voice, shared
+
+        monkeypatch.setattr(shared, "tts_backend", _FakeTTS(fail=True))
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("in text then"))
+            _, body = light_voice.start_turn(DEVICE, "voice-0000008", _wav())
+            await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "error" and job["error"] == "tts_down"
+        assert job["reply"] == "in text then"
+
+    async def test_screen_closed_wakes_for_sync(self, voice_on, monkeypatch):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(light_voice, "POLL_GRACE_SECONDS", 0.0)
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("later"))
+            light_voice.start_turn(DEVICE, "voice-0000009", _wav())
+            await _settle()
+        await asyncio.sleep(0.05)  # the grace timer
+        assert voice_on["pushed"] == ["chat_reply"]
+        assert [r["reply"] for r in light_chat.unacked_replies(DEVICE)] == ["later"]
+
+    async def test_finished_job_read_in_time_needs_no_wake(self, voice_on, monkeypatch):
+        from orchestrator import light_voice
+
+        monkeypatch.setattr(light_voice, "POLL_GRACE_SECONDS", 0.02)
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("seen"))
+            _, body = light_voice.start_turn(DEVICE, "voice-0000011", _wav())
+            await _settle()
+        light_voice.get_job(DEVICE, body["job_id"])
+        await asyncio.sleep(0.05)
+        assert "pushed" not in voice_on
+
+    async def test_failed_wake_doesnt_wait(self, voice_on, monkeypatch):
+        from orchestrator import light_voice
+
+        async def wake_fails():
+            return {"ok": False, "error": "ha_unreachable"}
+
+        monkeypatch.setattr(settings, "helios_wake_enabled", True)
+        monkeypatch.setattr("orchestrator.helios_power.wake_helios", wake_fails)
+        voice_on["up"], voice_on["wakes_up"] = False, True  # would come up, but no wake was sent
+        _, body = light_voice.start_turn(DEVICE, "voice-0000012", _wav())
+        await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "error" and job["error"] == "stt_down"
+        assert voice_on["transcribed"] == 0
+
+    async def test_brain_failure_is_spoken_but_counted(self, voice_on):
+        from orchestrator import light_voice
+        from orchestrator.tests._helpers import metric_value
+
+        before = metric_value(light_voice.LIGHT_VOICE_TURNS_TOTAL, kind="turn", result="brain_error")
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=httpx.Response(500))
+            _, body = light_voice.start_turn(DEVICE, "voice-0000013", _wav())
+            await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "done" and job["reply"] == light_chat._RELAY_FAILED and job["segments"]
+        after = metric_value(light_voice.LIGHT_VOICE_TURNS_TOTAL, kind="turn", result="brain_error")
+        assert after == before + 1
+
+    async def test_jobs_are_per_device(self, voice_on):
+        from orchestrator import light_voice
+
+        voice_on["text"] = ""
+        _, body = light_voice.start_turn(DEVICE, "voice-0000010", _wav())
+        await _settle()
+        assert light_voice.get_job(OTHER_DEVICE, body["job_id"]) is None
+        assert light_voice.segment_audio(OTHER_DEVICE, body["job_id"], 0) is None
+
+    async def test_hear_it_speaks_an_own_chat_reply(self, voice_on):
+        from orchestrator import light_voice
+
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("Typed answer."))
+            _, chat = await light_chat.submit(DEVICE, "msg-00000099", "hello")
+        assert light_voice.start_speak(OTHER_DEVICE, chat["job_id"])[0] == 404
+        assert light_voice.start_speak(DEVICE, "f" * 32)[0] == 404
+        assert light_voice.start_speak(DEVICE, "not-hex")[0] == 400
+        status, body = light_voice.start_speak(DEVICE, chat["job_id"])
+        assert status == 202
+        await _settle()
+        job = light_voice.get_job(DEVICE, body["job_id"])
+        assert job["status"] == "done" and job["kind"] == "speak" and job["segments"]
+        assert voice_on["tts"].calls == ["Typed answer."]
+        assert voice_on["transcribed"] == 0
+
+    async def test_brain_wake_shows_as_waking(self, voice_on):
+        from orchestrator import light_voice
+
+        job = light_voice._new_job(DEVICE, "turn", "voice-0000014")
+        job["stage"], job["status"] = "thinking", "running"
+        chat = {"id": "c" * 32, "status": "waking"}
+        light_chat._jobs[chat["id"]] = chat
+        job["chat_job_id"] = chat["id"]
+        assert light_voice.get_job(DEVICE, job["id"])["stage"] == "waking"
+        chat["status"] = "running"
+        assert light_voice.get_job(DEVICE, job["id"])["stage"] == "thinking"
+        light_chat._jobs.pop(chat["id"])
+
+    def test_speakable_drops_markup_and_emoji(self):
+        from orchestrator import light_voice
+
+        out = light_voice._speakable("**Done** 🎉 see [the list](https://x.example) now")
+        assert "*" not in out and "🎉" not in out and "https" not in out and "the list" in out
+
+
+# ===========================================================================
+# The chat route and the voice-relay marker
+# ===========================================================================
+
+
+@pytest.fixture
+def relay_route(monkeypatch):
+    """/v1/chat/completions with the brain stubbed; records is_voice and voice activity."""
+    import orchestrator.orchestrator as orch
+
+    seen: dict = {"chat": [], "beacon": 0, "activity": 0}
+
+    async def chat(messages, **kwargs):
+        seen["chat"].append(kwargs)
+        return {"ok": True}
+
+    def beacon():
+        seen["beacon"] += 1
+        return False
+
+    monkeypatch.setattr(orch, "cloud_brain", SimpleNamespace(chat=chat))
+    monkeypatch.setattr(orch.shared, "consume_voice_flag", beacon)
+    monkeypatch.setattr(orch.shared, "mark_voice_activity", lambda: seen.__setitem__("activity", seen["activity"] + 1))
+    app = FastAPI()
+    app.post("/v1/chat/completions")(orch.chat_completions)
+    return TestClient(app, raise_server_exceptions=False), seen
+
+
+class TestVoiceRelayRoute:
+    BODY = {"messages": [{"role": "user", "content": "what's on today"}]}
+
+    def test_relay_token_makes_a_phone_voice_turn(self, relay_route):
+        client, seen = relay_route
+        r = client.post(
+            "/v1/chat/completions",
+            json=self.BODY,
+            headers={light_chat.VOICE_RELAY_HEADER: light_chat._VOICE_RELAY_TOKEN},
+        )
+        assert r.status_code == 200
+        assert seen["chat"][-1]["is_voice"] is True
+        # Checked before the STT beacon (never consumes one), and not "voice in the
+        # house": the speakers keep their announcements.
+        assert seen["beacon"] == 0 and seen["activity"] == 0
+
+    @pytest.mark.parametrize(
+        "value", [pytest.param(b"guess", id="wrong"), pytest.param("café".encode("latin-1"), id="non-ascii")]
+    )
+    def test_wrong_token_is_a_typed_turn(self, relay_route, value):
+        client, seen = relay_route
+        r = client.post("/v1/chat/completions", json=self.BODY, headers={light_chat.VOICE_RELAY_HEADER: value})
+        assert r.status_code == 200
+        assert seen["chat"][-1]["is_voice"] is False

@@ -1,7 +1,8 @@
 # Light Phone bridge
 
 The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light's SDK. It talks to one API, `/light/v1/*`. From the phone you can:
-- chat with Jess;
+- chat with Jess, by typing or by voice (tap to talk; Jess answers out loud);
+- see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
 - see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
 - set and cancel reminders;
 - run a few Home Assistant shortcuts.
@@ -24,7 +25,7 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
 
 1. **Funnel** publishes one port (10000). Funnel only allows 443, 8443 and 10000, and on Jupiter the other two are tailnet-only Tailscale Serve ports: 443 is the dashboard, 8443 is the whole orchestrator API. **Never funnel 443 or 8443.**
 2. **Caddy** (`deploy/light-edge/Caddyfile`):
-   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else;
+   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The one exception to 16 KB is `POST /light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip). The orchestrator holds that path to `light_voice.max_body()`, requires Content-Length there (411), and gives every other path, method or spelling 16 KB;
    - has header/body/idle timeouts and no access log;
    - runs read-only with `cap_drop: ALL` and pids/memory/CPU limits.
 3. **Edge confinement** (`orchestrator/light_auth.py`, checked first in `BearerAuthMiddleware`):
@@ -156,6 +157,26 @@ To cut everything off at once:
 
 Request and response shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
 
+## Today
+
+`GET /light/v1/today?days=1|2` is the same merged read as the dashboard and `check_calendar` (`calendar_sources`): home CalDAV plus the work calendar the iPhone pushes.
+- `unavailable` names a source that couldn't be read, so a missing work calendar is never shown as a clear day. `work_synced_minutes` is the age of the iPhone's last work push; the phone warns past 12 h.
+- Complete answers are cached 60 s (a Radicale read costs ~2 s). Titles and locations go to the approved phone as they are (`LIGHT_SHOW_TEXT` only shapes banners and the phone's own alerts).
+- The phone schedules its own LightOS alerts 10 minutes before every timed event in the next 36 h and re-plans them after every sync. They fire without push, turn the screen on and come back until DISMISS.
+- **Work freshness:** the work calendar reaches Jupiter only when the iPhone's Shortcut runs, which today means opening Calendar on the iPhone (iOS skipped the earlier time-of-day automation while the phone was locked: `docs/CALENDAR.md` → Work calendar: iPhone Shortcut). With the iPhone left at home, work events are as old as the last time someone opened Calendar there; the phone's "synced X ago" line says how old.
+
+## Voice
+
+Tap to talk on the phone; the phone detects silence, uploads the clip, and plays Jess's answer as it's synthesized (`light_voice.py`, its docstring is the spec):
+1. `POST /voice/turn`: a 16 kHz (or 8 kHz) mono 16-bit WAV, ≤ `LIGHT_VOICE_MAX_SECONDS`, with `X-Client-Msg-Id` → 202 + job id. A retry with the same id gets the same job, before the body is read; a second turn while one runs gets 429 `busy`, also before the read.
+2. **transcribing**: only a rebuilt PCM WAV (fresh header + the parsed samples) goes to STT on Helios, never the upload (ffmpeg probes its input). STT down and `HELIOS_WAKE_ENABLED` → wake (stage **waking**), wait up to `LIGHT_VOICE_STT_WAIT_SECONDS`.
+3. **thinking**: a normal Light chat turn (`light_chat.start_turn(voice=True)`): same history, limits and brain-wake retry. The relay marks it with `X-Jess-Voice-Relay` (a per-process token), so the chat route runs it as a spoken turn (`is_voice`: short replies, the voice tool set). It does **not** count as voice in the house: announcements keep playing.
+4. **speaking**: the reply is made speakable and synthesized sentence-chunk by chunk on Jupiter; each segment is served as soon as it's ready, with a 0-255 loudness envelope (50 fps) that drives the phone's KITT bars.
+- `POST /voice/speak {chat_job_id}` speaks a reply the phone already has ("Hear it"). The phone never sends text to the TTS.
+- Jobs are RAM only: 10 min, ≤ 20, ≤ 32 MB of speech, 1 running and 6 a minute per phone. If the phone stops polling, the reply still arrives as a chat reply in `/sync`.
+- Failures end the job with `stt_down`, `tts_down`, `brain_error`, `busy` or `rate_limited` and a short message for the phone. One `[LIGHT] Voice job <id8> … ended <result> (<reason>)` line per job.
+- A cold Helios wake makes the first voice turn take ~2-3 minutes (STT ~2 min after the plug, the brain ~30 s later).
+
 ## Chat behaviour
 
 - A turn is a RAM job.
@@ -173,6 +194,8 @@ Request and response shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
 
 ## Monitoring
 
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`).
+
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
 - `LightAuthLockout`: bad tokens hammering `/light/v1`.
@@ -187,6 +210,7 @@ Caddy logs only to `docker logs light-edge`.
 - **Unverified on real hardware.** Push delivery through Light's production gateway, and whether a sideloaded tool can post notifications (light-sdk #343), both need checking on the phone.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
-- **Unbounded chunked bodies.** The 16 KB body cap relies on Content-Length (Caddy caps edge traffic). A tailnet caller holding LIGHT_TOKEN could stream a larger chunked body.
+- **Unbounded chunked bodies.** The 16 KB body cap relies on Content-Length (Caddy caps edge traffic). A tailnet caller holding LIGHT_TOKEN could stream a larger chunked body to most routes; the voice upload refuses chunked bodies (411) and reads with a cap.
+- **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
 - **No Grafana row yet.**
-- **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4).
+- **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.

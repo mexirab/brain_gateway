@@ -617,6 +617,14 @@ class Settings(BaseSettings):
     light_chat_history_turns: int = 12  # rolling RAM-only context window (messages)
     light_chat_max_chars: int = 1000  # longest message the phone may send
     light_shortcuts_path: str = "/app/data/light_shortcuts.yaml"  # HA shortcuts the phone may run
+    # Today screen (GET /light/v1/today): the merged calendar (calendar_sources).
+    light_today_enabled: bool = True
+    # Voice (light_voice.py): the phone uploads a WAV, Jupiter transcribes it
+    # (STT on Helios, woken when HELIOS_WAKE_ENABLED), relays the words as a
+    # chat turn and speaks the reply (TTS on Jupiter). RAM only, never logged.
+    light_voice_enabled: bool = True
+    light_voice_max_seconds: int = 30  # longest clip the phone may send (also sizes the body cap)
+    light_voice_stt_wait_seconds: int = 240  # wait for STT after waking Helios (cold wake measured ~121 s)
 
     # -- Voice satellite (ATOM Echo → Jess, no HA voice pipeline) ---------------
     # orchestrator/voice_satellite.py: a forever task connects OUT to each ESPHome
@@ -1035,6 +1043,8 @@ class Settings(BaseSettings):
             "light_chat_wake_wait_seconds": (30, 900),
             "light_chat_history_turns": (2, 40),
             "light_chat_max_chars": (100, 4000),
+            "light_voice_max_seconds": (3, 30),
+            "light_voice_stt_wait_seconds": (10, 600),
         }
         for field, (lo, hi) in clamps.items():
             value = getattr(self, field)

@@ -689,7 +689,7 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
 
 ## Light Phone API
 
-`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_shortcuts.py` (HA shortcuts). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
+`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_voice.py` (voice jobs), `light_shortcuts.py` (HA shortcuts); `stt_client.py` (STT, shared with Telegram). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
 
 **Auth** (in `BearerAuthMiddleware`, right after the coder-net guard, before every other exemption):
 - Edge requests get 404 for any path outside `/light/v1/`, whatever token they send. A request is "edge" when it arrived on the local socket `LIGHT_EDGE_ADDRESS`, or its peer is in `LIGHT_EDGE_SUBNET` (an unparseable value falls back to the default).
@@ -699,14 +699,14 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
   - 429 `locked_out` + `Retry-After` for bad tokens during a lockout (more than 20 bad tokens in 60 s → 15 min, not counted again);
   - 400 `bad_device` (`X-Light-Device` must be a lowercase UUID);
   - 429 `rate_limited` (more than 120 requests a minute per device).
-- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`).
+- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`), except exactly `POST /light/v1/voice/turn`: `light_voice.max_body()` (`LIGHT_VOICE_MAX_SECONDS` × 16 kHz × 2 + 4 KB), Content-Length required (411), read with a cap (`request_body.read_capped`).
 - Every phone route except `POST /device` and `DELETE /device` returns 409 `not_registered` / `not_approved` unless the device is registered and approved. Each call stamps `last_seen_at`.
 
 Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 
 | Method + path | Body | Answer |
 |---------------|------|--------|
-| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false}}`. Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (5); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
+| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false, today, voice, show_text}}` (`today` needs a calendar source, `voice` needs `STT_URL` + a TTS backend; `show_text` = `LIGHT_SHOW_TEXT`). Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (5); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
 | `DELETE /light/v1/device` | — | `{ok}`: an approved phone unpairs itself; 409 `not_registered` / `not_approved` (a pending row stays until the owner removes it) |
 | `DELETE /light/v1/device/push` | — | `{ok}` (stop wake-ups) |
 | `GET /light/v1/status` | — | `{ok, brain: "awake"\|"asleep", pending, replies}` |
@@ -720,6 +720,11 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 | `GET /light/v1/chat/jobs/{job_id}` | — | `{ok, job_id, status, reply?}`; another phone's job is 404. Reading a finished job acks it |
 | `GET /light/v1/chat/history` · `POST /light/v1/chat/new` | | The RAM window / reset it |
 | `POST /light/v1/brain/wake` | — | `{ok, result: "dispatched"\|"debounced"}`; 409 when wake is off or failed |
+| `GET /light/v1/today?days=1\|2` | — | `{ok, date, days, timezone, events: [{id, start, end, all_day, title, location, work}], unavailable: [labels], work_synced_minutes}`. `id` = `calendar_sources.alert_key` (stable per title + start). Complete answers cached 60 s. 400 `bad_days`, 404 `feature_off`, 503 `not_configured` |
+| `POST /light/v1/voice/turn` | WAV body (`audio/wav`, mono 16-bit, 8 or 16 kHz, 0.3 s–`LIGHT_VOICE_MAX_SECONDS`) + `X-Client-Msg-Id` | 202 `{ok, job_id}`. A retry with the same id → the same job, unread; a running job or an upload in flight → 429 `busy`, unread. 400 `bad_audio` / `bad_audio_format` / `too_short` / `bad_client_msg_id` / `upload_interrupted`, 413 `too_large` / `too_long`, 415 `bad_content_type`, 429 `rate_limited` (6/min) |
+| `POST /light/v1/voice/speak` | `{chat_job_id}` | 202 `{ok, job_id}`: speak a finished reply of this phone's own chat job; 404 `unknown_job` |
+| `GET /light/v1/voice/jobs/{id}` | — | `{ok, job_id, kind: "turn"\|"speak", status: "queued"\|"running"\|"done"\|"empty"\|"error", stage: "transcribing"\|"waking"\|"thinking"\|"speaking"\|…, transcript, reply, chat_job_id, segments: [{n, duration_ms, envelope: [0-255 @ 50 fps], media_type}], speech_done, error?, message?}`. Another phone's job is 404. Reading a finished turn acks its chat reply |
+| `GET /light/v1/voice/jobs/{id}/audio/{n}` | — | The segment (`audio/wav`, `Cache-Control: no-store`); 404 `not_ready` |
 | `GET /light/v1/ha/shortcuts` | — | `{ok, items: [{id, label}]}` |
 | `POST /light/v1/ha/shortcuts/{id}/run` | — | `{ok, message}`; 404 `unknown_shortcut` / `unknown_entity`, 403 `refused` (+ the `ha_guard` message), 502 `ha_error`, 503 `ha_not_configured` |
 
@@ -738,6 +743,12 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 - `_routing.mode == "brain_asleep"` with `_routing.helios_wake == "dispatched"` → status `waking`; poll `check_model_health` every 10 s for up to `LIGHT_CHAT_WAKE_WAIT_SECONDS`, then re-send once. Any other asleep reply is the answer (metric result `asleep`).
 - Only successful turns enter the history. One turn at a time per device, at most 2 queued or running, 10 a minute. Finished jobs live 1 h, at most 200 overall.
 - A cancelled request (the phone hung up) hands the reply to a wake.
+- `start_turn` (validate, dedupe, limits, start; returns `(status, body, job, created)`) is shared by `submit` (which waits) and voice turns (`voice=True`). A voice turn's relay carries `X-Jess-Voice-Relay: <per-process token>` (`light_chat.is_voice_relay`, constant-time); the chat route then sets `is_voice=True` without `mark_voice_activity()` (the phone isn't voice in the house).
+
+**Voice jobs** (`light_voice.py`, RAM only):
+- transcribing (STT on Helios via `stt_client`; a rebuilt canonical WAV, never the upload; wake + wait `LIGHT_VOICE_STT_WAIT_SECONDS` when asleep and `HELIOS_WAKE_ENABLED`) → thinking (`light_chat.start_turn(voice=True)`, ceiling `LIGHT_CHAT_WAKE_WAIT_SECONDS` + 480 s) → speaking (`voice_satellite.speakable` minus emoji, `audio_stream.split_for_tts`, `tts_backend.synthesize` per chunk with `current_reply_style()`, numpy RMS envelope) → done.
+- 1 running + 6/min per device (turns and speaks together), one upload in flight per device. TTL 600 s, ≤ 20 jobs, ≤ 32 MB of stored speech.
+- The voice chat job keeps `waiting=True`: the voice job delivers its reply. If the phone hasn't read the finished job 15 s later, it gets a `chat_reply` wake (the reply is still unacked in `/sync`).
 
 **Wake-ups** (`light_push.py`):
 - Approved devices only. `inbox.notify` (every new card) wakes all; a late chat reply wakes its own device.

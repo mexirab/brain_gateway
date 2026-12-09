@@ -432,16 +432,11 @@ async def _download_file(client: httpx.AsyncClient, file_id: str, max_bytes: int
 
 
 async def _stt_reachable(client: httpx.AsyncClient) -> bool:
-    """Fast probe of the STT (Whisper) endpoint. Any HTTP answer (incl. 404 on
-    /v1/models) means the server is up; connect error/timeout means asleep."""
-    try:
-        resp = await client.get(
-            f"{_settings.stt_url.rstrip('/')}/v1/models",
-            timeout=httpx.Timeout(3.0, connect=2.0),
-        )
-        return resp.status_code < 500
-    except Exception:
-        return False
+    """Fast probe of the STT endpoint (``stt_client.reachable``): any HTTP answer
+    (incl. 404 on /v1/models) means up; connect error/timeout means asleep."""
+    from orchestrator import stt_client
+
+    return await stt_client.reachable(client)
 
 
 async def _wait_for_stt(client: httpx.AsyncClient, timeout_s: int) -> bool:

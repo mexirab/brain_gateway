@@ -4,6 +4,37 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: Today, meeting alerts, tap-to-talk and spoken replies (2026-12-09)
+
+Branch `feat/light-voice-today`. Needs the matching Jess tool 1.1.0 (`mexirab/jess-light`).
+
+### Why
+The owner moved to the Light Phone, whose keyboard is tiny, and needs to see work meetings during the day. Light's own Calendar app would sync work events through Light's cloud, so the phone reads Jupiter's merged calendar instead.
+
+### Added
+- **`GET /light/v1/today?days=1|2`:** the merged calendar (home CalDAV + the iPhone's work push) with `unavailable` sources and the work push's age; 60 s cache. The phone schedules its own alarm-style alerts 10 minutes before timed events.
+- **Voice (`light_voice.py`):**
+  - `POST /light/v1/voice/turn` takes a WAV clip (≤ 30 s). STT runs on Helios, waking it if needed, then a voice chat turn, then TTS on Jupiter, sentence by sentence.
+  - The phone polls `GET /voice/jobs/{id}` and plays `/audio/{n}` with a loudness envelope for its KITT bars.
+  - `POST /voice/speak` speaks a typed reply the phone already has.
+- **`stt_client.py`:** the STT probe, wait and transcribe, shared with Telegram (`_stt_reachable` delegates). **`request_body.py`:** `read_capped`, shared with the coder gate.
+- **`light_chat.start_turn`:** validate, dedupe, limits and start, without waiting. Voice turns carry `X-Jess-Voice-Relay` (a per-process token), which the chat route treats as `is_voice` without marking voice in the house, so announcements keep playing.
+- **Config:** `LIGHT_TODAY_ENABLED`, `LIGHT_VOICE_ENABLED`, `LIGHT_VOICE_MAX_SECONDS`, `LIGHT_VOICE_STT_WAIT_SECONDS`.
+- **Metrics:** `bgw_light_voice_turns_total{kind,result}`, `bgw_light_voice_stage_seconds{stage}`.
+- **Device answer:** `features.today` / `voice` / `show_text` in `POST /light/v1/device`.
+
+### Security
+- **Body cap:** a 1 MB exception for exactly `POST /light/v1/voice/turn`, in both Caddy and the orchestrator. Content-Length is required, the read is capped, and a running turn or another upload in flight is refused before the body is read. Everything else stays at 16 KB. Caddy's `read_body` timeout is now 30 s.
+- **What reaches STT:** only a rebuilt canonical PCM WAV, never the upload, because ffmpeg on Helios probes its input.
+
+### Upgrade actions
+After the deploy, on Jupiter: `docker compose --profile light up -d --no-deps --force-recreate light-edge` (CI never recreates it). Until then, clips over 16 KB get Caddy's 413.
+
+### Files
+`orchestrator/light_voice.py`, `stt_client.py`, `request_body.py` (new); `routes_light.py`, `light_chat.py`, `orchestrator.py`, `config.py`, `metrics.py`, `telegram_bot.py`, `routes_coder.py`, `tests/test_light_bridge.py`; `deploy/light-edge/Caddyfile`; `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `docs/PRIVACY.md`, `docs/VOICE_AND_TTS.md`, `docs/DEV.md`, `CLAUDE.md`.
+
+---
+
 ## [Unreleased] — Light pairing QR draws right away; runbook recreates after `.env` edits (2026-12-09)
 
 Branch `fix/light-pair-qr-eof`. Found while pairing the real phone on Jupiter.

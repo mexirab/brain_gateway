@@ -2,9 +2,12 @@
 # docs/LIGHT_PHONE.md). Tailscale Funnel → 127.0.0.1:8099 → here.
 #
 # Forwards /light/v1/* (GET, POST, DELETE; body ≤ 16 KB) to the orchestrator
-# and answers 404 to everything else. Not the only control: the orchestrator
-# refuses any request from light-edge-net outside /light/v1/* and accepts
-# LIGHT_TOKEN only there (orchestrator/light_auth.py).
+# and answers 404 to everything else. One exception to the body cap: POST
+# /light/v1/voice/turn (the tap-to-talk clip, ≤ 1 MB; the orchestrator holds
+# it to LIGHT_VOICE_MAX_SECONDS of 16 kHz audio, light_voice.max_body()).
+# Not the only control: the orchestrator refuses any request from
+# light-edge-net outside /light/v1/* and accepts LIGHT_TOKEN only there
+# (orchestrator/light_auth.py).
 #
 # No access log on purpose: URIs carry card / job ids, and Caddy would log
 # client addresses for a surface the owner alone uses.
@@ -18,14 +21,28 @@
 	servers {
 		timeouts {
 			read_header 10s
-			read_body 20s
+			# A ~1 MB voice clip over a slow uplink; small bodies finish long before.
+			read_body 30s
 			idle 60s
 		}
 	}
 }
 
 :8080 {
-	request_body {
+	@voice_upload {
+		path /light/v1/voice/turn
+		method POST
+	}
+	@not_voice_upload {
+		not {
+			path /light/v1/voice/turn
+			method POST
+		}
+	}
+	request_body @voice_upload {
+		max_size 1MB
+	}
+	request_body @not_voice_upload {
 		max_size 16KB
 	}
 
