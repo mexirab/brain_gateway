@@ -687,6 +687,73 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
 - **Replies are plain text** (no `parse_mode`): LLM output can't fail Telegram's Markdown parser or smuggle formatting.
 - Tests: `orchestrator/tests/test_telegram_bot.py`.
 
+## Light Phone API
+
+`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_shortcuts.py` (HA shortcuts). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
+
+**Auth** (in `BearerAuthMiddleware`, right after the coder-net guard, before every other exemption):
+- Edge requests get 404 for any path outside `/light/v1/`, whatever token they send. A request is "edge" when it arrived on the local socket `LIGHT_EDGE_ADDRESS`, or its peer is in `LIGHT_EDGE_SUBNET` (an unparseable value falls back to the default).
+- `/light` and `/light/*` go to `light_auth.check` and never fall through to the API_TOKEN check:
+  - 404 `not_found` when the bridge is off or the path is outside `/light/v1/`;
+  - 401 `bad_token`; only `LIGHT_TOKEN` / `LIGHT_PREVIOUS_TOKEN` are accepted, and the token is checked first, so a valid one always passes;
+  - 429 `locked_out` + `Retry-After` for bad tokens during a lockout (more than 20 bad tokens in 60 s → 15 min, not counted again);
+  - 400 `bad_device` (`X-Light-Device` must be a lowercase UUID);
+  - 429 `rate_limited` (more than 120 requests a minute per device).
+- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`).
+- Every phone route except `POST /device` and `DELETE /device` returns 409 `not_registered` / `not_approved` unless the device is registered and approved. Each call stamps `last_seen_at`.
+
+Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false}}`. Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (5); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
+| `DELETE /light/v1/device` | — | `{ok}`: an approved phone unpairs itself; 409 `not_registered` / `not_approved` (a pending row stays until the owner removes it) |
+| `DELETE /light/v1/device/push` | — | `{ok}` (stop wake-ups) |
+| `GET /light/v1/status` | — | `{ok, brain: "awake"\|"asleep", pending, replies}` |
+| `GET /light/v1/sync?ack=<job ids>` | — | `{ok, cards: [card], chat_replies: [job], banner: {title, text}\|null}`. Replies repeat until acked (≤ 20 ids per call). The `self_audit` card is never included |
+| `GET /light/v1/inbox` | — | `{ok, items: [card]}`; card = `{id, kind, text, created_at, actions}` (`reminder`: done/snooze/dismiss, `selfcare`: done/dismiss, else dismiss) |
+| `POST /light/v1/inbox/{id}/done` · `/snooze` `{minutes}` · `/dismiss` | | Same answers as `/api/inbox/{id}/…` (`routes_inbox.card_*`, `via="light"`) |
+| `GET /light/v1/reminders` | — | `{ok, items: [{id, text, trigger_time, snooze_count}]}` (pending, ≤ 30) |
+| `POST /light/v1/reminders` | `{text ≤ 300, when, target?: voice\|phone\|both (default both), client_msg_id?}` | `{ok, message}` via `tool_set_reminder`. `when` must be exactly `in N minutes` / `in N hours` / `at 3pm` / `at 3:30pm` / `15:30`, else 400 `bad_when`. Idempotent on `client_msg_id` for 1 h. No LLM |
+| `DELETE /light/v1/reminders/{id}` | — | `{ok}`; 404 unless pending |
+| `POST /light/v1/chat` | `{client_msg_id [A-Za-z0-9-]{8,64}, message}` | 200 `{ok, job_id, status: "done"\|"error", reply}`; 202 `{ok, job_id, status: "queued"\|"running"\|"waking", note}`; 400 / 413 / 429 `rate_limited` / `busy` |
+| `GET /light/v1/chat/jobs/{job_id}` | — | `{ok, job_id, status, reply?}`; another phone's job is 404. Reading a finished job acks it |
+| `GET /light/v1/chat/history` · `POST /light/v1/chat/new` | | The RAM window / reset it |
+| `POST /light/v1/brain/wake` | — | `{ok, result: "dispatched"\|"debounced"}`; 409 when wake is off or failed |
+| `GET /light/v1/ha/shortcuts` | — | `{ok, items: [{id, label}]}` |
+| `POST /light/v1/ha/shortcuts/{id}/run` | — | `{ok, message}`; 404 `unknown_shortcut` / `unknown_entity`, 403 `refused` (+ the `ha_guard` message), 502 `ha_error`, 503 `ha_not_configured` |
+
+**Owner routes** (`/api/light/*`, API_TOKEN, 404 from the edge; `scripts/light_pair.py` drives them):
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `POST /api/light/pairing` | `{seconds?}` | `{ok, seconds}`: admit the next new phone (default `LIGHT_PAIRING_WINDOW_SECONDS`, 60–3600); 409 `light_disabled`, or 409 `previous_token_set` while `LIGHT_PREVIOUS_TOKEN` is set |
+| `GET /api/light/devices` | — | `{ok, pairing_open, devices: [{id, name, app_version, approved, push_state, push_host, created_at, last_seen_at, last_push_at, last_push_result}]}`. `push_host` is the matched allow-list entry, never the endpoint |
+| `POST /api/light/devices/{id}/approve` · `DELETE /api/light/devices/{id}` | — | `{ok}`; 404 unknown, 400 bad id |
+
+**Chat jobs** (`light_chat.py`):
+- The phone's message goes through `/v1/chat/completions` (API_TOKEN from inside the process, `conversation_id` `light:<device8>:<start>`), the same relay as Telegram.
+- If the job isn't done in `LIGHT_CHAT_SYNC_SECONDS`, the route answers 202.
+- A late reply wakes that phone. So does a retry: if a request with the same `client_msg_id` got a 202, the finished job still sends the wake.
+- `_routing.mode == "brain_asleep"` with `_routing.helios_wake == "dispatched"` → status `waking`; poll `check_model_health` every 10 s for up to `LIGHT_CHAT_WAKE_WAIT_SECONDS`, then re-send once. Any other asleep reply is the answer (metric result `asleep`).
+- Only successful turns enter the history. One turn at a time per device, at most 2 queued or running, 10 a minute. Finished jobs live 1 h, at most 200 overall.
+- A cancelled request (the phone hung up) hands the reply to a wake.
+
+**Wake-ups** (`light_push.py`):
+- Approved devices only. `inbox.notify` (every new card) wakes all; a late chat reply wakes its own device.
+- The wake is an empty POST: no Content-Type, `TTL` + `Urgency: high` headers, no redirects, 10 s timeout.
+- Debounced per device, with one trailing wake that is skipped (`stale`) if the device's endpoint changed meanwhile.
+- 2xx → `ok`; 404/410 → `gone`. Results are recorded only against the endpoint the wake went to. The endpoint is checked with `webpush_manager.endpoint_error(endpoint, LIGHT_PUSH_ALLOWED_HOSTS)`.
+- `has_reachable_device()` (approved + push ok + seen ≤ 2 h + last result ok or none) makes `deliver_reminder_job` count the phone channel as delivered.
+
+**Shortcuts** (`light_shortcuts.py`):
+- YAML at `LIGHT_SHORTCUTS_PATH`, re-read on change, off the event loop.
+- Before the first `call_service`, every entity of a shortcut must pass `ha_guard.check_ha_call` (no device settings; refusals count `bgw_ha_call_refused_total{path="light"}`) and be known to HA: 404 unknown, 502 if HA is unreachable. A shortcut runs whole or not at all.
+
+**Table** `light_devices(id, name, app_version, approved, push_endpoint, push_state none|ok|gone, created_at, last_seen_at, last_push_at, last_push_result)`.
+
+Tests: `orchestrator/tests/test_light_bridge.py`.
+
 ## Research Helper (look_it_up)
 
 `orchestrator/research_helper.py` (module docstring = authoritative security story). Default off (`RESEARCH_HELPER_ENABLED`). The `look_it_up` tool hands ONE technical question to a helper that runs its own short tool loop on the same brain (`call_model`, `MODEL_URL`/`MODEL_NAME`) and returns a summary. Replaced a direct MCP client (built and deleted the same day, never merged: third-party tool schemas render ahead of the system prompt, `outputSchema` ReDoS, data egress via tool arguments).

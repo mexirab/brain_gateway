@@ -508,6 +508,22 @@ CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     last_ok_at TEXT
 );
 
+-- Light Phone bridge (light_push.py): one row per paired phone. approved: 0 until
+-- the owner approves it (pairing window or POST /api/light/devices/{id}/approve).
+-- push_state: none (no endpoint) | ok | gone (the push service answered 404/410).
+CREATE TABLE IF NOT EXISTS light_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    push_endpoint TEXT,
+    push_state TEXT NOT NULL DEFAULT 'none',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_push_at TEXT,
+    last_push_result TEXT
+);
+
 CREATE TABLE IF NOT EXISTS barcode_cache (
     barcode TEXT PRIMARY KEY,
     name TEXT,

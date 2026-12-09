@@ -1,0 +1,1120 @@
+"""Light Phone bridge (/light/v1 + /api/light): config gate, auth + edge
+confinement, pairing approval, push wake-ups, chat relay jobs, HA shortcuts,
+reminder delivery, and the routes end to end."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from orchestrator import inbox, light_auth, light_chat, light_push, light_shortcuts, routes_light, state_store
+from orchestrator.config import Settings, settings
+from orchestrator.tests.fixtures_delivery import drain_tasks
+
+API = "test-api-token-0123456789-abcdefghij"  # nosec B105 — test-only constants
+LIGHT = "light-token-0123456789-abcdefghijklmnop"  # nosec B105
+OLD_LIGHT = "old-light-token-0123456789-abcdefghijk"  # nosec B105
+DEVICE = "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+OTHER_DEVICE = "1f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+EDGE_CLIENT = ("10.213.251.4", 40000)
+PUSH_HOST = "push.lightphone.test"
+PUSH_URL = f"https://{PUSH_HOST}/up/abc123"
+PUSH_URL_2 = f"https://{PUSH_HOST}/up/def456"
+SELF = "http://127.0.0.1:8888"
+
+
+def _headers(token: str = LIGHT, device: str = DEVICE) -> dict:
+    return {"Authorization": f"Bearer {token}", "X-Light-Device": device}
+
+
+def _reset_all():
+    light_auth.reset_for_tests()
+    light_push.reset_for_tests()
+    light_chat.reset_for_tests()
+    light_shortcuts.reset_for_tests()
+    routes_light.reset_for_tests()
+
+
+@pytest.fixture
+def light_on(monkeypatch):
+    monkeypatch.setattr(settings, "light_enabled", True)
+    monkeypatch.setattr(settings, "light_token", LIGHT)
+    monkeypatch.setattr(settings, "light_previous_token", "")
+    monkeypatch.setattr(settings, "light_edge_subnet", "10.213.251.0/29")
+    monkeypatch.setattr(settings, "light_edge_address", "10.213.251.2")
+    monkeypatch.setattr(settings, "light_push_allowed_hosts", PUSH_HOST)
+    monkeypatch.setattr(settings, "light_push_min_interval_seconds", 20)
+    monkeypatch.setattr(settings, "light_self_url", SELF)
+    monkeypatch.setattr(settings, "api_token", API)
+    _reset_all()
+    yield
+    _reset_all()
+
+
+def _pair(device: str = DEVICE, endpoint=PUSH_URL) -> dict:
+    """Register an approved device (pairing window open)."""
+    light_push.open_pairing(600)
+    out = light_push.register_device(device, "Light", "0.1.0", endpoint)
+    assert out["error"] is None and out["device"]["approved"]
+    return out
+
+
+# ===========================================================================
+# Config gate
+# ===========================================================================
+
+
+def _settings_from(env: dict) -> Settings:
+    with patch.dict(os.environ, {"API_TOKEN": API, "PIHOLE_PASSWORD": "x", **env}, clear=False):
+        return Settings()
+
+
+class TestConfig:
+    def test_good_config_stays_on(self):
+        assert _settings_from({"LIGHT_ENABLED": "true", "LIGHT_TOKEN": LIGHT}).light_enabled is True
+
+    @pytest.mark.parametrize(
+        "env",
+        [
+            pytest.param({"LIGHT_TOKEN": ""}, id="empty"),
+            pytest.param({"LIGHT_TOKEN": "short-token"}, id="short"),
+            pytest.param({"LIGHT_TOKEN": API}, id="equals-api-token"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_PREVIOUS_TOKEN": API}, id="previous-equals-api-token"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_PREVIOUS_TOKEN": "short"}, id="previous-short"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "SELF_AUDIT_WEBHOOK_TOKEN": LIGHT}, id="equals-webhook-token"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_EDGE_SUBNET": "not-a-subnet"}, id="bad-subnet"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_EDGE_SUBNET": "10.0.0.0/8"}, id="wide-subnet"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_EDGE_ADDRESS": "10.9.9.9"}, id="address-outside"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "HA_TOKEN": LIGHT}, id="equals-ha-token"),
+            pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_SELF_URL": "https://evil.example"}, id="self-url-not-loopback"),
+        ],
+    )
+    def test_unsafe_config_disables(self, env):
+        assert _settings_from({"LIGHT_ENABLED": "true", **env}).light_enabled is False
+
+    def test_clamps(self):
+        s = _settings_from({"LIGHT_CHAT_SYNC_SECONDS": "600", "LIGHT_PUSH_MIN_INTERVAL_SECONDS": "0"})
+        assert s.light_chat_sync_seconds == 25
+        assert s.light_push_min_interval_seconds == 5
+
+
+# ===========================================================================
+# Middleware: token scoping, limits, edge confinement
+# ===========================================================================
+
+
+@pytest.fixture
+def auth_app(monkeypatch, light_on):
+    import orchestrator.orchestrator as orch
+
+    monkeypatch.setattr(orch, "API_TOKEN", API)
+    app = FastAPI()
+    app.add_middleware(orch.BearerAuthMiddleware)
+
+    @app.get("/api/private")
+    def private():
+        return {"ok": True}
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/audio/{name}")
+    def audio(name: str):
+        return {"ok": True}
+
+    @app.get("/light/v1/ping")
+    def ping():
+        return {"ok": True}
+
+    @app.get("/light/ping")
+    def outside():
+        return {"ok": True}
+
+    return app
+
+
+class TestAuth:
+    def test_light_token_opens_light(self, auth_app):
+        assert TestClient(auth_app).get("/light/v1/ping", headers=_headers()).status_code == 200
+
+    def test_previous_token_still_opens_light(self, auth_app, monkeypatch):
+        monkeypatch.setattr(settings, "light_previous_token", OLD_LIGHT)
+        assert TestClient(auth_app).get("/light/v1/ping", headers=_headers(OLD_LIGHT)).status_code == 200
+
+    def test_api_token_never_opens_light(self, auth_app):
+        r = TestClient(auth_app).get("/light/v1/ping", headers=_headers(API))
+        assert r.status_code == 401 and r.json()["error"] == "bad_token"
+
+    def test_light_token_never_opens_api(self, auth_app):
+        assert TestClient(auth_app).get("/api/private", headers=_headers()).status_code == 401
+
+    def test_api_token_still_opens_api(self, auth_app):
+        r = TestClient(auth_app).get("/api/private", headers={"Authorization": f"Bearer {API}"})
+        assert r.status_code == 200
+
+    def test_missing_token(self, auth_app):
+        assert TestClient(auth_app).get("/light/v1/ping", headers={"X-Light-Device": DEVICE}).status_code == 401
+
+    @pytest.mark.parametrize("device", ["", "not-a-uuid", DEVICE.upper(), DEVICE + "0"])
+    def test_device_header_required(self, auth_app, device):
+        r = TestClient(auth_app).get("/light/v1/ping", headers=_headers(device=device))
+        assert r.status_code == 400 and r.json()["error"] == "bad_device"
+
+    def test_disabled_is_404_even_with_token(self, auth_app, monkeypatch):
+        monkeypatch.setattr(settings, "light_enabled", False)
+        assert TestClient(auth_app).get("/light/v1/ping", headers=_headers()).status_code == 404
+
+    def test_outside_v1_is_404(self, auth_app):
+        assert TestClient(auth_app).get("/light/ping", headers=_headers()).status_code == 404
+
+    def test_lockout_never_locks_a_valid_token(self, auth_app):
+        c = TestClient(auth_app)
+        for _ in range(light_auth.FAIL_LIMIT + 1):
+            c.get("/light/v1/ping", headers=_headers("wrong-token"))
+        locked = c.get("/light/v1/ping", headers=_headers("wrong-token"))
+        assert locked.status_code == 429 and locked.json()["error"] == "locked_out"
+        assert int(locked.headers["retry-after"]) > 0
+        assert c.get("/light/v1/ping", headers=_headers()).status_code == 200
+
+    def test_per_device_limit(self, auth_app, monkeypatch):
+        monkeypatch.setattr(light_auth, "DEVICE_RATE_LIMIT", 3)
+        c = TestClient(auth_app)
+        assert [c.get("/light/v1/ping", headers=_headers()).status_code for _ in range(3)] == [200] * 3
+        r = c.get("/light/v1/ping", headers=_headers())
+        assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+        assert c.get("/light/v1/ping", headers=_headers(device=OTHER_DEVICE)).status_code == 200
+
+
+class TestEdgeConfinement:
+    """A request through the light-edge proxy reaches /light/v1/* only."""
+
+    def test_edge_reaches_light(self, auth_app):
+        assert TestClient(auth_app, client=EDGE_CLIENT).get("/light/v1/ping", headers=_headers()).status_code == 200
+
+    @pytest.mark.parametrize("path", ["/api/private", "/health", "/api/audio/clip.wav", "/light/ping"])
+    def test_edge_blocked_elsewhere_even_with_api_token(self, auth_app, path):
+        r = TestClient(auth_app, client=EDGE_CLIENT).get(path, headers={"Authorization": f"Bearer {API}"})
+        assert r.status_code == 404
+
+    def test_edge_blocked_while_disabled(self, auth_app, monkeypatch):
+        monkeypatch.setattr(settings, "light_enabled", False)
+        c = TestClient(auth_app, client=EDGE_CLIENT)
+        assert c.get("/health").status_code == 404
+        assert c.get("/light/v1/ping", headers=_headers()).status_code == 404
+
+    def test_lan_client_unaffected(self, auth_app):
+        assert TestClient(auth_app, client=("10.0.0.20", 40000)).get("/health").status_code == 200
+
+    def test_server_address_counts_as_edge(self, light_on):
+        assert light_auth.on_edge_net({"server": ("10.213.251.2", 8888), "client": ("172.18.0.5", 1)})
+        assert not light_auth.on_edge_net({"server": ("172.18.0.2", 8888), "client": ("172.18.0.5", 1)})
+
+    def test_ipv4_mapped_ipv6_peer_is_edge(self, light_on):
+        assert light_auth.on_edge_net({"client": ("::ffff:10.213.251.4", 1)})
+        assert not light_auth.on_edge_net({"client": ("10.213.252.4", 1)})
+        assert not light_auth.on_edge_net({"client": None})
+
+    def test_bad_subnet_setting_fails_closed(self, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_edge_subnet", "")
+        assert light_auth.on_edge_net({"client": ("10.213.251.4", 1)})
+
+
+class TestRateLimitExemption:
+    def test_edge_light_skips_per_ip_limiter(self, light_on, monkeypatch):
+        import orchestrator.orchestrator as orch
+
+        monkeypatch.setattr(orch, "RATE_LIMIT_MAX", 2)
+        orch._rate_limit_store.clear()
+        app = FastAPI()
+        app.add_middleware(orch.RateLimitMiddleware)
+
+        @app.get("/light/v1/ping")
+        def ping():
+            return {"ok": True}
+
+        @app.get("/api/x")
+        def other():
+            return {"ok": True}
+
+        edge = TestClient(app, client=EDGE_CLIENT)
+        assert [edge.get("/light/v1/ping").status_code for _ in range(5)] == [200] * 5
+        lan = TestClient(app, client=("10.0.0.20", 1))
+        assert [lan.get("/api/x").status_code for _ in range(3)] == [200, 200, 429]
+        orch._rate_limit_store.clear()
+
+
+# ===========================================================================
+# Devices + pairing
+# ===========================================================================
+
+
+class TestDevices:
+    def test_new_device_waits_for_approval(self, tmp_db, light_on):
+        out = light_push.register_device(DEVICE, "Light", "0.1.0", None)
+        assert out["error"] is None and out["new_pending"] is True
+        assert out["device"]["approved"] == 0
+        assert light_push.touch(DEVICE) == "pending"
+        assert light_push.approve_device(DEVICE)
+        assert light_push.touch(DEVICE) == "approved"
+
+    def test_pairing_window_admits_one_device(self, tmp_db, light_on):
+        light_push.open_pairing(600)
+        first = light_push.register_device(DEVICE, "", "", None)
+        second = light_push.register_device(OTHER_DEVICE, "", "", None)
+        assert first["device"]["approved"] == 1 and first["new_pending"] is False
+        assert second["device"]["approved"] == 0 and second["new_pending"] is True
+
+    def test_reregister_keeps_approval_and_isnt_new(self, tmp_db, light_on):
+        _pair()
+        again = light_push.register_device(DEVICE, "Light", "0.2.0", PUSH_URL_2)
+        assert again["device"]["approved"] == 1 and again["new_pending"] is False
+        assert again["device"]["push_endpoint"] == PUSH_URL_2
+
+    def test_pending_device_approved_by_a_later_window(self, tmp_db, light_on):
+        assert light_push.register_device(DEVICE, "", "", None)["device"]["approved"] == 0
+        light_push.open_pairing(600)
+        again = light_push.register_device(DEVICE, "", "", None)
+        assert again["device"]["approved"] == 1 and again["new_pending"] is False
+        assert light_push.pairing_open() is False
+
+    def test_new_endpoint_starts_without_push_history(self, tmp_db, light_on):
+        _pair()
+        light_push._set_push_result(DEVICE, PUSH_URL, "timeout")
+        same = light_push.register_device(DEVICE, "Light", "0.1.0", PUSH_URL)
+        assert same["device"]["last_push_result"] == "timeout"
+        moved = light_push.register_device(DEVICE, "Light", "0.1.0", PUSH_URL_2)
+        assert moved["device"]["last_push_result"] is None
+        assert light_push.has_reachable_device() is True
+
+    def test_new_device_budget(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(light_push, "MAX_PENDING", 100)
+        for i in range(light_push.NEW_DEVICES_PER_HOUR):
+            assert light_push.register_device(f"{i:08x}-5b4a-4392-8170-6f5e4d3c2b1a", "", "", None)["error"] is None
+        assert light_push.register_device(DEVICE, "", "", None)["error"] == "pairing_rate_limited"
+
+    def test_pending_cap(self, tmp_db, light_on):
+        for i in range(light_push.MAX_PENDING):
+            assert light_push.register_device(f"{i:08x}-5b4a-4392-8170-6f5e4d3c2b1a", "", "", None)["error"] is None
+        assert light_push.register_device(DEVICE, "", "", None)["error"] == "too_many_pending"
+        # A window still admits the owner's phone.
+        light_push.open_pairing(600)
+        assert light_push.register_device(DEVICE, "", "", None)["device"]["approved"] == 1
+
+    def test_second_device_after_a_used_window_is_suspicious(self, tmp_db, light_on):
+        light_push.open_pairing(600)
+        assert light_push.register_device(DEVICE, "", "", None)["suspicious"] is False
+        second = light_push.register_device(OTHER_DEVICE, "", "", None)
+        assert second["new_pending"] is True and second["suspicious"] is True
+
+    def test_unknown_device(self, tmp_db, light_on):
+        assert light_push.touch(DEVICE) is None
+
+    @pytest.mark.parametrize(
+        "endpoint,code",
+        [
+            ("http://push.lightphone.test/up/x", "bad_endpoint"),
+            ("https://evil.example/up/x", "push_service_not_allowed"),
+            ("https://10.0.0.1/up/x", "push_service_not_allowed"),
+            ("https://push.lightphone.test:8443/up/x", "bad_endpoint"),
+            ("https://user@push.lightphone.test/up/x", "bad_endpoint"),
+            ("https://10.0.0.1\\.push.lightphone.test/x", "bad_endpoint"),
+            (12, "bad_endpoint"),
+        ],
+    )
+    def test_unsafe_endpoint_registers_without_push(self, tmp_db, light_on, endpoint, code):
+        out = light_push.register_device(DEVICE, "Light", "0.1.0", endpoint)
+        assert out["error"] is None and out["push_error"] == code
+        assert out["device"]["push_state"] == "none" and out["device"]["push_endpoint"] is None
+
+    def test_push_not_configured_still_registers(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_push_allowed_hosts", "")
+        out = light_push.register_device(DEVICE, "Light", "0.1.0", PUSH_URL)
+        assert out["error"] is None and out["push_error"] == "push_not_configured"
+
+    def test_bad_name_refused(self, tmp_db, light_on):
+        assert light_push.register_device(DEVICE, "<script>", "0.1.0", None)["error"] == "bad_name"
+
+    def test_device_cap(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(light_push, "NEW_DEVICES_PER_HOUR", 100)
+        monkeypatch.setattr(light_push, "MAX_PENDING", 100)
+        for i in range(light_push.MAX_DEVICES):
+            assert light_push.register_device(f"{i:08x}-5b4a-4392-8170-6f5e4d3c2b1a", "", "", None)["error"] is None
+        assert light_push.register_device(DEVICE, "", "", None)["error"] == "too_many_devices"
+
+    def test_reachable_needs_approval_push_recent_sync_and_good_push(self, tmp_db, light_on):
+        light_push.register_device(DEVICE, "", "", PUSH_URL)
+        assert light_push.has_reachable_device() is False  # pending
+        light_push.approve_device(DEVICE)
+        assert light_push.has_reachable_device() is True
+        light_push._set_push_result(DEVICE, PUSH_URL, "http_5xx")
+        assert light_push.has_reachable_device() is False  # last wake failed
+        light_push._set_push_result(DEVICE, PUSH_URL, "ok")
+        with state_store.get_db() as conn:
+            conn.execute("UPDATE light_devices SET last_seen_at = '2020-01-01T00:00:00'")
+        assert light_push.has_reachable_device() is False  # silent phone
+
+    def test_list_devices_hides_endpoint(self, tmp_db, light_on):
+        _pair()
+        (row,) = light_push.list_devices()
+        assert "push_endpoint" not in row and row["push_host"] == PUSH_HOST and row["approved"] is True
+
+
+# ===========================================================================
+# Wake-ups
+# ===========================================================================
+
+
+class TestWake:
+    async def test_wake_is_empty_post_without_content_type(self, tmp_db, light_on):
+        _pair()
+        with respx.mock:
+            route = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            assert await light_push.wake_all("test") == 1
+        req = route.calls.last.request
+        assert req.content == b""
+        assert "content-type" not in req.headers
+        assert req.headers["ttl"] == str(settings.light_push_ttl_seconds)
+        assert light_push.get_device(DEVICE)["last_push_result"] == "ok"
+
+    async def test_pending_device_never_woken(self, tmp_db, light_on):
+        light_push.register_device(DEVICE, "", "", PUSH_URL)
+        with respx.mock:  # no route: any request would raise
+            assert await light_push.wake_all("test") == 0
+
+    async def test_gone_endpoint_is_dropped(self, tmp_db, light_on):
+        _pair()
+        with respx.mock:
+            respx.post(PUSH_URL).mock(return_value=httpx.Response(410))
+            await light_push.wake_all("test")
+        assert light_push.get_device(DEVICE)["push_state"] == "gone"
+        with respx.mock:
+            assert await light_push.wake_all("test") == 0
+
+    async def test_old_endpoint_410_cannot_drop_new_endpoint(self, tmp_db, light_on):
+        """The phone re-registers while a wake to its old endpoint is in flight."""
+        _pair()
+        with respx.mock:
+
+            async def slow_gone(request):
+                light_push.register_device(DEVICE, "Light", "0.1.0", PUSH_URL_2)
+                return httpx.Response(410)
+
+            respx.post(PUSH_URL).mock(side_effect=slow_gone)
+            await light_push.wake_all("test")
+        device = light_push.get_device(DEVICE)
+        assert device["push_state"] == "ok" and device["push_endpoint"] == PUSH_URL_2
+
+    async def test_trailing_wake_goes_to_the_current_endpoint(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_push_min_interval_seconds", 0.2)
+        _pair()
+        with respx.mock:
+            old = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            new = respx.post(PUSH_URL_2).mock(return_value=httpx.Response(201))
+            await light_push.wake_all("first")
+            trailing = asyncio.create_task(light_push.wake_all("second"))
+            await asyncio.sleep(0.05)
+            light_push.register_device(DEVICE, "Light", "0.1.0", PUSH_URL_2)
+            await trailing
+        assert old.call_count == 1 and new.call_count == 1
+
+    async def test_trailing_wake_dropped_for_a_removed_device(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_push_min_interval_seconds", 0.2)
+        _pair()
+        with respx.mock:
+            route = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            await light_push.wake_all("first")
+            trailing = asyncio.create_task(light_push.wake_all("second"))
+            await asyncio.sleep(0.05)
+            light_push.delete_device(DEVICE)
+            await trailing
+        assert route.call_count == 1
+
+    async def test_redirect_not_followed(self, tmp_db, light_on):
+        _pair()
+        with respx.mock:
+            route = respx.post(PUSH_URL).mock(
+                return_value=httpx.Response(302, headers={"Location": "http://10.0.0.1/"})
+            )
+            await light_push.wake_all("test")
+        assert route.call_count == 1
+        assert light_push.get_device(DEVICE)["last_push_result"] == "redirect"
+
+    async def test_burst_is_one_wake_plus_one_trailing(self, tmp_db, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_push_min_interval_seconds", 0.2)
+        _pair()
+        with respx.mock:
+            route = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            await asyncio.gather(*(light_push.wake_all("burst") for _ in range(5)))
+        assert route.call_count == 2
+
+    async def test_wake_one_device(self, tmp_db, light_on):
+        _pair()
+        _pair(OTHER_DEVICE, PUSH_URL_2)
+        with respx.mock:
+            mine = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            other = respx.post(PUSH_URL_2).mock(return_value=httpx.Response(201))
+            assert await light_push.wake_all("reply", DEVICE) == 1
+        assert mine.call_count == 1 and other.call_count == 0
+
+    async def test_disabled_sends_nothing(self, tmp_db, light_on, monkeypatch):
+        _pair()
+        monkeypatch.setattr(settings, "light_enabled", False)
+        with respx.mock:
+            assert await light_push.wake_all("test") == 0
+
+    async def test_inbox_notify_wakes_light(self, tmp_db, light_on, monkeypatch):
+        calls = []
+        monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: calls.append(reason))
+        inbox.notify(inbox.add_reminder_item("r1", "stretch"))
+        assert calls == ["inbox"]
+
+
+class TestReminderDelivery:
+    """deliver_reminder_job counts a reachable Light Phone as phone delivery."""
+
+    async def _deliver(self, rid, monkeypatch):
+        from orchestrator import webpush_manager
+        from orchestrator.tool_handlers import deliver_reminder_job
+
+        async def _fail(*a, **kw):
+            return {"success": False, "error": "ha down"}
+
+        monkeypatch.setattr("orchestrator.tool_handlers._send_notification", _fail)
+        monkeypatch.setattr(webpush_manager, "has_subscribers", lambda: False)
+        monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: None)
+        state_store.save_reminder(rid, "stretch", "2026-10-19T09:00:00", target="phone")
+        await deliver_reminder_job(rid)
+        await drain_tasks()
+
+    async def test_reachable_phone_completes(
+        self, tmp_db, light_on, delivery_quiet, delivery_clean_scheduler, monkeypatch
+    ):
+        _pair()
+        await self._deliver("r-light", monkeypatch)
+        assert state_store.get_reminder("r-light")["status"] == "completed"
+
+    async def test_failing_phone_retries(self, tmp_db, light_on, delivery_quiet, delivery_clean_scheduler, monkeypatch):
+        _pair()
+        light_push._set_push_result(DEVICE, PUSH_URL, "timeout")
+        await self._deliver("r-light-bad", monkeypatch)
+        assert state_store.get_reminder("r-light-bad")["status"] == "pending"
+        assert delivery_clean_scheduler.get_job("reminder_r-light-bad_retry") is not None
+
+
+# ===========================================================================
+# Chat relay
+# ===========================================================================
+
+
+def _chat_reply(text: str, mode: str = "unified", wake: str | None = None) -> httpx.Response:
+    routing = {"mode": mode}
+    if wake:
+        routing["helios_wake"] = wake
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"role": "assistant", "content": text}}], "_routing": routing},
+    )
+
+
+async def _drain():
+    for _ in range(300):
+        if not light_chat._bg_tasks:
+            return
+        await asyncio.sleep(0.01)
+
+
+class TestChat:
+    async def test_quick_reply_is_200(self, light_on):
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("hi there"))
+            status, body = await light_chat.submit(DEVICE, "msg-00000001", "hello")
+        assert status == 200
+        assert body["status"] == "done" and body["reply"] == "hi there"
+        sent = json.loads(route.calls.last.request.content)
+        assert sent["messages"][-1] == {"role": "user", "content": "hello"}
+        assert sent["conversation_id"].startswith(f"light:{DEVICE[:8]}:")
+        assert route.calls.last.request.headers["authorization"] == f"Bearer {API}"
+        assert light_chat.history(DEVICE)[-1] == {"role": "assistant", "content": "hi there"}
+        # Carried in the 200: not repeated by /sync.
+        assert light_chat.unacked_replies(DEVICE) == []
+
+    async def test_duplicate_client_msg_runs_once(self, light_on):
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("once"))
+            await light_chat.submit(DEVICE, "msg-00000002", "hello")
+            status, body = await light_chat.submit(DEVICE, "msg-00000002", "hello")
+        assert route.call_count == 1
+        assert status == 200 and body["reply"] == "once"
+
+    async def test_jobs_are_per_device(self, light_on):
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("x"))
+            _, body = await light_chat.submit(DEVICE, "msg-00000003", "hello")
+        assert light_chat.get_job(OTHER_DEVICE, body["job_id"]) is None
+
+    async def test_asleep_then_woken_reply_stays_until_acked(self, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_chat_sync_seconds", 0.05)
+        # The first probe fails, the wait outlasts the sync window → 202.
+        monkeypatch.setattr(light_chat, "BRAIN_POLL_SECONDS", 0.15)
+        health = iter([False, True])
+
+        async def fake_health():
+            return next(health)
+
+        monkeypatch.setattr("orchestrator.model_manager.check_model_health", fake_health)
+        wakes = []
+        monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: wakes.append((reason, device_id)))
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(
+                side_effect=[_chat_reply("asleep, waking", "brain_asleep", "dispatched"), _chat_reply("good morning")]
+            )
+            status, body = await light_chat.submit(DEVICE, "msg-00000004", "hello")
+            assert status == 202 and body["status"] == "waking"
+            await _drain()
+        assert wakes == [("chat_reply", DEVICE)]
+        replies = light_chat.unacked_replies(DEVICE)
+        assert [r["reply"] for r in replies] == ["good morning"]
+        # Not acked yet: still there on the next sync.
+        assert len(light_chat.unacked_replies(DEVICE)) == 1
+        assert light_chat.ack(DEVICE, [replies[0]["job_id"]]) == 1
+        assert light_chat.unacked_replies(DEVICE) == []
+        # The asleep reply never enters the history.
+        assert [m["content"] for m in light_chat.history(DEVICE)] == ["hello", "good morning"]
+
+    async def test_retry_while_waiting_still_wakes(self, light_on, monkeypatch):
+        """The first request's client gave up and retried: the retry gets 202
+        and the reply must still wake the phone."""
+        monkeypatch.setattr(settings, "light_chat_sync_seconds", 5)
+        release = asyncio.Event()
+        wakes = []
+        monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: wakes.append(reason))
+
+        async def held(request):
+            await release.wait()
+            return _chat_reply("finally")
+
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(side_effect=held)
+            first = asyncio.create_task(light_chat.submit(DEVICE, "msg-retry-0001", "hello"))
+            await asyncio.sleep(0.05)
+            status, body = await light_chat.submit(DEVICE, "msg-retry-0001", "hello")
+            assert status == 202
+            release.set()
+            first_status, _ = await first
+        assert first_status == 200
+        assert wakes == ["chat_reply"]
+        # The first request's client may be gone: the reply waits in /sync.
+        assert [r["reply"] for r in light_chat.unacked_replies(DEVICE)] == ["finally"]
+
+    async def test_asleep_without_dispatched_wake_returns_the_asleep_reply(self, light_on):
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(
+                return_value=_chat_reply("brain offline", "brain_asleep")
+            )
+            status, body = await light_chat.submit(DEVICE, "msg-00000005", "hello")
+        assert route.call_count == 1
+        assert status == 200 and body["reply"] == "brain offline"
+        assert light_chat.history(DEVICE) == []
+
+    async def test_brain_never_wakes(self, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_chat_wake_wait_seconds", 0)
+        monkeypatch.setattr(light_chat, "BRAIN_POLL_SECONDS", 0.01)
+
+        async def never():
+            return False
+
+        monkeypatch.setattr("orchestrator.model_manager.check_model_health", never)
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(
+                return_value=_chat_reply("zzz", "brain_asleep", "dispatched")
+            )
+            status, body = await light_chat.submit(DEVICE, "msg-00000006", "hello")
+        assert status == 200
+        assert body["status"] == "error" and "couldn't wake" in body["reply"]
+
+    async def test_relay_error_is_friendly(self, light_on):
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=httpx.Response(500))
+            status, body = await light_chat.submit(DEVICE, "msg-00000007", "hello")
+        assert status == 200 and body["status"] == "error"
+        assert light_chat.history(DEVICE) == []
+
+    @pytest.mark.parametrize(
+        "client_msg_id,text,code",
+        [
+            ("short", "hi", "bad_client_msg_id"),
+            ("msg-00000008", "   ", "empty_message"),
+            ("msg-00000008", None, "empty_message"),
+        ],
+    )
+    async def test_bad_input(self, light_on, client_msg_id, text, code):
+        status, body = await light_chat.submit(DEVICE, client_msg_id, text)
+        assert status == 400 and body["error"] == code
+
+    async def test_too_long(self, light_on):
+        status, _ = await light_chat.submit(DEVICE, "msg-00000009", "x" * (settings.light_chat_max_chars + 1))
+        assert status == 413
+
+    async def test_busy_when_two_turns_running(self, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_chat_sync_seconds", 0.01)
+        release = asyncio.Event()
+
+        async def held(request):
+            await release.wait()
+            return _chat_reply("ok")
+
+        monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: None)
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(side_effect=held)
+            assert (await light_chat.submit(DEVICE, "msg-busy-0001", "a"))[0] == 202
+            assert (await light_chat.submit(DEVICE, "msg-busy-0002", "b"))[0] == 202
+            status, body = await light_chat.submit(DEVICE, "msg-busy-0003", "c")
+            release.set()
+            await _drain()
+        assert status == 429 and body["error"] == "busy"
+
+    async def test_rate_limited(self, light_on):
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("ok"))
+            for i in range(light_chat.RATE_LIMIT_TURNS):
+                await light_chat.submit(DEVICE, f"msg-rate-{i:04d}", "hi")
+            status, _ = await light_chat.submit(DEVICE, "msg-rate-over", "hi")
+        assert status == 429
+
+    async def test_history_is_capped(self, light_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_chat_history_turns", 4)
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("ok"))
+            for i in range(4):
+                await light_chat.submit(DEVICE, f"msg-hist-{i:04d}", f"m{i}")
+        assert len(light_chat.history(DEVICE)) == 4
+
+
+# ===========================================================================
+# HA shortcuts
+# ===========================================================================
+
+
+class _Result:
+    def __init__(self, success=True):
+        self.success = success
+
+
+class FakeHA:
+    url = "http://ha.test:8123"
+    token = "t"  # nosec B105
+
+    def __init__(self, known=("light.kitchen", "light.bedroom", "climate.main", "lock.front_door")):
+        self.known = set(known)
+        self.calls = []
+        self.last_refresh_ok = True
+        self.fail = set()
+
+    def get_entity(self, entity_id):
+        return SimpleNamespace(attributes={}) if entity_id in self.known else None
+
+    async def refresh_entities(self, force=False, max_age_seconds=None):
+        return len(self.known)
+
+    async def call_service(self, entity_id, service, data=None):
+        self.calls.append((entity_id, service, data))
+        return _Result(entity_id not in self.fail)
+
+
+SHORTCUTS = """
+shortcuts:
+  - id: lights_off
+    label: All lights off
+    service: turn_off
+    entity_id: [light.kitchen, light.bedroom]
+  - id: heat_68
+    label: Heat 68
+    service: set_temperature
+    entity_id: climate.main
+    data: {temperature: 68, entity_id: light.kitchen}
+  - id: unlock
+    label: Unlock front door
+    service: unlock
+    entity_id: lock.front_door
+  - id: ghost
+    label: Ghost
+    service: turn_on
+    entity_id: light.does_not_exist
+  - id: BAD ID
+    label: x
+    service: turn_on
+    entity_id: light.kitchen
+  - id: lights_off
+    label: duplicate
+    service: turn_on
+    entity_id: light.kitchen
+  - id: no_entities
+    label: nothing
+    service: turn_on
+    entity_id: []
+"""
+
+
+@pytest.fixture
+def shortcuts(tmp_path, light_on, monkeypatch):
+    path = tmp_path / "light_shortcuts.yaml"
+    path.write_text(SHORTCUTS)
+    monkeypatch.setattr(settings, "light_shortcuts_path", str(path))
+    ha = FakeHA()
+    monkeypatch.setattr("orchestrator.shared.ha_client", ha)
+
+    async def fresh(*a, **kw):
+        return None
+
+    monkeypatch.setattr("orchestrator.ha_registry.ensure_fresh", fresh)
+    return ha
+
+
+class TestShortcuts:
+    def test_bad_entries_skipped(self, shortcuts):
+        assert [s["id"] for s in light_shortcuts.public_list()] == ["lights_off", "heat_68", "unlock", "ghost"]
+
+    def test_missing_file_is_empty(self, light_on, monkeypatch, tmp_path):
+        monkeypatch.setattr(settings, "light_shortcuts_path", str(tmp_path / "nope.yaml"))
+        assert light_shortcuts.public_list() == []
+
+    def test_non_utf8_file_is_empty_not_a_crash(self, light_on, monkeypatch, tmp_path):
+        path = tmp_path / "latin1.yaml"
+        path.write_bytes(
+            "shortcuts:\n  - {id: heat, label: '68\xb0', service: turn_on, entity_id: light.x}\n".encode("latin-1")
+        )
+        monkeypatch.setattr(settings, "light_shortcuts_path", str(path))
+        assert light_shortcuts.public_list() == []
+        assert light_shortcuts.public_list() == []  # cached, no second read
+
+    async def test_runs_every_entity(self, shortcuts):
+        status, body = await light_shortcuts.run("lights_off")
+        assert status == 200 and body == {"ok": True, "message": "Done: All lights off"}
+        assert shortcuts.calls == [("light.kitchen", "turn_off", {}), ("light.bedroom", "turn_off", {})]
+
+    async def test_targeting_keys_stripped(self, shortcuts):
+        status, _ = await light_shortcuts.run("heat_68")
+        assert status == 200
+        assert shortcuts.calls == [("climate.main", "set_temperature", {"temperature": 68})]
+
+    async def test_guard_refusal_calls_nothing(self, shortcuts):
+        from orchestrator.metrics import HA_CALL_REFUSED
+
+        before = HA_CALL_REFUSED.labels(path="light")._value.get()
+        status, body = await light_shortcuts.run("unlock")
+        assert status == 403 and body["error"] == "refused"
+        assert shortcuts.calls == []
+        assert HA_CALL_REFUSED.labels(path="light")._value.get() == before + 1
+
+    async def test_unknown_entity_calls_nothing(self, shortcuts):
+        status, body = await light_shortcuts.run("ghost")
+        assert status == 404 and body["error"] == "unknown_entity"
+        assert shortcuts.calls == []
+
+    async def test_ha_unreachable_is_502(self, shortcuts):
+        shortcuts.last_refresh_ok = False
+        status, body = await light_shortcuts.run("ghost")
+        assert status == 502 and body["error"] == "ha_error"
+
+    async def test_partial_failure_is_502(self, shortcuts):
+        shortcuts.fail = {"light.bedroom"}
+        status, body = await light_shortcuts.run("lights_off")
+        assert status == 502 and "1 of 2" in body["message"]
+
+    async def test_ha_not_configured(self, shortcuts, monkeypatch):
+        monkeypatch.setattr("orchestrator.shared.ha_client", None)
+        status, body = await light_shortcuts.run("lights_off")
+        assert status == 503 and body["error"] == "ha_not_configured"
+
+    @pytest.mark.parametrize("sid", ["nope", "../etc", "LIGHTS_OFF", ""])
+    async def test_unknown_shortcut(self, shortcuts, sid):
+        status, body = await light_shortcuts.run(sid)
+        assert status == 404 and body["error"] == "unknown_shortcut"
+
+    async def test_reloads_on_change(self, shortcuts):
+        assert len(light_shortcuts.public_list()) == 4
+        with open(settings.light_shortcuts_path, "w") as f:
+            f.write("shortcuts:\n  - {id: one, label: One, service: turn_on, entity_id: light.kitchen}\n")
+        assert [s["id"] for s in light_shortcuts.public_list()] == ["one"]
+
+
+# ===========================================================================
+# Routes end to end (middleware + routers)
+# ===========================================================================
+
+
+@pytest.fixture
+def light_app(tmp_db, light_on, monkeypatch):
+    import orchestrator.orchestrator as orch
+
+    monkeypatch.setattr(orch, "API_TOKEN", API)
+    app = FastAPI()
+    app.add_middleware(orch.BearerAuthMiddleware)
+    app.include_router(routes_light.router)
+    app.include_router(routes_light.admin_router)
+    monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: None)
+    return app
+
+
+@pytest.fixture
+def light_client(light_app):
+    return TestClient(light_app, client=EDGE_CLIENT)
+
+
+@pytest.fixture
+def admin_client(light_app):
+    return TestClient(light_app, headers={"Authorization": f"Bearer {API}"})
+
+
+def _register(client, endpoint=PUSH_URL, device=DEVICE):
+    r = client.post(
+        "/light/v1/device",
+        headers=_headers(device=device),
+        json={"name": "Light", "app_version": "0.1.0", "push_endpoint": endpoint},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _register_approved(client, admin, endpoint=PUSH_URL):
+    assert admin.post("/api/light/pairing").json()["ok"] is True
+    body = _register(client, endpoint)
+    assert body["approved"] is True
+    return body
+
+
+class TestRoutes:
+    def test_unregistered_device(self, light_client):
+        r = light_client.get("/light/v1/sync", headers=_headers())
+        assert r.status_code == 409 and r.json()["error"] == "not_registered"
+
+    async def test_pairing_outside_window_waits_and_notifies(self, light_client, admin_client, monkeypatch):
+        posted = []
+
+        async def fake_post(ref, text, push=True):
+            posted.append(ref)
+
+        monkeypatch.setattr(inbox, "post_message", fake_post)
+        body = _register(light_client)
+        assert body["approved"] is False
+        assert posted == ["light_pairing"]
+        r = light_client.get("/light/v1/sync", headers=_headers())
+        assert r.status_code == 409 and r.json()["error"] == "not_approved"
+        assert admin_client.post(f"/api/light/devices/{DEVICE}/approve").status_code == 200
+        assert light_client.get("/light/v1/sync", headers=_headers()).status_code == 200
+
+    def test_pairing_window_approves(self, light_client, admin_client):
+        body = _register_approved(light_client, admin_client)
+        assert body["push"] == "ok"
+        assert body["features"]["chat"] is True and body["features"]["messaging"] is False
+
+    def test_admin_routes_unreachable_from_edge(self, light_client):
+        r = light_client.post("/api/light/pairing", headers={"Authorization": f"Bearer {API}"})
+        assert r.status_code == 404
+
+    def test_admin_list_and_remove(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        (row,) = admin_client.get("/api/light/devices").json()["devices"]
+        assert row["id"] == DEVICE and "push_endpoint" not in row
+        assert admin_client.delete(f"/api/light/devices/{DEVICE}").status_code == 200
+        assert admin_client.delete(f"/api/light/devices/{DEVICE}").status_code == 404
+
+    def test_pending_device_cannot_unpair(self, light_client, monkeypatch):
+        async def fake_post(ref, text, push=True):
+            return None
+
+        monkeypatch.setattr(inbox, "post_message", fake_post)
+        _register(light_client)
+        r = light_client.delete("/light/v1/device", headers=_headers())
+        assert r.status_code == 409 and r.json()["error"] == "not_approved"
+        assert light_push.get_device(DEVICE) is not None
+
+    def test_pairing_refused_during_rotation(self, admin_client, monkeypatch):
+        monkeypatch.setattr(settings, "light_previous_token", OLD_LIGHT)
+        r = admin_client.post("/api/light/pairing")
+        assert r.status_code == 409 and r.json()["error"] == "previous_token_set"
+
+    def test_pairing_card_at_most_hourly(self, light_client, monkeypatch):
+        posted = []
+
+        async def fake_post(ref, text, push=True):
+            posted.append(ref)
+
+        monkeypatch.setattr(inbox, "post_message", fake_post)
+        _register(light_client)
+        _register(light_client, device=OTHER_DEVICE)
+        assert posted == ["light_pairing"]
+
+    def test_second_device_after_window_posts_a_warning_card(self, light_client, admin_client, monkeypatch):
+        texts = []
+
+        async def fake_post(ref, text, push=True):
+            texts.append(text)
+
+        monkeypatch.setattr(inbox, "post_message", fake_post)
+        _register_approved(light_client, admin_client)
+        _register(light_client, device=OTHER_DEVICE)
+        assert len(texts) == 1 and "Two Light Phones" in texts[0]
+
+    def test_self_unpair(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        assert light_client.delete("/light/v1/device", headers=_headers()).status_code == 200
+        assert light_client.get("/light/v1/sync", headers=_headers()).status_code == 409
+
+    def test_register_bad_endpoint_still_pairs(self, light_client, admin_client):
+        admin_client.post("/api/light/pairing")
+        body = _register(light_client, "https://evil.example/x")
+        assert body["push"] == "none" and body["push_error"] == "push_service_not_allowed"
+
+    def test_sync_lists_cards_with_private_banner(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        inbox.add_selfcare_item("medication", "Take 20mg of something")
+        body = light_client.get("/light/v1/sync", headers=_headers()).json()
+        (card,) = body["cards"]
+        assert card["kind"] == "selfcare" and card["actions"] == ["done", "dismiss"]
+        assert "20mg" not in body["banner"]["text"]
+
+    def test_self_audit_card_stays_off_the_phone(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        inbox.add_message_item("self_audit", "3 error clusters in brain-orchestrator logs")
+        body = light_client.get("/light/v1/sync", headers=_headers()).json()
+        assert body["cards"] == [] and body["banner"] is None
+
+    def test_sync_acks_replies(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        job = {
+            "id": "a" * 32,
+            "device": DEVICE,
+            "client_msg_id": "msg-sync-0001",
+            "status": "done",
+            "reply": "hello",
+            "created": 9e18,
+            "acked": False,
+            "waiting": False,
+            "wake_on_done": False,
+            "result": "done",
+        }
+        light_chat._jobs[job["id"]] = job
+        first = light_client.get("/light/v1/sync", headers=_headers()).json()
+        assert [r["job_id"] for r in first["chat_replies"]] == [job["id"]]
+        assert first["banner"]["text"] == "Jess replied"
+        again = light_client.get("/light/v1/sync", headers=_headers()).json()
+        assert len(again["chat_replies"]) == 1  # not acked yet
+        acked = light_client.get(f"/light/v1/sync?ack={job['id']}", headers=_headers()).json()
+        assert acked["chat_replies"] == [] and acked["banner"] is None
+
+    def test_dismiss_card_attributed_to_light(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        card = inbox.add_reminder_item("r-light", "stretch")
+        assert light_client.post(f"/light/v1/inbox/{card['id']}/dismiss", headers=_headers()).status_code == 200
+        item = inbox.get_item(card["id"])
+        assert item["resolution"] == "dismissed" and item["resolved_via"] == "light"
+
+    def test_done_reminder_card_acks_via_light(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        state_store.save_reminder("r-ack", "call mom", "2026-10-19T09:00:00")
+        card = inbox.add_reminder_item("r-ack", "call mom")
+        assert light_client.post(f"/light/v1/inbox/{card['id']}/done", headers=_headers()).status_code == 200
+        assert state_store.get_reminder("r-ack")["acked_via"] == "light"
+
+    def test_snooze_needs_an_object_body(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        card = inbox.add_reminder_item("r-sn", "stretch")
+        r = light_client.post(f"/light/v1/inbox/{card['id']}/snooze", headers=_headers(), content=b"[1]")
+        assert r.status_code == 400 and r.json()["error"] == "bad_body"
+
+    def test_bad_card_id(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        assert light_client.post("/light/v1/inbox/not-an-id/done", headers=_headers()).status_code == 400
+
+    @pytest.mark.parametrize(
+        "when",
+        ["whenever", "in 10 minutes take 20mg sertraline", "at 13pm", "at 5:99pm", "in 99999999999999 minutes", "mins"],
+    )
+    def test_reminder_when_must_be_exact(self, light_client, admin_client, when):
+        _register_approved(light_client, admin_client)
+        r = light_client.post("/light/v1/reminders", headers=_headers(), json={"text": "x", "when": when})
+        assert r.status_code == 400 and r.json()["error"] == "bad_when"
+
+    def test_reminder_create_is_idempotent(self, light_client, admin_client, monkeypatch):
+        _register_approved(light_client, admin_client)
+        calls = []
+
+        async def fake_set(text, when, target):
+            calls.append((text, when, target))
+            return "OK, I'll remind you."
+
+        monkeypatch.setattr("orchestrator.tool_handlers.tool_set_reminder", fake_set)
+        body = {"text": "stretch", "when": "In 20 Minutes", "target": "phone", "client_msg_id": "rem-00000001"}
+        r1 = light_client.post("/light/v1/reminders", headers=_headers(), json=body)
+        r2 = light_client.post("/light/v1/reminders", headers=_headers(), json=body)
+        assert r1.status_code == r2.status_code == 200
+        assert calls == [("stretch", "in 20 minutes", "phone")]
+
+    def test_reminder_bad_target(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        r = light_client.post(
+            "/light/v1/reminders", headers=_headers(), json={"text": "x", "when": "at 3pm", "target": "everyone"}
+        )
+        assert r.status_code == 400 and r.json()["error"] == "bad_target"
+
+    def test_cancel_unknown_reminder(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        assert light_client.delete("/light/v1/reminders/nope", headers=_headers()).status_code == 404
+
+    def test_chat_goes_through_light_chat(self, light_client, admin_client, monkeypatch):
+        _register_approved(light_client, admin_client)
+        seen = {}
+
+        async def fake_submit(device, client_msg_id, message):
+            seen.update(device=device, client_msg_id=client_msg_id, message=message)
+            return 202, {"ok": True, "job_id": "j", "status": "waking", "note": "waking"}
+
+        monkeypatch.setattr(light_chat, "submit", fake_submit)
+        r = light_client.post(
+            "/light/v1/chat", headers=_headers(), json={"client_msg_id": "m-12345678", "message": "hi"}
+        )
+        assert r.status_code == 202
+        assert seen == {"device": DEVICE, "client_msg_id": "m-12345678", "message": "hi"}
+
+    def test_unknown_job_404(self, light_client, admin_client):
+        _register_approved(light_client, admin_client)
+        assert light_client.get("/light/v1/chat/jobs/nope", headers=_headers()).status_code == 404
+
+    def test_brain_wake_disabled(self, light_client, admin_client, monkeypatch):
+        _register_approved(light_client, admin_client)
+
+        async def off():
+            return {"ok": False, "skipped": "disabled"}
+
+        monkeypatch.setattr("orchestrator.helios_power.wake_helios", off)
+        r = light_client.post("/light/v1/brain/wake", headers=_headers())
+        assert r.status_code == 409 and r.json()["error"] == "disabled"
+
+    def test_shortcuts_listed(self, light_client, admin_client, shortcuts):
+        _register_approved(light_client, admin_client)
+        r = light_client.get("/light/v1/ha/shortcuts", headers=_headers())
+        assert [s["id"] for s in r.json()["items"]] == ["lights_off", "heat_68", "unlock", "ghost"]
+
+    def test_oversized_body_refused(self, light_on):
+        import orchestrator.orchestrator as orch
+
+        app = FastAPI()
+        app.add_middleware(orch.RequestSizeLimitMiddleware)
+
+        @app.post("/light/v1/chat")
+        def chat():
+            return {"ok": True}
+
+        r = TestClient(app).post("/light/v1/chat", content=b"x" * (orch.LIGHT_MAX_BODY + 1))
+        assert r.status_code == 413

@@ -1972,7 +1972,7 @@ HA_CALL_REFUSED = Counter(
     "Home Assistant service calls refused by the shared guard",
     ["path"],
 )
-for _p in ("tool", "nlp", "api"):
+for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
 
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
@@ -2129,7 +2129,7 @@ INBOX_ITEMS_TOTAL = Counter(
     ["kind"],
 )
 # resolution: done | snoozed | dismissed | superseded
-# via: dashboard | telegram | ntfy (also Pushover taps — same HMAC route) |
+# via: dashboard | light (Light Phone) | telegram | ntfy (also Pushover taps — same HMAC route) |
 #      logged (selfcare logged another way) | redelivered | renudged |
 #      renewed (message card replaced by the next briefing of the same ref)
 INBOX_RESOLVED_TOTAL = Counter(
@@ -2354,3 +2354,64 @@ CODER_SESSIONS_TOTAL = Counter(
 )
 CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
+
+# -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
+#         rate_limited (a device over its per-minute budget)
+LIGHT_AUTH_FAILURES_TOTAL = Counter(
+    "bgw_light_auth_failures_total",
+    "Refused /light/v1 requests (auth + per-device limit)",
+    ["reason"],
+)
+for _r in ("missing", "bad_token", "bad_device", "locked_out", "rate_limited"):
+    LIGHT_AUTH_FAILURES_TOTAL.labels(reason=_r)
+LIGHT_LOCKOUTS_TOTAL = Counter(
+    "bgw_light_lockouts_total",
+    "Times /light locked out bad tokens (more than 20 in a minute)",
+)
+LIGHT_EDGE_BLOCKED_TOTAL = Counter(
+    "bgw_light_edge_blocked_total",
+    "Requests from the light-edge proxy for a path outside /light/v1 (refused 404)",
+)
+# result (one per device): ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
+#         timeout | redirect (refused) | error | stale (endpoint changed during the debounce)
+# not a send: debounced | no_devices
+LIGHT_PUSH_TOTAL = Counter(
+    "bgw_light_push_total",
+    "Light Phone push wake-ups (debounced / no_devices = nothing sent)",
+    ["result"],
+)
+for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):
+    LIGHT_PUSH_TOTAL.labels(result=_r)
+LIGHT_DEVICES = Gauge(
+    "bgw_light_devices",
+    "Approved Light Phone devices with a working push endpoint",
+)
+LIGHT_LAST_SEEN = Gauge(
+    "bgw_light_last_seen_timestamp_seconds",
+    "When an approved Light Phone last called /light/v1 (0 = never since start)",
+)
+# result: done (answered in the sync window) | late (answered after it, pushed) |
+#         asleep (brain asleep, wake off: the asleep reply) | asleep_timeout (woken brain
+#         never came up) | error | rate_limited | busy (2 turns already running) | duplicate
+LIGHT_CHAT_TURNS_TOTAL = Counter(
+    "bgw_light_chat_turns_total",
+    "Chat turns sent from a Light Phone",
+    ["result"],
+)
+for _r in ("done", "late", "asleep", "asleep_timeout", "error", "rate_limited", "busy", "duplicate"):
+    LIGHT_CHAT_TURNS_TOTAL.labels(result=_r)
+LIGHT_CHAT_DURATION_SECONDS = Histogram(
+    "bgw_light_chat_duration_seconds",
+    "Light Phone chat turn time, message in to reply ready (includes a Helios wake)",
+    buckets=(1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600),
+)
+# result: ok | refused (ha_guard) | unknown_entity | ha_error | unknown (no such shortcut) |
+#         config_error (HA not configured)
+LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
+    "bgw_light_shortcut_runs_total",
+    "Home Assistant shortcuts run from a Light Phone",
+    ["result"],
+)
+for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
+    LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)

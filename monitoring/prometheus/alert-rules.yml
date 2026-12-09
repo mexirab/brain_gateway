@@ -1118,6 +1118,43 @@ groups:
         annotations:
           summary: "Web Push to phones has not succeeded in 6h"
           description: "Every dashboard Web Push send in the last 6h failed, so reminders may not be reaching the phone lock screen. Check `docker logs brain-orchestrator | grep '\\[WEBPUSH\\]'`. result=auth means the VAPID key (WEBPUSH_KEY_PATH) changed — re-enable notifications on each device from Settings → Notifications."
+      - alert: LightPushFailing
+        # A Light Phone counts as phone delivery while it is approved, pushable
+        # and recently seen (light_push.has_reachable_device), so a push gateway
+        # that started rejecting our wake-ups would leave reminders unseen.
+        # Same shape as WebPushFailing. Silent when nothing was sent.
+        expr: (sum(increase(bgw_light_push_total{result=~"gone|http_4xx|http_5xx|timeout|redirect|error"}[6h])) > 0) unless (sum(increase(bgw_light_push_total{result="ok"}[6h])) > 0)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Light Phone wake-ups have not succeeded in 6h"
+          description: "Every push wake to the Light Phone in the last 6h failed, so new reminders and replies only show up at the phone's 15-minute sync (and reminder delivery stops counting the phone after 2h of failures). Check `docker logs brain-orchestrator | grep '\\[LIGHT\\]'` and `python3 scripts/light_pair.py --list` (push state per device). result=gone: the phone's endpoint was dropped — open the Jess tool to re-register. Allow-list: LIGHT_PUSH_ALLOWED_HOSTS. docs/LIGHT_PHONE.md → Push."
+      - alert: LightAuthLockout
+        # More than 20 bad LIGHT_TOKENs in a minute on the public /light/v1:
+        # someone found the Funnel URL, or a phone still holds a rotated token.
+        # Valid tokens keep working; this is a heads-up, not an outage.
+        # 30m window (twice LOCKOUT_S) so a sustained attack doesn't resolve and
+        # re-fire every 15 min.
+        expr: increase(bgw_light_lockouts_total[30m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bad Light Phone tokens are hammering /light/v1"
+          description: "More than 20 requests with a wrong or missing LIGHT_TOKEN arrived in a minute through Tailscale Funnel. The phone's valid token still works. If it persists, turn Funnel off (`sudo tailscale funnel --https=10000 off`) or rotate LIGHT_TOKEN; if a phone was re-paired recently, it may hold the old token. docs/LIGHT_PHONE.md → Rotating the token."
+      - alert: LightPhoneSilent
+        # A paired phone that stops calling /light/v1 (Funnel off, light-edge
+        # down, token rotated without re-pairing, phone dead). Push wakes can
+        # still return ok from Light's gateway, so LightPushFailing can't see
+        # this. The gauge is seeded from the table at startup.
+        expr: bgw_light_devices > 0 and (time() - bgw_light_last_seen_timestamp_seconds) > 3 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Light Phone hasn't reached Jess in 3h+"
+          description: "A Light Phone with push set up hasn't called /light/v1 for over 3 hours, so reminders stop counting as delivered to it. Check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
       - alert: AnnouncementSpeakerUnavailable
         # HA 200s play_media on an `unavailable` Cast entity, so before
         # 2026-10-02 a dead speaker logged as a delivered announcement and the

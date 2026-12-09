@@ -4,6 +4,40 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone bridge: `/light/v1` for the Light Phone III "Jess" tool (2026-12-08)
+
+Branch `feat/light-phone-bridge`. Default off (`LIGHT_ENABLED`, compose profile `light`).
+
+### Why
+
+The owner is moving to a Light Phone III (Light's new SDK: sandboxed Kotlin tools, no VPN, UnifiedPush with empty payloads). The phone needs Jess, reminders and a few Home Assistant controls away from home, without joining the tailnet. Phase 1 of a plan whose Phase 2 adds triaged WhatsApp + Signal messages.
+
+### What
+
+- **`/light/v1/*` API** (`routes_light.py`, new): device registration, `/sync` (open inbox cards + chat replies + the banner), card Done/Snooze/Dismiss through `routes_inbox.card_*` (`via="light"`), reminders (list / create with a strict `when` grammar, idempotent / cancel), chat jobs, Helios wake, HA shortcuts. Owner routes `/api/light/*` (pairing window, list / approve / remove devices), driven by `scripts/light_pair.py` (new).
+- **Auth + exposure** (`light_auth.py`, new):
+  - Published through Tailscale Funnel :10000 → `light-edge` Caddy (new compose service, `deploy/light-edge/Caddyfile`, loopback-only, `/light/v1/*` only) → orchestrator over the new internal `light-edge-net`.
+  - `/light/*` takes `LIGHT_TOKEN` only. Requests from light-edge-net reach `/light/v1/*` only, checked first in `BearerAuthMiddleware` and confirmed at startup by binding `LIGHT_EDGE_ADDRESS`.
+  - The token is checked first (a valid token is never locked out); per-device limit; edge traffic skips the per-IP limiter.
+  - New phones need owner approval: a pairing window, or an inbox `light_pairing` card + `--approve`. `light_pair.py` prints the approved id to compare with the phone. Churn limits: 3 new ids an hour, 2 pending, 5 phones; pending phones can't unpair themselves. A second phone right after a used window gets a warning card. No window while `LIGHT_PREVIOUS_TOKEN` is set (`--no-window` re-pairs).
+- **Push wake-ups** (`light_push.py`, new): empty POST, no Content-Type, to the phone's allow-listed UnifiedPush endpoint on every new inbox card (`inbox.notify`) and for late chat replies. The endpoint is checked by `webpush_manager.endpoint_error` (now takes an allow-list). Debounced, with the stale-endpoint race closed.
+- **Chat** (`light_chat.py`, new): same self-relay as Telegram. Jobs answer 200 or 202, wait for a Helios wake the chat route dispatched, and repeat replies in `/sync` until the phone acks them.
+- **HA shortcuts** (`light_shortcuts.py`, new): operator YAML, every entity through `ha_guard` + known to HA before any call.
+- **Reminder delivery:** a reachable phone (approved, pushable, seen ≤ 2 h, last wake OK) counts as phone delivery. `tool_set_reminder` no longer logs the raw time string.
+- **Shared code:** `webpush_manager.lock_screen_text` (one lock-screen privacy rule for Web Push and the phone banner); `routes_inbox` card actions take `via`.
+- **Monitoring:** `bgw_light_*` metrics; alerts `LightPushFailing`, `LightAuthLockout`, `LightPhoneSilent` (quiet).
+- **Docs:** `docs/LIGHT_PHONE.md` (new), ENV_VARS, TECHNICAL_REFERENCE, monitoring README.
+
+### Upgrade
+
+Nothing changes while `LIGHT_ENABLED` is off, except that the orchestrator joins the new, empty `light-edge-net` on its next recreate. To turn it on, follow `docs/LIGHT_PHONE.md` → Setup on Jupiter. CI never starts or recreates `light-edge`.
+
+### Files
+
+`orchestrator/light_auth.py`, `light_push.py`, `light_chat.py`, `light_shortcuts.py`, `routes_light.py`, `tests/test_light_bridge.py` (new); `orchestrator.py`, `config.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `tool_handlers.py`, `state_store.py`, `metrics.py`; `docker-compose.yml`, `deploy/light-edge/Caddyfile`, `scripts/light_pair.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/README.md`; docs.
+
+---
+
 ## [Unreleased] — Paperless uploads send tag / correspondent / type IDs (2026-12-08)
 
 Branch `fix/paperless-tag-ids`. Orchestrator + monitoring. Step 1 of the Paperless-as-file-store plan.
@@ -29,6 +63,8 @@ None for the code; CI's monitoring step renders and reloads the new rules and ro
 ### Files
 
 `orchestrator/paperless_manager.py`, `orchestrator/routes_paperless.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_paperless_upload_ids.py` (new), `orchestrator/tests/test_paperless_bridge.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated `brain-gateway.json`), `monitoring/README.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `jess-features/F-012-paperless-bridge.md`.
+
+---
 
 ## [Unreleased] — Jess makes songs: `make_music` on ACE-Step 1.5 (2026-12-08)
 
