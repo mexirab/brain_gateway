@@ -546,6 +546,42 @@ Two-way capture + reminder channel. A dedicated long-polling task inside the orc
 
 Metrics: `bgw_telegram_send_total{result,kind,reason}`, `bgw_telegram_send_latency_seconds{kind}`, `bgw_telegram_update_total{kind,result}` (`kind` includes `voice`\|`photo`), `bgw_telegram_callback_total{action,result}`, `bgw_telegram_media_total{kind,result}` (voice/photo processing outcomes — photo `vision_unreachable` = Helios asleep, not analyzed — + `voice_reply` outbound TTS reply: `ok`\|`tts_failed`\|`send_failed`).
 
+## Light Phone bridge
+
+The `/light/v1/*` API for the Light Phone III "Jess" tool (`orchestrator/light_*.py`, `routes_light.py`), published off the tailnet through Tailscale Funnel and the `light-edge` proxy (compose profile `light`). Setup, exposure, pairing and limits: `docs/LIGHT_PHONE.md`.
+
+`validate_light_config` in `config.py` turns the bridge off (logs an ERROR, never raises) when:
+- `LIGHT_TOKEN` is under 32 characters;
+- `LIGHT_TOKEN` or `LIGHT_PREVIOUS_TOKEN` equals another secret (any setting named `*token` / `*secret` / `*password` / `*api_key` / `*_key`);
+- `LIGHT_PREVIOUS_TOKEN` is short;
+- `LIGHT_SELF_URL` isn't plain http on a loopback host (the relay carries API_TOKEN);
+- `LIGHT_EDGE_SUBNET` isn't an IPv4 network of /16 or narrower, or `LIGHT_EDGE_ADDRESS` isn't inside it.
+
+At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_ADDRESS`. Numeric values are clamped.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `LIGHT_ENABLED` | `false` | Enable `/light/v1/*` and `/api/light/*`. Off = every `/light/*` path is a 404. |
+| `LIGHT_TOKEN` | (empty) | The phone's bearer token (≥ 32 chars, never another secret). Opens `/light/v1/*` only. |
+| `LIGHT_PREVIOUS_TOKEN` | (empty) | Rotation grace window: the old token keeps working while set (startup WARNING). |
+| `LIGHT_EDGE_SUBNET` | `10.213.251.0/29` | `light-edge-net`'s subnet; also read by `docker-compose.yml`. Requests from it reach `/light/v1/*` only. |
+| `LIGHT_EDGE_ADDRESS` | `10.213.251.2` | The orchestrator's fixed address on `light-edge-net` (compose + orchestrator). |
+| `LIGHT_EDGE_PROXY_RANGE` | `10.213.251.4/30` | Where `light-edge` (Caddy) gets its address (compose only); must stay clear of `LIGHT_EDGE_ADDRESS`. The three `LIGHT_EDGE_*` addresses change together (procedure: the light-edge-net comment in `docker-compose.yml`). |
+| `LIGHT_EDGE_PORT` | `8099` | Loopback port `light-edge` publishes for Funnel (compose only). |
+| `LIGHT_PAIRING_WINDOW_SECONDS` | `600` | How long `POST /api/light/pairing` (`scripts/light_pair.py`) admits the next new phone (60–3600). |
+| `LIGHT_PUSH_ALLOWED_HOSTS` | (empty) | Comma list of push hosts the phone's UnifiedPush endpoint may be on (`.x` = subdomains; prefer exact hosts). Empty = no push; the phone polls every 15 min. |
+| `LIGHT_PUSH_MIN_INTERVAL_SECONDS` | `20` | Per-phone wake debounce (5–3600). |
+| `LIGHT_PUSH_TTL_SECONDS` | `3600` | `TTL` header on wake-ups (60–86400). |
+| `LIGHT_SHOW_TEXT` | `true` | Show card text on the phone's banner. `false` = generic. Briefings and medication nudges are always generic. |
+| `LIGHT_SELF_URL` | `http://127.0.0.1:8888` | Orchestrator base for the chat relay. Loopback http only; never `http://orchestrator:8888` (it can resolve to the edge address, which the guard refuses). |
+| `LIGHT_CHAT_SYNC_SECONDS` | `20` | How long `POST /light/v1/chat` waits before answering 202 (1–25). |
+| `LIGHT_CHAT_WAKE_WAIT_SECONDS` | `300` | Max wait for the brain after a Helios wake before giving up (30–900). |
+| `LIGHT_CHAT_HISTORY_TURNS` | `12` | RAM-only rolling chat window per phone, in messages (2–40). |
+| `LIGHT_CHAT_MAX_CHARS` | `1000` | Longest message the phone may send (100–4000). |
+| `LIGHT_SHORTCUTS_PATH` | `/app/data/light_shortcuts.yaml` | Named HA shortcuts the phone may run (host: `data/app/light_shortcuts.yaml`). Missing or unreadable file = none. |
+
+Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
+
 ## Voice satellite (ATOM Echo)
 
 `orchestrator/voice_satellite.py`: one or more ESPHome voice devices (one per room) talk to Jess without HA's voice pipeline (how it works, decisions, setup, firmware: `docs/VOICE_AND_TTS.md` → Voice satellite). Validator `validate_voice_satellite_config` (`config.py`) logs `[CONFIG] VOICE_SATELLITE_ENABLED=true but …; disabling the voice satellite.` and turns the feature off on a bad or incomplete config; it never raises. Also needs `STT_URL`, `TTS_URL`, `HA_URL`, `HA_TOKEN`. Read at process start: any change needs `docker compose up -d --force-recreate orchestrator` (`restart` isn't enough). Enable only after the change is deployed (the `VoiceSatelliteDisconnected` / `VoiceSatelliteConfigInvalid` alerts ship with it).

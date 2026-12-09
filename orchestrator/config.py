@@ -587,6 +587,37 @@ class Settings(BaseSettings):
     telegram_voice_reply_enabled: bool = True
     telegram_voice_reply_max_chars: int = 1200  # cap the spoken portion (TTS latency/size)
 
+    # -- Light Phone bridge (light_*.py, routes_light.py) -------------------------
+    # The "Jess" tool on a Light Phone III talks to /light/v1/* only. That API is
+    # the one surface meant to be published off the tailnet (Tailscale Funnel →
+    # the light-edge proxy, docs/LIGHT_PHONE.md); it accepts LIGHT_TOKEN and
+    # nothing else, and API_TOKEN opens nothing under /light/. Requests that come
+    # through the edge proxy (light-edge-net) can reach /light/v1/* and nothing
+    # else, whatever token they carry. A new phone also needs the owner's
+    # approval (a pairing window opened by scripts/light_pair.py on the host).
+    light_enabled: bool = False
+    light_token: str = ""  # ≥ 32 chars, never equal to another secret (secrets.token_urlsafe(32))
+    light_previous_token: str = ""  # rotation grace window: old token still accepted while set
+    light_edge_subnet: str = "10.213.251.0/29"  # light-edge-net (docker-compose.yml); same .env variable
+    light_edge_address: str = "10.213.251.2"  # the orchestrator's fixed address on light-edge-net
+    light_pairing_window_seconds: int = 600  # how long POST /api/light/pairing admits a new phone
+    # Push wake-ups (UnifiedPush through LightOS). The tool registers its endpoint;
+    # only https endpoints on these hosts are ever POSTed to (comma list; ".x" =
+    # subdomains of x — prefer exact hosts). Empty = no push: the phone polls.
+    light_push_allowed_hosts: str = ""
+    light_push_min_interval_seconds: int = 20  # debounce: at most one wake per device per window
+    light_push_ttl_seconds: int = 3600  # TTL header (RFC 8030) for the push service
+    light_show_text: bool = True  # false = generic banner text (like WEBPUSH_SHOW_TEXT)
+    # Chat relay: the phone's message goes through /v1/chat/completions (same Jess
+    # as Telegram and the dashboard). Replies that take longer than the sync window
+    # (Helios asleep → woken, slow tool turn) arrive later via a push wake.
+    light_self_url: str = "http://127.0.0.1:8888"
+    light_chat_sync_seconds: int = 20  # how long POST /light/v1/chat waits before answering 202
+    light_chat_wake_wait_seconds: int = 300  # max wait for the brain after a wake, then give up
+    light_chat_history_turns: int = 12  # rolling RAM-only context window (messages)
+    light_chat_max_chars: int = 1000  # longest message the phone may send
+    light_shortcuts_path: str = "/app/data/light_shortcuts.yaml"  # HA shortcuts the phone may run
+
     # -- Voice satellite (ATOM Echo → Jess, no HA voice pipeline) ---------------
     # orchestrator/voice_satellite.py: a forever task connects OUT to each ESPHome
     # voice device's native API (:6053), receives its mic audio after the
@@ -944,6 +975,71 @@ class Settings(BaseSettings):
             object.__setattr__(self, "telegram_snooze_minutes", 1)
         elif self.telegram_snooze_minutes > 120:
             object.__setattr__(self, "telegram_snooze_minutes", 120)
+        return self
+
+    @model_validator(mode="after")
+    def validate_light_config(self) -> "Settings":
+        """Auto-disable the Light Phone bridge on an unsafe config. Log + disable,
+        never raise (optional-feature pattern).
+
+        /light/v1 is meant to be reachable from the internet, so a short token,
+        a token shared with another secret (one leak would then open that
+        surface too) or an edge network that doesn't parse (the "edge requests
+        reach /light/v1 only" guard needs it) turns the whole bridge off.
+        """
+        import ipaddress
+        import logging
+        import re
+        from urllib.parse import urlsplit
+
+        log = logging.getLogger(__name__)
+        if self.light_enabled:
+            reason = None
+            tokens = [t for t in (self.light_token, self.light_previous_token) if t]
+            # Every other secret-looking setting (same naming rule as redaction).
+            secret_name = re.compile(r"(token|secret|password|api_key|_key)$")
+            others = {
+                value
+                for name in type(self).model_fields
+                if secret_name.search(name) and not name.startswith("light_")
+                for value in [getattr(self, name, "")]
+                if isinstance(value, str) and value
+            }
+            self_url = urlsplit(self.light_self_url)
+            if len(self.light_token) < 32:
+                reason = "LIGHT_TOKEN is missing or shorter than 32 characters"
+            elif any(len(t) < 32 for t in tokens):
+                reason = "LIGHT_PREVIOUS_TOKEN is shorter than 32 characters"
+            elif others & set(tokens):
+                reason = "LIGHT_TOKEN / LIGHT_PREVIOUS_TOKEN must not equal another secret (API_TOKEN, …)"
+            elif self_url.scheme != "http" or self_url.hostname not in ("127.0.0.1", "localhost", "::1"):
+                # The chat relay sends API_TOKEN there: loopback only.
+                reason = "LIGHT_SELF_URL must be http://127.0.0.1:<port> (the relay carries API_TOKEN)"
+            else:
+                try:
+                    net = ipaddress.IPv4Network(self.light_edge_subnet)
+                    if net.prefixlen < 16:
+                        reason = "LIGHT_EDGE_SUBNET is wider than /16"
+                    elif ipaddress.IPv4Address(self.light_edge_address) not in net:
+                        reason = "LIGHT_EDGE_ADDRESS is not inside LIGHT_EDGE_SUBNET"
+                except ValueError:
+                    reason = "LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS is not valid IPv4"
+            if reason:
+                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; disabling the Light Phone bridge.")
+                object.__setattr__(self, "light_enabled", False)
+        clamps = {
+            "light_pairing_window_seconds": (60, 3600),
+            "light_push_min_interval_seconds": (5, 3600),
+            "light_push_ttl_seconds": (60, 86400),
+            "light_chat_sync_seconds": (1, 25),
+            "light_chat_wake_wait_seconds": (30, 900),
+            "light_chat_history_turns": (2, 40),
+            "light_chat_max_chars": (100, 4000),
+        }
+        for field, (lo, hi) in clamps.items():
+            value = getattr(self, field)
+            if value < lo or value > hi:
+                object.__setattr__(self, field, min(max(value, lo), hi))
         return self
 
     @model_validator(mode="after")

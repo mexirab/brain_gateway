@@ -1,0 +1,50 @@
+# Light Phone bridge edge proxy (docker-compose.yml service light-edge,
+# docs/LIGHT_PHONE.md). Tailscale Funnel → 127.0.0.1:8099 → here.
+#
+# Forwards /light/v1/* (GET, POST, DELETE; body ≤ 16 KB) to the orchestrator
+# and answers 404 to everything else. Not the only control: the orchestrator
+# refuses any request from light-edge-net outside /light/v1/* and accepts
+# LIGHT_TOKEN only there (orchestrator/light_auth.py).
+#
+# No access log on purpose: URIs carry card / job ids, and Caddy would log
+# client addresses for a surface the owner alone uses.
+#
+# Not hot-reloaded (admin off, single-file bind mount): after editing, run
+#   docker compose --profile light up -d --no-deps --force-recreate light-edge
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 20s
+			idle 60s
+		}
+	}
+}
+
+:8080 {
+	request_body {
+		max_size 16KB
+	}
+
+	@light {
+		path /light/v1/*
+		method GET POST DELETE
+	}
+
+	handle @light {
+		reverse_proxy orchestrator:8888 {
+			header_down -Server
+			transport http {
+				# POST /light/v1/chat waits up to LIGHT_CHAT_SYNC_SECONDS (≤ 25 s).
+				response_header_timeout 40s
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

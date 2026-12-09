@@ -1,0 +1,481 @@
+"""Light Phone bridge: paired devices, owner approval, push wake-ups.
+
+**Pairing.** A phone registers with ``POST /light/v1/device``. A new device id
+(or one still pending from an earlier try) is approved only while the owner
+has a pairing window open (``POST /api/light/pairing``, tailnet-only
+API_TOKEN route that ``scripts/light_pair.py`` calls before it shows the QR),
+and the window closes after the first approval. Registrations are serialised
+(``_register_lock``) so two phones can't both take one window. Outside a window the device row is stored as
+pending, the owner gets an inbox card (``light_pairing``) and every other
+route answers 409 until it's approved (``scripts/light_pair.py --approve``).
+So a leaked LIGHT_TOKEN alone opens nothing.
+
+**Wake-ups.** A Light Phone III tool can't hold a connection open, so the
+orchestrator wakes it through UnifiedPush (LightOS is the distributor) and the
+tool then fetches ``GET /light/v1/sync``. The push carries nothing: Light's
+push gateway drops payloads (they arrive as ``{}``) and has refused POSTs that
+carry a Content-Type (light-sdk issue #243). So a wake is an empty POST with
+no Content-Type, and all content travels over the authenticated /light/v1 API
+— nothing about a reminder or a reply passes through Light's servers. Wakes
+fire for every new inbox card (``inbox.notify``) and for a chat reply that
+missed its request (``light_chat``, that phone only).
+
+Safety:
+- The endpoint is a client-supplied URL the server POSTs to, so it goes
+  through ``webpush_manager.endpoint_error`` with the hosts in
+  ``LIGHT_PUSH_ALLOWED_HOSTS`` (https, port 443, no userinfo, both URL parsers
+  agree on the host) and redirects are refused — no SSRF. Not allowed = the
+  phone is registered without push (it polls), never refused.
+- Debounced per device (``LIGHT_PUSH_MIN_INTERVAL_SECONDS``): a burst of cards
+  is one wake plus at most one trailing wake, re-checked against the current
+  endpoint before it's sent (the phone may have re-registered meanwhile).
+- Never raises into delivery paths. Logs carry the matched allow-list entry,
+  results and counts — never an endpoint URL (it is a capability).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import threading
+import time
+from collections import deque
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+import httpx
+
+from orchestrator.config import settings
+from orchestrator.metrics import LIGHT_DEVICES, LIGHT_LAST_SEEN, LIGHT_PUSH_TOTAL
+from orchestrator.state_store import get_db
+
+logger = logging.getLogger(__name__)
+
+MAX_DEVICES = 5
+MAX_PENDING = 2  # unapproved rows; the owner clears them with --remove / --approve
+NEW_DEVICES_PER_HOUR = 3  # new device ids admitted (approved or pending) per hour
+# A phone counts as reachable for reminder delivery if it synced this recently,
+# has a working push endpoint and its last wake didn't fail. The tool syncs at
+# least every 15 min (LightWork), so 2 h = several missed syncs.
+REACHABLE_HOURS = 2
+_SEND_TIMEOUT_SECONDS = 10
+_NAME_RE = re.compile(r"^[\w .'-]{0,40}\Z")
+_VERSION_RE = re.compile(r"^[0-9A-Za-z.+_-]{0,20}\Z")
+
+_last_sent: Dict[str, float] = {}
+_trailing: set[str] = set()
+_bg_tasks: set[asyncio.Task] = set()
+_pairing_until: float = 0.0
+# When a window was used, its original end: a second new device before then
+# means someone raced the owner's phone (or the other way round).
+_window_used_until: float = 0.0
+_new_device_times: deque = deque()
+_register_lock = threading.Lock()
+
+
+def _now() -> str:
+    return datetime.now().isoformat()
+
+
+def allowed_hosts() -> Tuple[str, ...]:
+    return tuple(h.strip().lower() for h in settings.light_push_allowed_hosts.split(",") if h.strip())
+
+
+def push_endpoint_error(endpoint: Any) -> Optional[str]:
+    """None when ``endpoint`` may be POSTed to, else an error code."""
+    hosts = allowed_hosts()
+    if not hosts:
+        return "push_not_configured"
+    from orchestrator.webpush_manager import endpoint_error
+
+    return endpoint_error(endpoint, hosts)
+
+
+def _push_label(endpoint: Optional[str]) -> str:
+    """The allow-list entry an endpoint matched — safe to log, unlike the
+    hostname (a per-device subdomain can be part of the capability)."""
+    if not endpoint:
+        return "none"
+    host = (urlsplit(endpoint).hostname or "").lower()
+    for entry in allowed_hosts():
+        if (entry.startswith(".") and host.endswith(entry)) or host == entry:
+            return entry
+    return "unlisted"
+
+
+# ---------------------------------------------------------------------------
+# Pairing window
+# ---------------------------------------------------------------------------
+
+
+def open_pairing(seconds: Optional[int] = None) -> int:
+    """Admit the next new device for ``seconds`` (default the setting). Returns
+    the window length."""
+    global _pairing_until
+    seconds = int(seconds or settings.light_pairing_window_seconds)
+    seconds = min(max(seconds, 60), 3600)
+    _pairing_until = time.monotonic() + seconds
+    logger.info("[LIGHT] Pairing window open for %ds", seconds)
+    return seconds
+
+
+def pairing_open() -> bool:
+    return time.monotonic() < _pairing_until
+
+
+def _take_pairing_slot() -> bool:
+    """True once per window: the first new device inside it is approved.
+    Call with ``_register_lock`` held."""
+    global _pairing_until, _window_used_until
+    if not pairing_open():
+        return False
+    _window_used_until = _pairing_until
+    _pairing_until = 0.0
+    return True
+
+
+def _new_device_budget_ok(now: float) -> bool:
+    """At most NEW_DEVICES_PER_HOUR new ids an hour (call with the lock held)."""
+    while _new_device_times and _new_device_times[0] < now - 3600:
+        _new_device_times.popleft()
+    if len(_new_device_times) >= NEW_DEVICES_PER_HOUR:
+        return False
+    _new_device_times.append(now)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Device registry (sync SQLite; callers use asyncio.to_thread)
+# ---------------------------------------------------------------------------
+
+
+def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: Any) -> Dict[str, Any]:
+    """Create or update a paired phone.
+
+    Returns ``{"device": row|None, "error": code|None, "push_error": code|None,
+    "new_pending": bool, "suspicious": bool}``. A bad endpoint (or push not
+    configured) still registers the phone, without push, and reports why in
+    ``push_error``. ``suspicious``: a second new device arrived inside a
+    window that another device had just used — one of them isn't the owner's.
+    Limits (errors): ``too_many_devices`` (MAX_DEVICES rows),
+    ``too_many_pending`` (MAX_PENDING unapproved rows),
+    ``pairing_rate_limited`` (NEW_DEVICES_PER_HOUR new ids).
+    """
+    name = name if isinstance(name, str) else ""
+    app_version = app_version if isinstance(app_version, str) else ""
+    if not _NAME_RE.fullmatch(name):
+        return _refused("bad_name")
+    if not _VERSION_RE.fullmatch(app_version):
+        return _refused("bad_app_version")
+    push_error = None
+    if push_endpoint in (None, ""):
+        endpoint, state = None, "none"
+    else:
+        push_error = push_endpoint_error(push_endpoint)
+        endpoint, state = (None, "none") if push_error else (push_endpoint, "ok")
+    now = _now()
+    mono = time.monotonic()
+    new_pending = suspicious = False
+    # One registration at a time: the pairing slot and the device caps are
+    # check-then-write, and registrations run in worker threads.
+    with _register_lock, get_db() as conn:
+        row = conn.execute("SELECT approved FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+        if row is None:
+            count = conn.execute("SELECT COUNT(*) FROM light_devices").fetchone()[0]
+            if count >= MAX_DEVICES:
+                return _refused("too_many_devices")
+            if not pairing_open():
+                pending = conn.execute("SELECT COUNT(*) FROM light_devices WHERE approved = 0").fetchone()[0]
+                if pending >= MAX_PENDING:
+                    return _refused("too_many_pending")
+            if not _new_device_budget_ok(mono):
+                return _refused("pairing_rate_limited")
+        # A new id, or one still pending from an earlier try, is approved
+        # by an open window (and closes it).
+        took_slot = (row is None or not row["approved"]) and _take_pairing_slot()
+        approved = 1 if took_slot or (row is not None and row["approved"]) else 0
+        new_pending = row is None and not approved
+        suspicious = new_pending and mono < _window_used_until
+        try:
+            # A new endpoint starts with no push history: the old one's
+            # 'gone' / 'timeout' doesn't count against it.
+            conn.execute(
+                "INSERT INTO light_devices (id, name, app_version, approved, push_endpoint, push_state,"
+                " created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET"
+                " name = excluded.name, app_version = excluded.app_version, approved = excluded.approved,"
+                " last_push_result = CASE WHEN light_devices.push_endpoint IS excluded.push_endpoint"
+                " THEN light_devices.last_push_result END,"
+                " last_push_at = CASE WHEN light_devices.push_endpoint IS excluded.push_endpoint"
+                " THEN light_devices.last_push_at END,"
+                " push_endpoint = excluded.push_endpoint, push_state = excluded.push_state,"
+                " last_seen_at = excluded.last_seen_at",
+                (device_id, name, app_version, approved, endpoint, state, now, now),
+            )
+        except Exception:
+            if took_slot:
+                open_pairing()  # the window wasn't used: give it back
+            raise
+    _refresh_gauge()
+    device = get_device(device_id)
+    if device is None:  # removed between the write and the read
+        return _refused("not_registered")
+    # log-safe: random device id prefix and the allow-list entry, not user content
+    logger.info(
+        "[LIGHT] Device %s registered (push %s, %s)",
+        device_id[:8],
+        _push_label(endpoint) if endpoint else (push_error or "none"),
+        "approved" if device and device["approved"] else "pending approval",
+    )
+    return {
+        "device": device,
+        "error": None,
+        "push_error": push_error,
+        "new_pending": new_pending,
+        "suspicious": suspicious,
+    }
+
+
+def _refused(code: str) -> Dict[str, Any]:
+    return {"device": None, "error": code, "push_error": None, "new_pending": False, "suspicious": False}
+
+
+def get_device(device_id: str) -> Optional[Dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def touch(device_id: str) -> Optional[str]:
+    """Stamp last_seen_at. Returns None (not paired), "pending" or "approved"."""
+    with get_db() as conn:
+        row = conn.execute("SELECT approved FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE light_devices SET last_seen_at = ? WHERE id = ?", (_now(), device_id))
+    if row["approved"]:
+        LIGHT_LAST_SEEN.set(time.time())
+        return "approved"
+    return "pending"
+
+
+def approve_device(device_id: str) -> bool:
+    with get_db() as conn:
+        changed = conn.execute("UPDATE light_devices SET approved = 1 WHERE id = ?", (device_id,)).rowcount > 0
+    _refresh_gauge()
+    return changed
+
+
+def clear_push(device_id: str) -> bool:
+    with get_db() as conn:
+        changed = (
+            conn.execute(
+                "UPDATE light_devices SET push_endpoint = NULL, push_state = 'none' WHERE id = ?", (device_id,)
+            ).rowcount
+            > 0
+        )
+    _refresh_gauge()
+    return changed
+
+
+def delete_device(device_id: str) -> bool:
+    with get_db() as conn:
+        deleted = conn.execute("DELETE FROM light_devices WHERE id = ?", (device_id,)).rowcount > 0
+    _refresh_gauge()
+    return deleted
+
+
+def list_devices() -> List[Dict[str, Any]]:
+    """Every phone (the endpoint as its allow-list entry — the URL is a capability)."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM light_devices ORDER BY created_at").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        endpoint = d.pop("push_endpoint")
+        d["approved"] = bool(d["approved"])
+        d["push_host"] = _push_label(endpoint) if endpoint else None
+        out.append(d)
+    return out
+
+
+def _push_devices(device_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    sql = (
+        "SELECT id, push_endpoint FROM light_devices"
+        " WHERE approved = 1 AND push_state = 'ok' AND push_endpoint IS NOT NULL"
+    )
+    params: tuple = ()
+    if device_id:
+        sql += " AND id = ?"
+        params = (device_id,)
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def has_reachable_device() -> bool:
+    """An approved phone with a working push endpoint that synced recently
+    and whose last wake didn't fail.
+
+    Reminder delivery counts the phone channel as delivered on this, like
+    Web Push's ``has_subscribers`` — never for a silent or failing phone.
+    """
+    if not settings.light_enabled or not allowed_hosts():
+        return False
+    since = (datetime.now() - timedelta(hours=REACHABLE_HOURS)).isoformat()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM light_devices WHERE approved = 1 AND push_state = 'ok' AND last_seen_at >= ?"
+            " AND (last_push_result IS NULL OR last_push_result = 'ok') LIMIT 1",
+            (since,),
+        ).fetchone()
+    return row is not None
+
+
+def _refresh_gauge() -> None:
+    try:
+        LIGHT_DEVICES.set(len(_push_devices()))
+    except Exception as e:  # noqa: BLE001 — a gauge must never break a write
+        logger.debug("[LIGHT] Device gauge refresh failed: %s", type(e).__name__)
+
+
+def init() -> None:
+    """Startup: set the device gauge, and the last-seen gauge from the table
+    (so an age-based alert doesn't read "never seen" after every restart)."""
+    _refresh_gauge()
+    try:
+        with get_db() as conn:
+            row = conn.execute("SELECT MAX(last_seen_at) FROM light_devices WHERE approved = 1").fetchone()
+        if row and row[0]:
+            LIGHT_LAST_SEEN.set(datetime.fromisoformat(row[0]).timestamp())
+    except Exception as e:  # noqa: BLE001 — a gauge must never break startup
+        logger.debug("[LIGHT] Last-seen gauge seed failed: %s", type(e).__name__)
+
+
+def _set_push_result(device_id: str, endpoint: str, result: str) -> None:
+    """Record a wake result — only against the endpoint it was sent to, so a
+    410 from an old endpoint can't drop the one the phone just registered."""
+    with get_db() as conn:
+        if result == "gone":
+            conn.execute(
+                "UPDATE light_devices SET push_state = 'gone', last_push_at = ?, last_push_result = ?"
+                " WHERE id = ? AND push_endpoint = ?",
+                (_now(), result, device_id, endpoint),
+            )
+        else:
+            conn.execute(
+                "UPDATE light_devices SET last_push_at = ?, last_push_result = ? WHERE id = ? AND push_endpoint = ?",
+                (_now(), result, device_id, endpoint),
+            )
+    if result == "gone":
+        _refresh_gauge()
+
+
+# ---------------------------------------------------------------------------
+# Wake-ups
+# ---------------------------------------------------------------------------
+
+
+async def _post_wake(endpoint: str) -> str:
+    """One empty POST. Returns the result label; never raises."""
+    if push_endpoint_error(endpoint):
+        # The allow-list changed since the phone registered.
+        return "error"
+    headers = {"TTL": str(settings.light_push_ttl_seconds), "Urgency": "high"}
+    try:
+        async with httpx.AsyncClient(timeout=_SEND_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            # content=b"" sends Content-Length: 0 and no Content-Type (#243).
+            r = await client.post(endpoint, content=b"", headers=headers)
+    except httpx.TimeoutException:
+        return "timeout"
+    except Exception as e:  # noqa: BLE001
+        # Class only: the endpoint URL (a capability) can appear in the message.
+        logger.debug("[LIGHT] Push request failed: %s", type(e).__name__)
+        return "error"
+    if 200 <= r.status_code < 300:
+        return "ok"
+    if r.status_code in (404, 410):
+        return "gone"
+    if 300 <= r.status_code < 400:
+        return "redirect"
+    return "http_4xx" if r.status_code < 500 else "http_5xx"
+
+
+async def _wake_device(device: Dict[str, Any]) -> None:
+    device_id, endpoint = device["id"], device["push_endpoint"]
+    interval = settings.light_push_min_interval_seconds
+    wait = _last_sent.get(device_id, -1e9) + interval - time.monotonic()
+    if wait > 0:
+        if device_id in _trailing:
+            LIGHT_PUSH_TOTAL.labels(result="debounced").inc()
+            return
+        # One trailing wake per window, so the last card of a burst isn't lost.
+        _trailing.add(device_id)
+        try:
+            await asyncio.sleep(wait)
+            # The phone may have re-registered (new endpoint) or gone meanwhile:
+            # wake whatever endpoint it has now, never the one captured earlier.
+            current = await asyncio.to_thread(get_device, device_id)
+            if not current or not current["approved"] or current["push_state"] != "ok":
+                LIGHT_PUSH_TOTAL.labels(result="stale").inc()
+                return
+            endpoint = current["push_endpoint"]
+            _last_sent[device_id] = time.monotonic()
+        finally:
+            _trailing.discard(device_id)
+    _last_sent[device_id] = time.monotonic()
+    result = await _post_wake(endpoint)
+    LIGHT_PUSH_TOTAL.labels(result=result).inc()
+    try:
+        await asyncio.to_thread(_set_push_result, device_id, endpoint, result)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[LIGHT] Push bookkeeping failed: %s", type(e).__name__)
+    if result != "ok":
+        # log-safe: random device id prefix and the allow-list entry, not user content
+        logger.warning("[LIGHT] Wake for %s: %s (%s)", device_id[:8], result, _push_label(endpoint))
+
+
+async def wake_all(reason: str, device_id: Optional[str] = None) -> int:
+    """Wake every approved phone with a push endpoint (or just ``device_id``).
+    Returns how many were tried."""
+    if not settings.light_enabled:
+        return 0
+    try:
+        devices = await asyncio.to_thread(_push_devices, device_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[LIGHT] Device lookup failed: %s", type(e).__name__)
+        return 0
+    if not devices:
+        LIGHT_PUSH_TOTAL.labels(result="no_devices").inc()
+        return 0
+    logger.debug("[LIGHT] Waking %d device(s) for %s", len(devices), reason)
+    results = await asyncio.gather(*(_wake_device(d) for d in devices), return_exceptions=True)
+    for r in results:
+        if isinstance(r, BaseException):
+            LIGHT_PUSH_TOTAL.labels(result="error").inc()
+            logger.warning("[LIGHT] Wake task failed: %s", type(r).__name__)
+    return len(devices)
+
+
+def fire_wake(reason: str, device_id: Optional[str] = None) -> None:
+    """Fire-and-forget ``wake_all`` (call on the event loop). Never raises."""
+    if not settings.light_enabled:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("[LIGHT] No running loop for a %s wake", reason)
+        return
+    task = asyncio.create_task(wake_all(reason, device_id))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+
+
+def reset_for_tests() -> None:
+    global _pairing_until, _window_used_until
+    _last_sent.clear()
+    _trailing.clear()
+    _new_device_times.clear()
+    _pairing_until = 0.0
+    _window_used_until = 0.0

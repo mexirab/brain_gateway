@@ -32,6 +32,7 @@ from orchestrator.metrics import (
     AUTO_LEARN_DROPPED,
     CODER_GUARD_BLOCKED_TOTAL,
     EMBEDDING_HEALTHY,
+    LIGHT_EDGE_BLOCKED_TOTAL,
     PHONE_CALENDAR_LAST_SYNC,
 )
 
@@ -53,6 +54,7 @@ from orchestrator import (
     calendar_sources,
     coder_gate,
     job_heartbeat,
+    light_auth,
     shared,
     state_store,  # REST API routes (infrastructure endpoints)
 )
@@ -86,6 +88,10 @@ from orchestrator.prompt_builder import (
 
 # Settings page (`/api/config/*`)
 from orchestrator.routes_config import router as config_router
+
+# Light Phone bridge (/light/v1/* for the phone, /api/light/* for the owner)
+from orchestrator.routes_light import admin_router as light_admin_router
+from orchestrator.routes_light import router as light_router
 
 # First-boot setup wizard (`/api/setup/*`)
 from orchestrator.routes_setup import router as setup_router
@@ -169,6 +175,22 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"error": "Forbidden"}, status_code=403)
         if path in coder_gate.GATE_PATHS:
             return JSONResponse({"error": "Not found"}, status_code=404)
+        # Light Phone bridge (light_auth.py), also before every exemption below:
+        # a request that came through the light-edge proxy (the one surface
+        # published off the tailnet) reaches /light/v1/* and nothing else —
+        # not /health, not the tokenless audio / reminder-tap routes. And
+        # /light/* takes LIGHT_TOKEN only: API_TOKEN opens nothing there, and
+        # LIGHT_TOKEN is never checked anywhere else.
+        if light_auth.on_edge_net(request.scope) and not path.startswith(light_auth.PREFIX):
+            LIGHT_EDGE_BLOCKED_TOTAL.inc()
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        if light_auth.is_light_path(path):
+            refused = light_auth.check(path, request.headers)
+            if refused:
+                status, code, retry_after = refused
+                headers = {"Retry-After": str(retry_after)} if retry_after else None
+                return JSONResponse({"ok": False, "error": code}, status_code=status, headers=headers)
+            return await call_next(request)
         # CORS preflight must pass through. Only a real one (Origin plus
         # Access-Control-Request-Method): CORSMiddleware, inside this one,
         # answers exactly those itself without calling a route. Any other
@@ -225,6 +247,10 @@ _PATH_UPLOAD_LIMITS = {
 }
 
 
+# Light Phone bridge: every /light/v1 body is a small JSON object (a chat
+# message is ≤ LIGHT_CHAT_MAX_CHARS). The light-edge proxy caps it at 16 KB too.
+LIGHT_MAX_BODY = 16 * 1024
+
 # Upload routes that refuse chunked (length-less) bodies.
 _LENGTH_REQUIRED_PATHS = {"/api/pantry/scan", "/api/documents/suggest-name", "/api/self_audit/alert"}
 
@@ -257,7 +283,9 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         if not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS:
             return JSONResponse({"error": "Content-Length required"}, status_code=411)
         if content_length:
-            if request.method == "POST":
+            if path.startswith("/light/"):
+                limit = LIGHT_MAX_BODY
+            elif request.method == "POST":
                 limit = _PATH_UPLOAD_LIMITS.get(path) or (
                     MAX_UPLOAD_SIZE if path in _LARGE_UPLOAD_PATHS else MAX_BODY_SIZE
                 )
@@ -292,6 +320,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         if _routed_path(request) in self.EXEMPT_PATHS:
+            return await call_next(request)
+        # Everything through the light-edge proxy arrives from Caddy's one
+        # address, so a per-IP bucket would let any internet caller starve the
+        # phone. /light/v1 has its own per-device limit after the token check
+        # (light_auth.check) instead; tokenless calls only cost a compare.
+        if light_auth.on_edge_net(request.scope) and _routed_path(request).startswith(light_auth.PREFIX):
             return await call_next(request)
         # coder-net gets its own, higher limit: a busy coding session sends
         # ~30 requests a minute, and the gate admits only a few at a time anyway.
@@ -378,6 +412,10 @@ app.include_router(api_router)
 app.include_router(finance_router)
 app.include_router(config_router)
 app.include_router(setup_router)
+# BearerAuthMiddleware answers 404 for all of /light/* while LIGHT_ENABLED is
+# off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
+app.include_router(light_router)
+app.include_router(light_admin_router)
 
 
 # Global exception handler for typed Brain Gateway errors
@@ -613,6 +651,18 @@ async def _shutdown_logic():
         shared.telegram_task = None
         logger.info("[orchestrator] Stopped Telegram long-poll task")
 
+    # Light Phone chat jobs are RAM-only: say how many a restart drops, so a
+    # "my reply never came" can be matched to a deploy.
+    try:
+        from orchestrator import light_chat
+
+        dropped = light_chat.active_jobs()
+        unread = light_chat.unread_replies()
+        if dropped or unread:
+            logger.info("[LIGHT] Shutdown drops %d unfinished phone chat job(s), %d unread reply(ies)", dropped, unread)
+    except Exception as e:
+        logger.debug("[LIGHT] Shutdown job count failed: %s", type(e).__name__)
+
     satellite_task = getattr(shared, "voice_satellite_task", None)
     if satellite_task is not None:
         import contextlib
@@ -729,6 +779,21 @@ async def _startup_logic():
         webpush_manager.init()
     except Exception as e:
         logger.error("[WEBPUSH] Startup init failed: %s", type(e).__name__, exc_info=True)
+    try:
+        # Turns the bridge off when the orchestrator isn't on light-edge-net.
+        light_auth.startup_check()
+        if _cfg.light_enabled:
+            from orchestrator import light_push
+
+            light_push.init()
+            logger.info(
+                "[LIGHT] Light Phone bridge on (push %s)",
+                "configured" if light_push.allowed_hosts() else "off: LIGHT_PUSH_ALLOWED_HOSTS is empty",
+            )
+    except Exception as e:
+        # Fail closed: an unchecked edge setup must not serve the bridge.
+        object.__setattr__(_cfg, "light_enabled", False)
+        logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
         # prune old files, then pick up jobs a restart interrupted. Separate

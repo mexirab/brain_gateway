@@ -959,8 +959,20 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
                 exc_info=True,
             )
+        # A Light Phone fetches the card after the wake inbox.notify sent; it
+        # counts only while it is approved, pushable and recently seen.
+        light_ok = False
+        try:
+            from orchestrator import light_push
 
-        # ntfy/pushover/telegram/web push are detached fire-and-forget tasks, so their
+            light_ok = await asyncio.to_thread(light_push.has_reachable_device)
+        except Exception as light_err:
+            logger.error(
+                f"[REMINDER] Light Phone reachability check failed for {reminder_id}: {type(light_err).__name__}",
+                extra={"component": "reminder"},
+            )
+
+        # ntfy/pushover/telegram/web push/Light wakes are detached fire-and-forget tasks, so their
         # outcome is unknowable here; count the phone channel as delivered if
         # the HA Companion push succeeded or at least one push channel is
         # enabled and was dispatched. Before this, the HA result was discarded
@@ -971,6 +983,7 @@ async def deliver_reminder_job(
         phone_ok = (
             ha_push_ok
             or webpush_ok
+            or light_ok
             or _settings.ntfy_enabled
             or _settings.pushover_enabled
             or _settings.telegram_enabled
@@ -1110,7 +1123,8 @@ async def tool_set_reminder(reminder_text: str, time_str: str, target: str = "bo
     if target not in ["voice", "phone", "both"]:
         target = "both"
 
-    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) at '{time_str}' via {target}")
+    # Not time_str: free text from a model or a phone can carry more than a time.
+    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) via {target}")
 
     trigger_time, error = parse_time_expression(time_str)
     if error:
