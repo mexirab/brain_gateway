@@ -16,7 +16,7 @@ The owner is moving to a Light Phone III (Light's new SDK: sandboxed Kotlin tool
 
 - **`/light/v1/*` API** (`routes_light.py`, new): device registration, `/sync` (open inbox cards + chat replies + the banner), card Done/Snooze/Dismiss through `routes_inbox.card_*` (`via="light"`), reminders (list / create with a strict `when` grammar, idempotent / cancel), chat jobs, Helios wake, HA shortcuts. Owner routes `/api/light/*` (pairing window, list / approve / remove devices), driven by `scripts/light_pair.py` (new).
 - **Auth + exposure** (`light_auth.py`, new):
-  - Published through Tailscale Funnel :8443 → `light-edge` Caddy (new compose service, `deploy/light-edge/Caddyfile`, loopback-only, `/light/v1/*` only) → orchestrator over the new internal `light-edge-net`.
+  - Published through Tailscale Funnel :10000 → `light-edge` Caddy (new compose service, `deploy/light-edge/Caddyfile`, loopback-only, `/light/v1/*` only) → orchestrator over the new internal `light-edge-net`.
   - `/light/*` takes `LIGHT_TOKEN` only. Requests from light-edge-net reach `/light/v1/*` only, checked first in `BearerAuthMiddleware` and confirmed at startup by binding `LIGHT_EDGE_ADDRESS`.
   - The token is checked first (a valid token is never locked out); per-device limit; edge traffic skips the per-IP limiter.
   - New phones need owner approval: a pairing window, or an inbox `light_pairing` card + `--approve`. `light_pair.py` prints the approved id to compare with the phone. Churn limits: 3 new ids an hour, 2 pending, 5 phones; pending phones can't unpair themselves. A second phone right after a used window gets a warning card. No window while `LIGHT_PREVIOUS_TOKEN` is set (`--no-window` re-pairs).

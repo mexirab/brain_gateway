@@ -671,7 +671,7 @@ services:
   # /opt/nut-exporter-helios on Helios (2026-10-21). See monitoring/README.md.
 
   # Light Phone bridge edge (docs/LIGHT_PHONE.md). The one thing published off
-  # the tailnet: Tailscale Funnel (host, :8443) → 127.0.0.1:8099 → this Caddy,
+  # the tailnet: Tailscale Funnel (host, :10000) → 127.0.0.1:8099 → this Caddy,
   # which forwards /light/v1/* (GET/POST/DELETE, ≤ 16 KB) to the orchestrator
   # and answers 404 to everything else. The orchestrator re-checks: a request
   # from light-edge-net reaches /light/v1/* only, with LIGHT_TOKEN only.

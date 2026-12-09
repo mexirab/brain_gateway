@@ -13,7 +13,7 @@ Not built yet: WhatsApp / Signal messages. That's a later phase; the API reports
 ## How it is exposed
 
 ```
-Light Phone ──HTTPS──▶ Tailscale Funnel (Jupiter :8443)
+Light Phone ──HTTPS──▶ Tailscale Funnel (Jupiter :10000)
                          └▶ 127.0.0.1:8099 ─▶ light-edge (Caddy, profile "light")
                                                └▶ orchestrator:8888 over light-edge-net
                                                     /light/v1/* only, LIGHT_TOKEN only
@@ -22,7 +22,7 @@ orchestrator ──empty POST──▶ Light's UnifiedPush gateway ──▶ pho
 
 This is the only part of Brain Gateway meant to be reachable from the internet. Everything else stays tailnet-only. Five layers keep it narrow:
 
-1. **Funnel** publishes one port (8443). Never funnel 443: Tailscale Serve already uses it for the dashboard.
+1. **Funnel** publishes one port (10000). Funnel only allows 443, 8443 and 10000, and on Jupiter the other two are tailnet-only Tailscale Serve ports: 443 is the dashboard, 8443 is the whole orchestrator API. **Never funnel 443 or 8443.**
 2. **Caddy** (`deploy/light-edge/Caddyfile`):
    - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else;
    - has header/body/idle timeouts and no access log;
@@ -97,12 +97,12 @@ Otherwise the reminder retries like any undelivered one.
    ```
 5. **Funnel.** The tailnet policy must give Jupiter the `funnel` node attribute. Then:
    ```
-   sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8099
+   sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8099
    ```
-   Check with `tailscale funnel status`. Never use 443.
+   Check with `tailscale funnel status`: only `:10000` may show "Funnel on". Never use 443 or 8443.
 6. **Check from outside the tailnet** (phone on cellular, or any non-tailnet machine):
    ```
-   curl -s https://<jupiter>.<tailnet>.ts.net:8443/light/v1/status \
+   curl -s https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status \
      -H "Authorization: Bearer $LIGHT_TOKEN" -H "X-Light-Device: 00000000-0000-4000-8000-000000000000"
    ```
    - That should answer `409 not_registered`, which proves the token worked.
@@ -111,7 +111,7 @@ Otherwise the reminder retries like any undelivered one.
    - API_TOKEN on `/light/v1/status`: 401.
 7. **Pair the phone** (opens a 10-minute window, then prints the QR into the renderer):
    ```
-   python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:8443/light/v1 | qrencode -t ansiutf8
+   python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 | qrencode -t ansiutf8
    ```
    Scan it with the tool, then clear the terminal. The script refuses to print the token straight to a terminal.
 
@@ -143,7 +143,7 @@ For a lost phone:
 - `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works.
 - Set a new `LIGHT_TOKEN` with no previous token, so a finder can't re-pair either.
 
-To cut everything off at once, set `LIGHT_ENABLED=false`, or run `sudo tailscale funnel --https=8443 off`.
+To cut everything off at once, set `LIGHT_ENABLED=false`, or run `sudo tailscale funnel --https=10000 off`.
 
 ## API
 

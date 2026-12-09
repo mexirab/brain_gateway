@@ -5,10 +5,10 @@ Run on Jupiter, in the checkout (it reads ./.env and talks to the local
 orchestrator with API_TOKEN):
 
     # open a pairing window and show the QR the tool scans
-    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:8443/light/v1 | qrencode -t ansiutf8
+    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 | qrencode -t ansiutf8
 
     # re-pair a phone that's already approved (e.g. after a token rotation): no window
-    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:8443/light/v1 --no-window | qrencode -t ansiutf8
+    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 --no-window | qrencode -t ansiutf8
 
     python3 scripts/light_pair.py --list
     python3 scripts/light_pair.py --approve 0f8e7d6c     # the first 8+ characters of the id

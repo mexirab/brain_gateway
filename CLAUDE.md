@@ -46,7 +46,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188. Rollback: Saturn (Tailscale Serve only). See `docs/PICTURES_AND_VIDEOS.md` |
 | ACE-Step (Saturn, `make_music`; UI has no login, API needs `MUSIC_API_KEY`) | 7860 | https://saturn-3090.tail74fc4a.ts.net:7860 (Tailscale Serve). See `docs/MUSIC.md` |
 | Pi-hole (Jupiter + Saturn; no clients, LAN DNS is on the router) | 53/8053 | http://jupiter-amds.tail74fc4a.ts.net:8053/admin. See `docs/FOCUS_AND_PIHOLE.md` |
-| light-edge (profile `light`) | 8099 (127.0.0.1) | Funnel :8443, `/light/v1/*` only. See `docs/LIGHT_PHONE.md` |
+| light-edge (profile `light`) | 8099 (127.0.0.1) | Funnel :10000, `/light/v1/*` only. See `docs/LIGHT_PHONE.md` |
 | Retired / disabled: code agent :8082 + Qwen3-TTS :8002 (Helios), expert model :8084 + vision :8010 (Saturn) | — | Nothing uses them; don't point anything at them. See `docs/internal/HISTORY.md` |
 
 ## Architecture (v7 Unified)
