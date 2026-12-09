@@ -83,13 +83,16 @@ Otherwise the reminder retries like any undelivered one.
    LIGHT_TOKEN=<token>
    ```
    The validator turns the bridge off (one ERROR line) if the token is shorter than 32 characters, equals another secret (API_TOKEN, the webhook / ntfy / model keys…), or `LIGHT_EDGE_*` don't parse.
-2. **Push host.** After the first pairing, `python3 scripts/light_pair.py --list` shows the push host the phone tried (`push_error` = not allowed yet). Set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>` and reopen the tool. Until then the phone polls every 15 minutes.
+2. **Push host.** Until push works, the phone polls every 15 minutes.
+   - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
+   - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
 3. **Shortcuts** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring.
 4. **Edge.** Add `light` to `COMPOSE_PROFILES` in `.env`, then:
    ```
-   docker compose --profile light up -d orchestrator light-edge
+   docker compose --profile light up -d light-edge
+   docker compose up -d --force-recreate orchestrator
    ```
-   The orchestrator recreate attaches it to `light-edge-net`; the first deploy after merge does that too.
+   The recreate is what makes the orchestrator read the new `.env`. A plain `up -d orchestrator` does nothing here: `LIGHT_ENABLED`, `LIGHT_TOKEN` and the other app settings come from the mounted `/app/.env`, not the compose file, so compose sees no change. The deploy that shipped the bridge already joined the orchestrator to `light-edge-net`.
 
    CI never starts or recreates `light-edge`. After a change to the Caddyfile or the image pin, run:
    ```
@@ -114,6 +117,8 @@ Otherwise the reminder retries like any undelivered one.
    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 | qrencode -t ansiutf8
    ```
    Scan it with the tool, then clear the terminal. The script refuses to print the token straight to a terminal.
+   - **The QR is the token.** Run this in your own terminal on Jupiter. Where output is captured (an AI agent's shell, `ssh host '…'` without `-t`, `> file`, `| tee`, tmux/`script` logging), a text QR would land in that transcript or log. There, render a PNG instead, never print or view it in the capture, open it in an image viewer, and delete it afterwards. Keep it private and out of synced folders: `(umask 077; python3 scripts/light_pair.py --url … | qrencode -t PNG -o qr.png)`. A plain `> qr.png` would be readable by everyone on the box.
+   - Keep the script directly on the left of the pipe, and don't merge stderr into it (`2>&1`). If the pipe to `qrencode` sits outside a subshell or a `{ }` group around the script, that wrapper keeps the pipe open until the script exits, so the QR only appears after the window has closed. If that happens, put `head -n 1 |` before `qrencode`.
 
 Manage phones with:
 ```
@@ -141,9 +146,11 @@ These rules don't survive a reboot unless you save them.
 
 For a lost phone:
 - `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works.
-- Set a new `LIGHT_TOKEN` with no previous token, so a finder can't re-pair either.
+- Set a new `LIGHT_TOKEN` with no previous token, then run `docker compose up -d --force-recreate orchestrator`, so a finder can't re-pair either. Until the recreate, the old token still works.
 
-To cut everything off at once, set `LIGHT_ENABLED=false`, or run `sudo tailscale funnel --https=10000 off`.
+To cut everything off at once:
+- **Right away:** `sudo tailscale funnel --https=10000 off`. Nothing from the internet reaches the bridge after that, though a tailnet or LAN caller with the token still can until the step below.
+- **To turn the bridge off:** set `LIGHT_ENABLED=false`, then run `docker compose up -d --force-recreate orchestrator`. Editing `.env` alone changes nothing: the orchestrator reads it once at start.
 
 ## API
 

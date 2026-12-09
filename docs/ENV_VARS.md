@@ -4,6 +4,8 @@ All orchestrator-side environment variables, grouped by subsystem. Defaults in p
 
 For the authoritative template, see `.env.example` at the repo root.
 
+**After any `.env` edit, run `docker compose up -d --force-recreate orchestrator`.** The orchestrator reads `.env` once at start, from the single-file bind mount `/app/.env`. A plain `docker compose up -d orchestrator` does nothing when only `.env` changed, because the compose config (and so its hash) is the same. An editor that saves by replacing the file also leaves a running container on the old copy. The same goes for the other services: recreate the one whose setting you changed.
+
 ## Install bootstrap
 
 These keys are written by `install.sh` Stage 2 onto a fresh box. Hand-installs (the manual path in `docs/INSTALL.md`) need to set them too. They drive Docker bind-mounts, the dashboard login, and the first-chat welcome's clickable URL.

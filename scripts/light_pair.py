@@ -21,7 +21,9 @@ prints the approved phone's id: check it matches the id the Jess tool shows.
 The server refuses a window while LIGHT_PREVIOUS_TOKEN is set (use --no-window).
 The QR payload is ``{"url": ".../light/v1", "token": "<LIGHT_TOKEN>"}`` and IS
 the phone's key: it's only printed into a pipe (e.g. qrencode), never to a
-bare terminal unless you pass --force. Don't screenshot or paste it.
+bare terminal unless you pass --force. Don't screenshot or paste it, and don't
+let a rendered QR reach captured output (an AI agent's shell, a log): the QR is
+the token too. docs/LIGHT_PHONE.md step 7 has a PNG recipe for those cases.
 
 Stdlib only.
 """
@@ -85,6 +87,22 @@ def _resolve(env: dict, prefix: str) -> str | None:
         print(f"{len(matches)} devices match {prefix!r}; see --list", file=sys.stderr)
         return None
     return matches[0]
+
+
+def _end_stdout() -> None:
+    """Close the pipe to the QR renderer so it draws while we keep waiting.
+
+    ``sys.stdout.close()`` isn't enough: Python opens fd 1 with ``closefd=False``,
+    so the pipe stays open and ``qrencode`` only drew the QR after the window had
+    closed. Point fd 1 at /dev/null instead: that closes our end of the pipe, and
+    a stray print afterwards goes nowhere instead of failing.
+    """
+    sys.stdout.flush()
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, sys.stdout.fileno())
+    finally:
+        os.close(devnull)
 
 
 def main() -> int:
@@ -153,7 +171,7 @@ def main() -> int:
             print(f"Couldn't open a pairing window: {opened}", file=sys.stderr)
         return 1
     print(payload, flush=True)
-    sys.stdout.close()  # EOF: the QR renderer draws now, while we wait
+    _end_stdout()  # EOF: the QR renderer draws now, while we wait
     print(f"Pairing window open for {opened['seconds'] // 60} min. Scan the QR with the Jess tool.", file=sys.stderr)
     deadline = time.monotonic() + opened["seconds"]
     while time.monotonic() < deadline:
