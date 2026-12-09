@@ -22,6 +22,12 @@ usually asleep, so a turn is a job:
    ``/chat/jobs/{id}`` read that carried the reply counts as the ack. A retry
    with the same ``client_msg_id`` never runs the turn twice.
 
+Voice turns (``light_voice``) start the same jobs with ``voice=True``: the
+relay then carries ``X-Jess-Voice-Relay`` with a per-process token, and the
+chat route treats the turn like any spoken one (``is_voice``: short spoken
+replies, the voice tool set). Only this process knows the token, so no other
+caller can flip a typed turn into a voice one.
+
 Conversation history is RAM-only by design (like Telegram's): a rolling
 window per device, cleared by ``POST /chat/new`` or a restart. Durable memory
 lives in the gateway (memory palace, reminders, tasks), not in this transport.
@@ -34,8 +40,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import logging
 import re
+import secrets
 import time
 import uuid
 from collections import deque
@@ -63,6 +71,18 @@ _ASLEEP_GAVE_UP = (
     "Your reminders and nudges are still running — try me again in a few minutes."
 )
 _RELAY_FAILED = "I couldn't reach the gateway just now. Try again in a minute."
+
+# Marks a relay request as a voice turn (see the module docstring).
+VOICE_RELAY_HEADER = "x-jess-voice-relay"
+_VOICE_RELAY_TOKEN = secrets.token_hex(16)
+
+
+def is_voice_relay(headers: Any) -> bool:
+    """True when a chat request is this process's own voice-turn relay."""
+    sent = headers.get(VOICE_RELAY_HEADER, "")
+    # Bytes, not str: compare_digest raises on non-ASCII text (headers decode as latin-1).
+    return bool(sent) and hmac.compare_digest(sent.encode("latin-1", "replace"), _VOICE_RELAY_TOKEN.encode())
+
 
 _conversations: Dict[str, Dict[str, Any]] = {}
 _jobs: Dict[str, Dict[str, Any]] = {}
@@ -172,17 +192,20 @@ def pending_replies(device_id: str) -> int:
     return len(unacked_replies(device_id))
 
 
-async def _relay(device_id: str, text: str) -> Tuple[str, str, Optional[str]]:
+async def _relay(device_id: str, text: str, voice: bool = False) -> Tuple[str, str, Optional[str]]:
     """One pass through /v1/chat/completions. Returns ``(reply, mode,
     helios_wake)``; mode is the chat route's ``_routing.mode`` or ``"error"``."""
     conv = _conversation(device_id)
     messages = [*conv["history"], {"role": "user", "content": text}]
     conversation_id = f"light:{device_id[:8]}:{conv['started']}"
+    headers = {"Authorization": f"Bearer {settings.api_token}"}
+    if voice:
+        headers[VOICE_RELAY_HEADER] = _VOICE_RELAY_TOKEN
     try:
         async with httpx.AsyncClient(timeout=_RELAY_TIMEOUT) as client:
             resp = await client.post(
                 f"{settings.light_self_url.rstrip('/')}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {settings.api_token}"},
+                headers=headers,
                 json={"messages": messages, "stream": False, "conversation_id": conversation_id},
             )
         if resp.status_code != 200:
@@ -224,6 +247,7 @@ def _finish(job: Dict[str, Any], result: str) -> None:
     from orchestrator import light_push
 
     job["result"] = result
+    job["done_event"].set()
     if job["waiting"] and not job["wake_on_done"]:
         return
     if not job["waiting"]:
@@ -250,12 +274,12 @@ async def _run_turn(job: Dict[str, Any], text: str) -> None:
     result = "done"
     async with _lock(device_id):
         job["status"] = "running"
-        reply, mode, wake = await _relay(device_id, text)
+        reply, mode, wake = await _relay(device_id, text, job["voice"])
         if mode == "brain_asleep" and wake == "dispatched":
             job["status"] = "waking"
             if await _wait_for_brain(settings.light_chat_wake_wait_seconds):
                 job["status"] = "running"
-                reply, mode, _ = await _relay(device_id, text)
+                reply, mode, _ = await _relay(device_id, text, job["voice"])
             else:
                 reply, mode, result = _ASLEEP_GAVE_UP, "error", "asleep_timeout"
         if mode == "brain_asleep":
@@ -274,14 +298,27 @@ async def _run_turn(job: Dict[str, Any], text: str) -> None:
     _finish(job, result)
 
 
-async def submit(device_id: str, client_msg_id: Any, text: Any) -> Tuple[int, Dict[str, Any]]:
-    """Start a chat turn. Returns ``(http_status, body)``."""
+def start_turn(
+    device_id: str, client_msg_id: Any, text: Any, *, voice: bool = False
+) -> Tuple[int, Dict[str, Any], Optional[Dict[str, Any]], bool]:
+    """Validate, dedupe and start a chat turn without waiting for it.
+
+    Returns ``(http_status, body, job, created)``: ``job`` is the new or
+    already-known job, or None when the turn was refused (``body`` says why);
+    ``created`` is True only for a job started by this call. ``submit`` waits on
+    top of this; a voice turn (``light_voice``) watches the job itself.
+    """
     if not isinstance(client_msg_id, str) or not _CLIENT_MSG_RE.fullmatch(client_msg_id):
-        return 400, {"ok": False, "error": "bad_client_msg_id"}
+        return 400, {"ok": False, "error": "bad_client_msg_id"}, None, False
     if not isinstance(text, str) or not text.strip():
-        return 400, {"ok": False, "error": "empty_message"}
+        return 400, {"ok": False, "error": "empty_message"}, None, False
     if len(text) > settings.light_chat_max_chars:
-        return 413, {"ok": False, "error": "message_too_long", "max_chars": settings.light_chat_max_chars}
+        return (
+            413,
+            {"ok": False, "error": "message_too_long", "max_chars": settings.light_chat_max_chars},
+            None,
+            False,
+        )
 
     _prune_jobs()
     existing = _by_client_msg.get((device_id, client_msg_id))
@@ -291,19 +328,20 @@ async def submit(device_id: str, client_msg_id: Any, text: Any) -> Tuple[int, Di
         job = _jobs[existing]
         if job["status"] in _FINISHED:
             job["acked"] = True
-            return 200, {"ok": True, **public_job(job)}
+            return 200, {"ok": True, **public_job(job)}, job, False
         # The first request may be dead (client timeout): make sure the reply
         # still wakes the phone when it's ready.
         job["wake_on_done"] = True
-        return 202, {"ok": True, **public_job(job), "note": "waking" if job["status"] == "waking" else "working"}
+        note = "waking" if job["status"] == "waking" else "working"
+        return 202, {"ok": True, **public_job(job), "note": note}, job, False
     if sum(1 for j in _jobs.values() if j["device"] == device_id and j["status"] not in _FINISHED) >= (
         MAX_ACTIVE_TURNS
     ):
         LIGHT_CHAT_TURNS_TOTAL.labels(result="busy").inc()
-        return 429, {"ok": False, "error": "busy"}
+        return 429, {"ok": False, "error": "busy"}, None, False
     if _rate_limited(device_id):
         LIGHT_CHAT_TURNS_TOTAL.labels(result="rate_limited").inc()
-        return 429, {"ok": False, "error": "rate_limited"}
+        return 429, {"ok": False, "error": "rate_limited"}, None, False
 
     job = {
         "id": uuid.uuid4().hex,
@@ -316,15 +354,34 @@ async def submit(device_id: str, client_msg_id: Any, text: Any) -> Tuple[int, Di
         "waiting": True,
         "wake_on_done": False,
         "result": None,
+        "voice": voice,
+        "done_event": asyncio.Event(),
     }
     _jobs[job["id"]] = job
     _by_client_msg[(device_id, client_msg_id)] = job["id"]
     task = asyncio.create_task(_run(job, text.strip()))
+    job["task"] = task
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
     # log-safe: random job / device id prefixes and a length, not user content
-    logger.info("[LIGHT] Chat job %s from %s (%d chars)", job["id"][:8], device_id[:8], len(text))
+    logger.info(
+        "[LIGHT] Chat job %s from %s (%d chars%s)", job["id"][:8], device_id[:8], len(text), ", voice" if voice else ""
+    )
+    return 202, {"ok": True, **public_job(job)}, job, True
 
+
+def job_status(job_id: Optional[str]) -> Optional[str]:
+    """A chat job's status ("queued", "running", "waking", "done", "error"), or None."""
+    job = _jobs.get(job_id) if job_id else None
+    return job["status"] if job else None
+
+
+async def submit(device_id: str, client_msg_id: Any, text: Any) -> Tuple[int, Dict[str, Any]]:
+    """Start a chat turn and wait up to LIGHT_CHAT_SYNC_SECONDS. Returns ``(http_status, body)``."""
+    status, body, job, created = start_turn(device_id, client_msg_id, text)
+    if not created:
+        return status, body
+    task = job["task"]
     try:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.shield(task), timeout=settings.light_chat_sync_seconds)

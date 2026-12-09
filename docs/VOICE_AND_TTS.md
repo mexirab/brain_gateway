@@ -96,7 +96,7 @@ Limits: Known limits below.
 | # | Decision | Why / consequence |
 |---|----------|-------------------|
 | D1 | Reply plays on the room's Google speaker via HA `play_media`, not on the device | The ATOM Echo speaker is tiny and shares the I2S bus with the mic; the device plays only short sounds |
-| D2 | Turn = in-process `cloud_brain.chat(..., is_voice=True)`, not HTTP to `/v1/chat/completions` | Same brain call the dashboard makes. The route only spots voice from HA's IP or the STT beacon, so a direct call is exact. No API token in the bridge |
+| D2 | Turn = in-process `cloud_brain.chat(..., is_voice=True)`, not HTTP to `/v1/chat/completions` | Same brain call the dashboard makes. The route spots voice only from HA's IP, the STT beacon, or the Light Phone's voice-relay header (`light_chat.is_voice_relay`), so a direct call is exact. No API token in the bridge |
 | D3 | One `play_media` per reply, synthesized in pieces (amended 2026-11-11; was "one TTS clip") | ≤ 200 chars: one clip, the first word waits for its whole synthesis. Longer (≤ 1200): one stream URL, playing once ~8 s of audio exists while the rest is synthesized (Progressive replies below) |
 | D4 | Answers even under sleep mode (`ignore_dnd`), but never in vacation mode | You asked out loud, so you want the answer. Announcements and reminders stay muted. Vacation mode (the owner is away, someone else is home) ends the turn silently before voice match, Helios, STT and the brain (result `vacation`) |
 | D5 | Helios asleep → wake it and answer late, capped | `jess-waking` says the answer is coming; capped by `VOICE_SATELLITE_HELIOS_TIMEOUT_SECONDS` |

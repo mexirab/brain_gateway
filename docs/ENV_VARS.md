@@ -581,6 +581,10 @@ At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_A
 | `LIGHT_CHAT_HISTORY_TURNS` | `12` | RAM-only rolling chat window per phone, in messages (2–40). |
 | `LIGHT_CHAT_MAX_CHARS` | `1000` | Longest message the phone may send (100–4000). |
 | `LIGHT_SHORTCUTS_PATH` | `/app/data/light_shortcuts.yaml` | Named HA shortcuts the phone may run (host: `data/app/light_shortcuts.yaml`). Missing or unreadable file = none. |
+| `LIGHT_TODAY_ENABLED` | `true` | `GET /light/v1/today` (the merged calendar). Advertised to the phone only when a calendar source is configured. |
+| `LIGHT_VOICE_ENABLED` | `true` | Tap-to-talk and spoken replies (`light_voice.py`). Advertised only when `STT_URL` and a TTS backend (`TTS_URL`) are set; a sleeping Helios is woken only with `HELIOS_WAKE_ENABLED`. |
+| `LIGHT_VOICE_MAX_SECONDS` | `30` | Longest clip the phone may send (3–30). Also sizes the orchestrator's body cap for `POST /light/v1/voice/turn` (16 kHz × 2 bytes × seconds + 4 KB); Caddy's 1 MB is fixed and covers 30 s. |
+| `LIGHT_VOICE_STT_WAIT_SECONDS` | `240` | How long a voice turn waits for STT after waking Helios (10–600). A cold wake measured ~121 s to STT. |
 
 Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 

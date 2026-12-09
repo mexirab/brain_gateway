@@ -28,14 +28,16 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.requests import ClientDisconnect
 
 from orchestrator import inbox, light_auth, light_chat, light_push, light_shortcuts
 from orchestrator.config import settings
+from orchestrator.request_body import read_capped as _read_capped
 
 logger = logging.getLogger(__name__)
 
@@ -169,11 +171,33 @@ async def register_device(request: Request):
         "server_time": datetime.now().astimezone().isoformat(),
         "poll_interval_s": POLL_INTERVAL_S,
         "push": device["push_state"],
-        "features": {"chat": True, "shortcuts": bool(shortcuts), "reminders": True, "messaging": False},
+        "features": {
+            "chat": True,
+            "shortcuts": bool(shortcuts),
+            "reminders": True,
+            "messaging": False,
+            # Off when they could never work: no calendar, or no STT / TTS configured.
+            "today": settings.light_today_enabled and _calendar_configured(),
+            "voice": settings.light_voice_enabled and _voice_configured(),
+            # The phone's own meeting alerts follow the same rule as the banner.
+            "show_text": settings.light_show_text,
+        },
     }
     if outcome["push_error"]:
         answer["push_error"] = outcome["push_error"]
     return JSONResponse(answer)
+
+
+def _calendar_configured() -> bool:
+    from orchestrator import calendar_sources
+
+    return calendar_sources.is_configured()
+
+
+def _voice_configured() -> bool:
+    from orchestrator import shared
+
+    return bool(settings.stt_url) and shared.tts_backend is not None
 
 
 async def _pairing_notice(device_id: str, outcome: Dict[str, Any]) -> None:
@@ -477,6 +501,174 @@ async def run_shortcut(shortcut_id: str, request: Request):
 
 
 # ---------------------------------------------------------------------------
+# Today (the merged calendar: home CalDAV + the work push from the iPhone)
+# ---------------------------------------------------------------------------
+
+# A Radicale read of the big Home calendar costs ~2 s whatever the window, and
+# the phone re-reads Today on every open and after every sync (meeting alerts).
+_TODAY_CACHE_TTL = 60.0
+_today_cache: Dict[Tuple[str, int], Tuple[float, Dict[str, Any]]] = {}
+
+
+def _today_event(ev: Any) -> Dict[str, Any]:
+    from orchestrator import calendar_sources
+
+    return {
+        # Source-independent and stable across reads (title + start + all-day):
+        # the phone keys its meeting alerts on it.
+        "id": calendar_sources.alert_key(ev),
+        "start": ev.start.isoformat(),
+        "end": ev.end.isoformat() if ev.end else None,
+        "all_day": bool(ev.all_day),
+        "title": ev.title,
+        "location": ev.location or None,
+        "work": calendar_sources.event_label(ev) == "work",
+    }
+
+
+def _work_synced_minutes() -> Optional[int]:
+    from orchestrator import calendar_sources
+
+    phone = calendar_sources.health()["phone_sync"]
+    return phone["age_minutes"] if phone["expected"] else None
+
+
+@router.get("/today")
+async def today(request: Request, days: str = "1"):
+    """Events overlapping today (``days=2``: today and tomorrow), local time.
+
+    Same merge as the dashboard and ``check_calendar``. ``unavailable`` names a
+    source that couldn't be read, so a missing work calendar is never shown as
+    a clear day; ``work_synced_minutes`` is the age of the iPhone's last work push.
+    """
+    from zoneinfo import ZoneInfo
+
+    from orchestrator import calendar_sources, shared
+    from orchestrator.calendar_types import SOURCE_LABELS
+
+    if err := await _paired(request):
+        return err
+    if not settings.light_today_enabled:
+        return _err("feature_off", 404)
+    if days not in ("1", "2"):
+        return _err("bad_days", 400)
+    span = int(days)
+    tz = ZoneInfo(shared.TIMEZONE)
+    day = datetime.now(tz).date()
+    key = (day.isoformat(), span)
+    hit = _today_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _TODAY_CACHE_TTL:
+        return JSONResponse({**hit[1], "work_synced_minutes": _work_synced_minutes()})
+    start = datetime(day.year, day.month, day.day, tzinfo=tz)
+    resp = await calendar_sources.get_events(start, start + timedelta(days=span))
+    if not resp.success and not resp.failed_sources:
+        return _err("not_configured", 503)
+    answer = {
+        "ok": True,
+        "date": day.isoformat(),
+        "days": span,
+        "timezone": shared.TIMEZONE,
+        "events": [_today_event(ev) for ev in resp.events],
+        "unavailable": sorted({SOURCE_LABELS.get(s, s) for s in resp.failed_sources}),
+    }
+    if not resp.failed_sources:  # only complete answers are reused
+        if len(_today_cache) > 8:
+            _today_cache.clear()
+        _today_cache[key] = (time.monotonic(), answer)
+    # log-safe: random device id prefix and counts, never event text
+    logger.info(
+        "[LIGHT] Today for %s: %d events, %d sources unavailable",
+        _device(request)[:8],
+        len(answer["events"]),
+        len(answer["unavailable"]),
+    )
+    return JSONResponse({**answer, "work_synced_minutes": _work_synced_minutes()})
+
+
+# ---------------------------------------------------------------------------
+# Voice (tap to talk, spoken replies: light_voice)
+# ---------------------------------------------------------------------------
+
+_WAV_TYPES = ("audio/wav", "audio/x-wav", "audio/wave")
+
+
+@router.post("/voice/turn")
+async def voice_turn(request: Request):
+    """A tap-to-talk clip: 16 kHz mono 16-bit WAV, ``X-Client-Msg-Id``. 202 + job id."""
+    from orchestrator import light_voice
+
+    if err := await _paired(request):
+        return err
+    if not settings.light_voice_enabled:
+        return _err("feature_off", 404)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() not in _WAV_TYPES:
+        return _err("bad_content_type", 415)
+    device_id, client_msg_id = _device(request), request.headers.get("x-client-msg-id")
+    if job_id := light_voice.known_turn(device_id, client_msg_id):
+        # A retry (flaky uplink): the same job, without reading the clip again.
+        return JSONResponse({"ok": True, "job_id": job_id}, status_code=202)
+    # Refused before the (up to ~1 MB) body is read: a running turn, or another
+    # upload from this phone still in flight, so slow uploads can't pile up.
+    if light_voice.busy(device_id) or not light_voice.begin_upload(device_id):
+        return _err("busy", 429)
+    try:
+        audio = await _read_capped(request, light_voice.max_body())
+        if audio is None:
+            return _err("too_large", 413)
+        status_code, payload = light_voice.start_turn(device_id, client_msg_id, audio)
+    except ClientDisconnect:
+        # A flaky uplink dropped mid-upload: nothing to answer, nothing to log loudly.
+        logger.debug("[LIGHT] Voice upload from %s interrupted", device_id[:8])  # log-safe: device id prefix
+        return _err("upload_interrupted", 400)
+    finally:
+        light_voice.end_upload(device_id)
+    return JSONResponse(payload, status_code=status_code)
+
+
+@router.post("/voice/speak")
+async def voice_speak(request: Request):
+    """Speak a chat reply this phone already has: ``{"chat_job_id": ...}``."""
+    from orchestrator import light_voice
+
+    if err := await _paired(request):
+        return err
+    if not settings.light_voice_enabled:
+        return _err("feature_off", 404)
+    body = await _json(request)
+    if body is None:
+        return _err("bad_body", 400)
+    status_code, payload = light_voice.start_speak(_device(request), body.get("chat_job_id"))
+    return JSONResponse(payload, status_code=status_code)
+
+
+@router.get("/voice/jobs/{job_id}")
+async def voice_job(job_id: str, request: Request):
+    from orchestrator import light_voice
+
+    if err := await _paired(request):
+        return err
+    if not _JOB_ID_RE.fullmatch(job_id):
+        return _err("unknown_job", 404)
+    job = light_voice.get_job(_device(request), job_id)
+    return JSONResponse(job) if job else _err("unknown_job", 404)
+
+
+@router.get("/voice/jobs/{job_id}/audio/{n}")
+async def voice_audio(job_id: str, n: str, request: Request):
+    from orchestrator import light_voice
+
+    if err := await _paired(request):
+        return err
+    if not _JOB_ID_RE.fullmatch(job_id) or not re.fullmatch(r"\d{1,3}", n):
+        return _err("unknown_job", 404)
+    found = light_voice.segment_audio(_device(request), job_id, int(n))
+    if found is None:
+        return _err("not_ready", 404)
+    audio, media_type = found
+    return Response(content=audio, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
 # Owner admin (/api/light/*, API_TOKEN, tailnet only)
 # ---------------------------------------------------------------------------
 
@@ -537,4 +729,5 @@ async def remove_device(device_id: str):
 def reset_for_tests() -> None:
     global _last_pairing_card
     _reminder_answers.clear()
+    _today_cache.clear()
     _last_pairing_card = -1e9
