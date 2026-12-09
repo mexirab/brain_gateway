@@ -661,6 +661,53 @@ groups:
           summary: "Most web searches failed in the last 6h"
           description: "{{ $value | humanizePercentage }} of Jess's web searches in the last 6h failed (empty, error or timeout), so she can't look things up. Split by result in Grafana (Web Search panel). empty: SearXNG's engines are suspended or blocked — check the SearXNG Engines Unresponsive panel and `docker logs searxng`; suspensions lift on their own (minutes to a day), and don't test with bursts of real searches. timeout/error: SearXNG is slow or down — `docker ps --filter name=searxng`, `docker logs brain-orchestrator | grep WEB_SEARCH`. Voice searches give up after 5 s, typed ones after 15 s. Clears up to 6 h after recovery."
 
+      # Paperless uploads (paperless_save tool + POST /api/paperless/upload).
+      # The tool returns failures to the model as text, so the tool-error
+      # counters never see them; bgw_paperless_upload_total is the only
+      # signal. Uploads are rare (the user hands Jess a file), so one failure
+      # is worth a quiet look. Series are pre-seeded, so the first failure
+      # after a restart counts. PaperlessDown covers a dead container.
+      # Stays active until the failure ages out of the 6h window: its route
+      # repeats once a day.
+      - alert: PaperlessUploadFailing
+        expr: sum(increase(bgw_paperless_upload_total{result="fail"}[6h])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Paperless upload failed"
+          description: "{{ $value | printf \"%.0f\" }} upload(s) to Paperless failed in the last 6h, so a file is not in the archive (paperless_save leaves it in the Paperless inbox to retry; a dashboard upload has to be sent again). Split by reason: `sum by (reason) (increase(bgw_paperless_upload_total{result=\"fail\"}[6h]))`; the status code and sanitized body are in Loki (Grafana Explore): `{container=\"brain-orchestrator\"} |= \"[PAPERLESS] Upload\"` (`docker logs` loses them when a deploy recreates the container). http_4xx: 401 = PAPERLESS_API_TOKEN in .env is wrong or was rotated; 403 = Jess's Paperless user lost the Document add permission (grant only that — never change, delete or superuser); 400 = Paperless refused the file or a field, most often 'File type … not supported' (office files are refused unless Paperless has Tika enabled): not a fault, send it as a PDF. http_5xx also counts redirects: a 30x status in the log = PAPERLESS_URL points at the wrong place or a login page. A real 5xx / connect_error / timeout: Paperless is unhealthy — `docker logs paperless-webserver --tail 50`, `findmnt /mnt/documents`. Clears up to 6 h after the last failure."
+
+      # Tag / correspondent / document-type names on uploads are looked up
+      # (name__iexact) and sent as ids. A failed lookup uploads the file
+      # without that field; the reply names it, but nothing else would. The
+      # usual cause after an owner permission change: the token's user can't
+      # read /api/tags/ (http_403 in the log). Series pre-seeded.
+      - alert: PaperlessNameLookupFailing
+        expr: sum(increase(bgw_paperless_upload_names_total{result="lookup_failed"}[6h])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paperless tag/correspondent/type lookups are failing"
+          description: "{{ $value | printf \"%.0f\" }} tag / correspondent / document-type lookups failed in the last 6h, so those uploads went into Paperless without them (the file itself was saved unless PaperlessUploadFailing fires too). Split by field: `sum by (field) (increase(bgw_paperless_upload_names_total{result=\"lookup_failed\"}[6h]))`; the failure kind is in Loki (Grafana Explore): `{container=\"brain-orchestrator\"} |= \"names not applied\"`. http_401 = PAPERLESS_API_TOKEN wrong or rotated. http_403 = Jess's Paperless user can't read /api/tags/, /api/correspondents/ or /api/document_types/: grant only View on Tag, Correspondent and Document type in Paperless (Users & Groups), never change, delete or superuser. http_30x = PAPERLESS_URL points at the wrong place or a login page. http_5xx, ReadTimeout, ConnectTimeout, ConnectError, or TimeoutError (the 12 s cap on all of an upload's lookups) = Paperless is slow or down (`docker logs paperless-webserver --tail 50`). name_mismatch / bad_body = Paperless answered in a shape Jess doesn't expect (it ignored the name filter, or its API changed): check the Paperless version and changelog. Fix the tags on the affected documents in the Paperless UI. Clears up to 6 h after the last failure."
+
+      # Two or more uploads in the last week carried names, none of them
+      # matched, and no upload matched any: the tags are missing, or owned by
+      # a user Jess's Paperless user can't see (the likely state after taking
+      # superuser away from it). Counted once per upload, so one upload of
+      # guessed names doesn't fire it. Known limit: a PAPERLESS_DEFAULT_TAGS
+      # tag Jess can see makes every upload "applied", so this stays quiet
+      # even when every tag the model picks is invisible.
+      - alert: PaperlessNamesNeverResolve
+        expr: (sum(increase(bgw_paperless_uploads_with_names_total{result="none_known"}[7d])) > 1.5) unless (sum(increase(bgw_paperless_uploads_with_names_total{result="applied"}[7d])) > 0.5)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paperless uploads' tag names haven't matched in 7 days"
+          description: "{{ $value | printf \"%.0f\" }} Paperless uploads in the last 7 days carried tag / correspondent / document-type names and none of them matched, so uploads land untagged (each paperless_save reply or upload response listed what wasn't applied). Paperless has no tags yet? Then this is expected: create the ones you want, or silence it. Otherwise either the tags don't exist in Paperless, or Jess's Paperless user can't see them (Paperless only shows a non-superuser the objects it owns, objects shared with it, and objects with no owner). In the Paperless UI, share the tags / correspondents / document types with Jess's user (view only), or create them with no owner (then every Paperless user can see them); don't give Jess's user superuser back. PAPERLESS_DEFAULT_TAGS in .env must name tags that exist too. After the fix, one upload with a tag that exists clears it (or silence it in Alertmanager); otherwise it ages out over 7 days."
+
       # Voice satellite (ATOM Echo → Jess, orchestrator/voice_satellite.py) has
       # not been connected for 30 min. The gauge is pre-seeded to 0 only while
       # VOICE_SATELLITE_ENABLED, so this is silent when the feature is off.

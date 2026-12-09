@@ -221,6 +221,21 @@ route:
         - alertname="ExchangeCalendarSyncStale"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # Paperless uploads: PaperlessUploadFailing / PaperlessNameLookupFailing
+    # stay active until the failures age out of their 6h window — once a day
+    # is enough.
+    - matchers:
+        - alertname=~"PaperlessUploadFailing|PaperlessNameLookupFailing"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
+    # PaperlessNamesNeverResolve has a 7-day window and waits for an owner fix
+    # in the Paperless UI (or for tags to be created at all). Alertmanager's
+    # default 120h data retention caps the repeat, so in practice it's about
+    # one notice every 5 days.
+    - matchers:
+        - alertname="PaperlessNamesNeverResolve"
+      receiver: "pushover-quiet"
+      repeat_interval: 168h
 receivers:
   - name: "null"
   # BEGIN deadman

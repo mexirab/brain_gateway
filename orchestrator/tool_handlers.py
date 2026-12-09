@@ -2091,6 +2091,29 @@ async def _reg_document_vault(arguments: dict) -> str:
     return await asyncio.to_thread(_handle_document_vault, arguments)
 
 
+_NOT_APPLIED_WHY = {
+    "unknown": "Paperless doesn't have them, or Jess's Paperless user can't see them",
+    "lookup_failed": "couldn't check them in Paperless",
+    "too_many": "over the tag limit",
+}
+_NOT_APPLIED_FIELD = {"tag": "tag", "correspondent": "correspondent", "document_type": "document type"}
+
+
+def _paperless_not_applied_note(not_applied: object) -> str:
+    """' Not applied (why): tag 'x', ….' per reason, or '' when everything was applied."""
+    if not isinstance(not_applied, list):
+        return ""
+    by_reason: dict[str, list[str]] = {}
+    for item in not_applied:
+        if isinstance(item, dict) and item.get("reason") in _NOT_APPLIED_WHY:
+            label = _NOT_APPLIED_FIELD.get(str(item.get("field")), "field")
+            entry = f"{label} '{str(item.get('name', ''))[:100]}'"
+            if str(item.get("more", "")).isdigit():
+                entry += f" and {item['more']} more"
+            by_reason.setdefault(item["reason"], []).append(entry)
+    return "".join(f" Not applied ({_NOT_APPLIED_WHY[r]}): {', '.join(names)}." for r, names in by_reason.items())
+
+
 @register_tool("paperless_save")
 async def _reg_paperless_save(arguments: dict) -> str:
     """F-012: hand off a staged file to Paperless-ngx.
@@ -2186,7 +2209,7 @@ async def _reg_paperless_save(arguments: dict) -> str:
         return (
             f"Queued '{filename}' to Paperless. Task id: "
             f"{str(result.get('task_id'))[:60]}. OCR and tagging will finish "
-            "in a moment; find it in the Paperless web UI."
+            "in a moment; find it in the Paperless web UI." + _paperless_not_applied_note(result.get("not_applied"))
         )
 
     if result.get("skipped"):

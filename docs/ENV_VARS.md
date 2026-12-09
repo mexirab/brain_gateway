@@ -395,7 +395,7 @@ Thin file handoff to Paperless-ngx on Jupiter for OCR + auto-tagging. If `PAPERL
 | `PAPERLESS_URL` | (empty) | Paperless-ngx base URL (e.g. `http://paperless.example.tld:8777`). Required when enabled. Must resolve from inside the orchestrator container — if Paperless is not on `gateway-net`, use the host's LAN IP + port (container names and tailnet MagicDNS names may not resolve). |
 | `PAPERLESS_API_TOKEN` | (empty) | Paperless API token. Required when enabled; must be >= 8 characters. Use a dedicated non-superuser account — see `jess-features/F-012-paperless-bridge.md` → Read tools. |
 | `PAPERLESS_INBOX_PATH` | `/app/data/paperless_inbox` | Container-side staging dir the `paperless_save` tool reads from. Host-side: `/opt/gateway_mvp/data/app/paperless_inbox/`, bind-mounted via the existing `/app/data` mount. Filename-only inputs — handler rejects `/`, `\`, `..`, absolute paths, null bytes, and symlink escape. |
-| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). |
+| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). Each must already exist in Paperless and be visible to Jess's Paperless user, or it is skipped and reported; they go first within the 10-tag cap. |
 | `PAPERLESS_UPLOAD_TIMEOUT_SECONDS` | `30` | Per-upload httpx timeout. Metric bucketed into `bgw_paperless_upload_latency_seconds`. |
 
 ## Grist spreadsheet (`spreadsheet` tool)

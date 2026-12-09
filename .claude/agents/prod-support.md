@@ -258,6 +258,14 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_web_search_duration_seconds` | Histogram | | Search latency |
 | `bgw_web_search_results_count` | Histogram | | Results returned (0 on no results) |
 
+### Paperless
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_paperless_upload_total` | Counter | result, reason | Uploads (`ok`; `fail` × `http_4xx\|http_5xx\|timeout\|connect_error\|other`; `skipped` × config/size). Failures return as text: the only signal. Pre-seeded. Alert `PaperlessUploadFailing` |
+| `bgw_paperless_upload_names_total` | Counter | field, result | Tag / correspondent / type names on uploads (`applied\|unknown\|lookup_failed\|too_many`). Pre-seeded. Alert `PaperlessNameLookupFailing`; the `names not applied` log line has each failure's kind (`http_<status>`, …) |
+| `bgw_paperless_uploads_with_names_total` | Counter | result | Uploads that carried names, once each (`applied\|none_known\|lookup_failed`). Pre-seeded. Alert `PaperlessNamesNeverResolve` |
+| `bgw_paperless_read_total` | Counter | op, result | paperless_search / paperless_read calls by outcome |
+
 ### Infrastructure
 | Metric | Type | Labels | Purpose |
 |--------|------|--------|---------|
