@@ -145,7 +145,7 @@ These rules don't survive a reboot unless you save them.
 4. Clear `LIGHT_PREVIOUS_TOKEN` and recreate again.
 
 For a lost phone:
-- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works.
+- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works. Do this first when messaging is on: an approved phone reads 14 days of messages and can reply as you.
 - Set a new `LIGHT_TOKEN` with no previous token, then run `docker compose up -d --force-recreate orchestrator`, so a finder can't re-pair either. Until the recreate, the old token still works.
 
 To cut everything off at once:

@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone Messages, slice 1: message store + iMessage via BlueBubbles (2026-12-09)
+
+Branch `feat/light-messages-imessage`. Default off (`MESSAGES_ENABLED`, `IMESSAGE_ENABLED`). The phone's Messages screen ships separately (jess-light 1.3).
+
+### Why
+The owner moved to a Light Phone to cut distractions, and his conversations stayed behind on the iPhone. Phase 2 of the Light "Jess hub" brings iMessage, then Signal and WhatsApp, onto one minimal Messages screen, triaged locally. This slice is the server side for iMessage: a store, the API, and the BlueBubbles bridge on the always-on Mac mini (Private API off, no SIP changes).
+
+### Added
+- **`/light/v1/messages/*`** (same LIGHT_TOKEN + approved-device auth as the bridge): every thread by recent activity (muted ones included and flagged: muting never hides a chat), a thread's messages, reply (to existing threads only; idempotent on `client_msg_id`; 2 in flight and 10 a minute per phone), mark read, mute. `/status` and `/sync` carry `messages_unread`; `POST /device` advertises `features.messaging` / `sources`. Owner: `GET /api/messages/status`.
+- **Message store** (`messages_store.py`): its own SQLite under `data/app/messages/` (0700/0600), names / chat ids / senders / text Fernet-encrypted with their own key, keyed-HMAC ids (not reversible to phone numbers), outside text stripped of control and bidi characters, exact `(time, id)` paging, 14-day retention (at start and nightly, WAL truncated), **never backed up** (`backup_state.py` skips `messages/`).
+- **iMessage source** (`imessage_source.py`, `jobs_messages.py`): polls BlueBubbles every 30 s by complete ROWID windows (nothing lost when a backlog arrives out of date order), newest-first 48 h backfill marked read, attachments shown as `[attachment]`, contact names from the Mac, AppleScript sends. No inbound port: BlueBubbles' webhooks are unsigned. Only definite send failures read `failed`, so "tap to retry" never sends twice.
+- **Monitoring:** `bgw_messages_*` metrics, Grafana row "Light Phone Messages", quiet alerts `MessagesSourceDown`, `MessagesSendFailing`, `MessagesConfigInvalid`, `MessagesPruneStale`.
+- **No LLM tool sends messages**, and no message reaches a model in this slice.
+
+### Upgrade actions
+1. Mac mini: BlueBubbles Server, permissions, password, proxy off (`docs/MESSAGES.md` → iMessage: set up the Mac).
+2. Jupiter `.env`: `MESSAGES_ENABLED=true`, `IMESSAGE_ENABLED=true`, `BLUEBUBBLES_URL`, `BLUEBUBBLES_PASSWORD`; then `docker compose up -d --force-recreate orchestrator`.
+3. Check `GET /api/messages/status` (`docs/MESSAGES.md` → Turn it on).
+
+### Files
+`orchestrator/messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `routes_light_messages.py` (new); `orchestrator/config.py`, `routes_light.py`, `orchestrator.py`, `metrics.py`; tests `test_messages_store.py`, `test_imessage_source.py`, `test_routes_light_messages.py`, `test_no_user_content_in_logs.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ JSON), `monitoring/README.md`; `scripts/backup_state.py`; `docs/MESSAGES.md` (new), `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `docs/BACKUP.md`, `TECHNICAL_REFERENCE.md`, `CLAUDE.md`, `.env.example`, `.claude/agents/prod-support.md`
+
+---
+
 ## [Unreleased] — Light bridge refuses bodies without Content-Length on every route (2026-12-09)
 
 Branch `fix/light-chunked-body`. Found by the live pentest after the voice release.
