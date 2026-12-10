@@ -43,6 +43,7 @@ from orchestrator.metrics import (
     MESSAGES_POLL_DURATION,
     MESSAGES_POLL_ERRORS_TOTAL,
     MESSAGES_SENT_TOTAL,
+    MESSAGES_SKIPPED_TOTAL,
     MESSAGES_SOURCE_UP,
     MESSAGES_STORED,
 )
@@ -173,10 +174,12 @@ async def poll_messages() -> None:
 
 
 def _count(source: str, result: Dict[str, int]) -> None:
-    if result.get("matched"):
-        # Light replies whose copy came back from the source: they went out
-        # (a timed-out send counts here, so MessagesSendFailing sees it).
-        MESSAGES_SENT_TOTAL.labels(source=source, result="confirmed").inc(result["matched"])
+    if result.get("confirmed"):
+        # Light replies not yet known as sent (a timeout, a lost answer) whose
+        # copy came back from the source: they went out after all.
+        MESSAGES_SENT_TOTAL.labels(source=source, result="confirmed").inc(result["confirmed"])
+    if result.get("old"):
+        MESSAGES_SKIPPED_TOTAL.labels(source=source, reason="old").inc(result["old"])
     incoming = result.get("incoming", 0)
     outgoing = result.get("new", 0) - incoming
     if incoming:

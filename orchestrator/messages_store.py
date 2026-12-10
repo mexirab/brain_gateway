@@ -59,6 +59,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -70,6 +71,7 @@ SOURCES = ("imessage", "signal", "whatsapp")
 STATUSES = ("received", "sending", "sent", "failed")
 THREAD_IDLE_DAYS = 90
 RECONCILE_SECONDS = 600  # a timed-out reply's echo is matched by text this long
+ECHO_SKEW_SECONDS = 120  # Jupiter's and the Mac's clocks; a reply made later than this can't be the echo
 SENDING_EXPIRES_SECONDS = 900  # a reply still "sending" after this is shown as failed
 MAX_BODY_CHARS = 4000  # longer incoming messages are cut (the phone shows a screenful)
 MAX_NAME_CHARS = 80
@@ -273,7 +275,7 @@ def clean_text(value: Optional[str]) -> str:
     """Outside text as stored and shown: unsafe and invisible characters
     removed (zero-width joiners stay: emoji and some scripts need them), line /
     paragraph separators made newlines."""
-    return _UNSAFE.sub("", _LINE_SEPARATORS.sub("\n", value or ""))
+    return unicodedata.normalize("NFC", _UNSAFE.sub("", _LINE_SEPARATORS.sub("\n", value or "")))
 
 
 def _clip(value: Optional[str], limit: int) -> str:
@@ -295,33 +297,43 @@ def _sane_time(value: Any, now: float) -> float:
 # ---------------------------------------------------------------------------
 
 
-def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optional[float] = None) -> Dict[str, int]:
     """Store messages a source returned. Each item: ``thread_ref``, ``thread_name``
     (or None), ``is_group``, ``msg_id``, ``from_me``, ``sender`` (or None),
     ``text``, ``at`` (epoch seconds).
 
-    Returns ``{"new": n, "incoming": n, "matched": n}``: rows added, how many of
-    those came from someone else, and echoes of the phone's own replies matched
-    to their reply row.
+    Messages older than MESSAGES_KEEP_DAYS aren't stored (``old``: history a
+    source delivers late would otherwise sit on disk until the next prune and
+    show as unread); messages older than ``history_before`` are stored read.
+
+    Returns ``{"new", "incoming", "matched", "confirmed", "old"}``: rows added,
+    how many of those came from someone else, echoes of the phone's own replies
+    matched to their reply row (``confirmed``: of those, the ones not yet known
+    as sent), and old messages skipped.
     """
-    out = {"new": 0, "incoming": 0, "matched": 0}
+    out = {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0}
     now = time.time()
+    oldest = now - settings.messages_keep_days * 86400
     with _db() as conn:
         for item in items:
             ref = str(item["thread_ref"])
             tid = thread_id(source, ref)
             at = _sane_time(item.get("at"), now)
+            if at < oldest:
+                out["old"] += 1
+                continue
             from_me = bool(item["from_me"])
             body = _clip(item.get("text"), MAX_BODY_CHARS)
             _upsert_thread(conn, source, tid, ref, item.get("thread_name"), bool(item.get("is_group")), now)
             key = msg_key(source, str(item["msg_id"]))
             if conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone():
                 continue
-            if from_me and _match_reply(conn, tid, key, body, at):
+            if from_me and (was := _match_reply(conn, tid, key, body, at)):
                 # The echo of a reply sent from the Light: it says nothing about
                 # what the owner has read (a message from the other side may
                 # still be on its way in this same poll).
                 out["matched"] += 1
+                out["confirmed"] += 0 if was == "sent" else 1
             else:
                 # OR IGNORE: a reply's set_sent may have taken this key since the
                 # SELECT above (another thread); then it's already stored.
@@ -345,8 +357,9 @@ def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
                     continue
                 out["new"] += 1
                 out["incoming"] += 0 if from_me else 1
-                if from_me:
-                    # Sent from the iPhone or the Mac: the owner has seen the thread up to here.
+                if from_me or (history_before is not None and at < history_before):
+                    # Sent from the iPhone or the Mac (the owner has seen the
+                    # thread up to here), or history that arrived late: read.
                     conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
             conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
     return out
@@ -375,18 +388,21 @@ def _upsert_thread(
         conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
 
 
-def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> bool:
-    """Attach an echo of the phone's own reply to its reply row (no second copy)."""
+def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> Optional[str]:
+    """Attach an echo of the phone's own reply to its reply row (no second
+    copy). Returns the row's status before ("sending" / "failed" / "sent"), or
+    None. Only a reply made within ECHO_SKEW_SECONDS after the echo's time can
+    match, so the same words sent earlier from the iPhone stay their own row."""
     rows = conn.execute(
-        "SELECT id, body_enc, at FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND msg_key IS NULL"
-        " AND status IN ('sending', 'failed', 'sent') AND at >= ? ORDER BY at",
-        (tid, at - RECONCILE_SECONDS),
+        "SELECT id, body_enc, at, status FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND msg_key IS NULL"
+        " AND status IN ('sending', 'failed', 'sent') AND at >= ? AND at <= ? ORDER BY at",
+        (tid, at - RECONCILE_SECONDS, at + ECHO_SKEW_SECONDS),
     ).fetchall()
     for row in rows:
         if _dec(row["body_enc"]) == body:
             conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, row["id"]))
-            return True
-    return False
+            return row["status"]
+    return None
 
 
 def get_cursor(source: str) -> Optional[str]:
@@ -401,6 +417,12 @@ def cursor_updated_at(source: str) -> Optional[float]:
     with _db() as conn:
         row = conn.execute("SELECT updated_at FROM msg_cursors WHERE source = ?", (source,)).fetchone()
     return float(row["updated_at"]) if row else None
+
+
+def reset_cursor(source: str) -> None:
+    """Forget a source's cursor: its next poll is a first run (backfill)."""
+    with _db() as conn:
+        conn.execute("DELETE FROM msg_cursors WHERE source = ?", (source,))
 
 
 def set_cursor(source: str, cursor: str) -> None:
@@ -582,7 +604,7 @@ def mark_read(tid: str) -> bool:
         return (
             conn.execute(
                 "UPDATE msg_threads SET last_read_at = MAX(last_read_at,"
-                " COALESCE((SELECT MAX(at) FROM msg_messages WHERE thread_id = ?), 0)) WHERE id = ?",
+                " COALESCE((SELECT MAX(at) FROM msg_messages WHERE thread_id = ? AND from_me = 0), 0)) WHERE id = ?",
                 (tid, tid),
             ).rowcount
             > 0

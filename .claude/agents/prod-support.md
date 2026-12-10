@@ -274,7 +274,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_messages_poll_errors_total` | Counter | source, reason | `timeout\|unreachable\|transport_error\|bad_password\|throttled\|http_3xx\|http_4xx\|http_5xx\|bad_response\|poll_timeout\|error` |
 | `bgw_messages_poll_duration_seconds` | Histogram | source | One poll; budget 80 % of `MESSAGES_POLL_SECONDS` |
 | `bgw_messages_ingested_total` | Counter | source, direction | `in` (others) / `out` (owner, from the iPhone or Mac) |
-| `bgw_messages_skipped_total` | Counter | source, reason | `tapback\|event\|empty\|malformed`: a jump = BlueBubbles' answers changed |
+| `bgw_messages_skipped_total` | Counter | source, reason | `tapback\|event\|empty\|malformed` (a jump = BlueBubbles' answers changed), `old` (late history past retention), `cursor_reset` (Mac database replaced → backfill) |
 | `bgw_messages_sent_total` | Counter | source, result | Light replies (`sent`, `confirmed` = its copy came back, failure codes); pre-seeded (`MessagesSendFailing`) |
 | `bgw_messages_contact_lookups_total` | Counter | source, result | `error` = BlueBubbles lost Contacts: threads show numbers |
 | `bgw_messages_stored` | Gauge | source, kind | Threads / messages (at start and after each prune) |

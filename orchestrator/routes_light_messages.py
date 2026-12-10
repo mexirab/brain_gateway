@@ -238,9 +238,9 @@ async def reply(tid: str, request: Request):
         else:
             # Send the text that was stored the first time, whatever this retry carries.
             stored = await asyncio.to_thread(messages_store.retry_outgoing, tid, client_msg_id)
-            if stored is None:
+            if stored is None:  # another retry won the race: it is on its way
                 _release(device_id, slot)
-                return JSONResponse({"ok": True, **existing}, status_code=202)
+                return JSONResponse({"ok": True, "id": existing["id"], "status": "sending"}, status_code=202)
             row, outgoing = {"id": existing["id"], "status": "sending"}, stored
     except BaseException:
         _release(device_id, slot)

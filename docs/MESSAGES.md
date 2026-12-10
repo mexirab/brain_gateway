@@ -77,6 +77,7 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
 - **Poll** (`jobs_messages.poll_messages`, every `MESSAGES_POLL_SECONDS`): BlueBubbles always sorts its answers by date, while only chat.db's row id grows with arrival. So Jupiter asks for complete row-id windows (`ROWID > a AND ROWID <= a + 100`) and moves its cursor to the highest row id stored. A message that arrives late with an old date (a Mac catching up on a backlog) is never skipped, and a gap of deleted messages is stepped over.
   - Each window is stored and the cursor saved before the next one. A run starts no new window after its soft deadline (60 % of its budget; the hard limit is 80 % of the interval), so a slow Mac or a backlog catches up over several polls without losing what was done.
   - Jupiter refuses an answer with rows outside the window it asked for (`bad_response`): a BlueBubbles that ignored the filter would otherwise pour old history into the store.
+  - History that arrives late (a Mac still syncing iCloud): messages older than `MESSAGES_KEEP_DAYS` aren't stored at all, and ones older than the backfill window are stored as read, so Home never shows hundreds of old "new" messages.
   - Photos and other attachments show as `[attachment]`; nothing is downloaded.
 - **Why polling, not BlueBubbles webhooks:** its webhooks carry no signature, so an inbound endpoint would take anyone on the network at their word. Polling needs no port on Jupiter.
 - **Names:** from the Mac's Contacts (BlueBubbles' contact lookup), cached for a day. A number not in Contacts shows as the number; a contact added later renames the thread within a day.
@@ -101,6 +102,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 | The BlueBubbles password changed | Every poll answers 401 | `MessagesSourceDown`, reason `bad_password`: update `BLUEBUBBLES_PASSWORD` and recreate |
 | A setting refused, the store won't open, or the Light bridge is off | Messages off | `MessagesConfigInvalid`; `[CONFIG]` / `[MESSAGES]` ERROR names it |
 | The Mac's IP changed | Polls fail (`unreachable`) | `MessagesSourceDown`; give the Mac a DHCP reservation or use its tailnet address |
+| The Mac or its Messages database is replaced | Its row ids start again below Jupiter's cursor | Detected within 10 min: one ERROR `cursor … is past the Mac's newest row`, then a fresh 48 h backfill (`bgw_messages_skipped_total{reason="cursor_reset"}`) |
 | SMS (green bubbles) | Reach the Mac only while the iPhone is on and forwards texts to it | — |
 
 ## Known limits
@@ -113,6 +115,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **Plain http on the LAN** unless `BLUEBUBBLES_URL` is the Mac's tailnet address: BlueBubbles has one password for its whole API (read and send), and it crosses the network every 30 s.
 - **A lost phone** with its LIGHT_TOKEN can read 14 days of messages (2FA codes forwarded to the Mac included) and send as you until it's removed: `scripts/light_pair.py --remove <id8>` first (docs/LIGHT_PHONE.md → Rotating the token / losing the phone).
 - **Edits and unsends** made after a message was stored aren't picked up (the store keeps what arrived first).
+- **Messages with no chat** in BlueBubbles' answer (orphans in chat.db) are stepped over. If Messages ever wrote a message's chat link after the message itself and a poll fell in between, that message would be passed for good; Messages is believed to write both at once.
 - **AppleScript escaping** of a reply's text is BlueBubbles' own; Jupiter only removes control characters. Only an approved phone can send.
 
 ## Turning it off

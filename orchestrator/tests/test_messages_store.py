@@ -111,9 +111,9 @@ class TestAtRest:
 class TestIngest:
     def test_dedupe_and_counts(self, msg_store):
         first = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert first == {"new": 3, "incoming": 2, "matched": 0}
+        assert first == {"new": 3, "incoming": 2, "matched": 0, "confirmed": 0, "old": 0}
         again = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert again == {"new": 0, "incoming": 0, "matched": 0}
+        assert again == {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0}
 
     def test_body_capped_and_names_updated(self, msg_store):
         msg_store.ingest("imessage", [_item(1, text="x" * 9000)])
@@ -247,7 +247,7 @@ class TestReplies:
         tid = self._thread(msg_store)
         row, _ = store.add_outgoing(tid, "client-0001", "on my way")
         out = msg_store.ingest("imessage", [_item(9, from_me=True, text="on my way", at=time.time())])
-        assert out == {"new": 0, "incoming": 0, "matched": 1}
+        assert out == {"new": 0, "incoming": 0, "matched": 1, "confirmed": 1, "old": 0}
         assert store.get_outgoing(tid, "client-0001")["status"] == "sent"
         store.set_sent(row["id"], "imessage", "guid-9")  # same key: nothing changes
         assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]
@@ -291,6 +291,34 @@ class TestReplies:
             [_item(2, text="one more thing", at=their_time), _item(3, from_me=True, text="sure", at=time.time())],
         )
         assert store.unread_total() == 1
+
+    def test_open_after_reply_does_not_read_a_message_in_flight(self, msg_store):
+        """Reply, the phone re-opens the thread (POST /read), then the poll brings
+        the other side's message that was already on its way."""
+        tid = self._thread(msg_store)
+        their_time = time.time() - 5
+        store.add_outgoing(tid, "client-0001", "sure")
+        store.mark_read(tid)
+        msg_store.ingest("imessage", [_item(2, text="one more thing", at=their_time)])
+        assert store.unread_total() == 1
+
+    def test_same_words_sent_earlier_from_the_iphone_stay_their_own_row(self, msg_store):
+        tid = self._thread(msg_store)
+        light_time = time.time()
+        store.add_outgoing(tid, "client-0001", "ok")
+        out = msg_store.ingest("imessage", [_item(5, from_me=True, text="ok", at=light_time - 600 + 1)])
+        assert out["matched"] == 0 and out["new"] == 1
+
+    def test_echo_counts_as_confirmed_only_if_not_known_sent(self, msg_store):
+        tid = self._thread(msg_store)
+        store.add_outgoing(tid, "client-0001", "one")
+        row2, _ = store.add_outgoing(tid, "client-0002", "two")
+        store.set_sent(row2["id"], "imessage", None)
+        now = time.time()
+        out = msg_store.ingest(
+            "imessage", [_item(6, from_me=True, text="one", at=now), _item(7, from_me=True, text="two", at=now)]
+        )
+        assert out["matched"] == 2 and out["confirmed"] == 1
 
     def test_echo_of_a_reply_sent_without_guid(self, msg_store):
         tid = self._thread(msg_store)
@@ -346,10 +374,12 @@ class TestOutsideText:
 
 
 class TestRetention:
-    def test_prune(self, msg_store):
+    def test_prune(self, msg_store, monkeypatch):
         old = time.time() - 20 * 86400
+        monkeypatch.setattr(settings, "messages_keep_days", 120)  # ingest keeps them...
         msg_store.ingest("imessage", [_item(1, at=old), _item(2)])
         msg_store.ingest("imessage", [_item(3, ref="iMessage;-;+15550000001", at=time.time() - 100 * 86400)])
+        monkeypatch.setattr(settings, "messages_keep_days", 14)  # ...the prune drops them
         idle = store.thread_id("imessage", "iMessage;-;+15550000001")
         with store._db() as conn:
             conn.execute("UPDATE msg_threads SET created_at = ? WHERE id = ?", (time.time() - 100 * 86400, idle))

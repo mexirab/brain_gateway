@@ -218,6 +218,7 @@ class TestPoll:
     async def test_caught_up_costs_two_queries_and_no_write(self, bb_on):
         store.set_cursor("imessage", "7")
         before = store.cursor_updated_at("imessage")
+        im._last_cursor_check = time.monotonic()  # the 10-minute cursor check isn't due
         fake = FakeBB([_msg(7)])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
@@ -507,7 +508,7 @@ class TestHealth:
 
     async def test_confirmed_replies_counted(self, bb_on):
         before = metric_value(jobs_messages.MESSAGES_SENT_TOTAL, source="imessage", result="confirmed")
-        jobs_messages._count("imessage", {"matched": 2})
+        jobs_messages._count("imessage", {"matched": 3, "confirmed": 2})
         after = metric_value(jobs_messages.MESSAGES_SENT_TOTAL, source="imessage", result="confirmed")
         assert after - before == 2
 
@@ -529,3 +530,82 @@ class TestHealth:
         lib.warning('Run time of job "%s" was missed', jobs_messages.POLL_JOB_NAME)
         lines = [r.getMessage() for r in caplog.records]
         assert len(lines) == 2 and "Weekly backlog review" in lines[0] and "missed" in lines[1]
+
+
+class RacyBB(FakeBB):
+    """A burst lands between an empty window read and the exists-after check."""
+
+    def __init__(self, *a, late=None, **k):
+        super().__init__(*a, **k)
+        self.late = late or []
+
+    def query(self, request):
+        body = json.loads(request.content)
+        resp = super().query(request)
+        window = body.get("where") and "endRowId" in body["where"][0]["args"]
+        if window and self.late and not json.loads(resp.content)["data"]:
+            self.messages.extend(self.late)
+            self.late = []
+        return resp
+
+
+class TestBacklogEdges:
+    async def test_burst_between_two_reads_is_not_stepped_over(self, bb_on):
+        store.set_cursor("imessage", "10")
+        fake = RacyBB([_msg(i) for i in range(1, 11)], late=[_msg(i, text=f"m{i}") for i in range(11, 161)])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+            await _poll()
+        assert store.counts()["imessage"]["messages"] == 150
+        assert store.get_cursor("imessage") == "160"
+
+    async def test_history_older_than_retention_not_stored_newer_stored_read(self, bb_on, monkeypatch):
+        monkeypatch.setattr(settings, "messages_keep_days", 14)
+        store.set_cursor("imessage", "0")
+        fake = FakeBB(
+            [
+                _msg(1, text="ancient", date=int((NOW - 40 * 86400) * 1000)),
+                _msg(2, text="last week", date=int((NOW - 7 * 86400) * 1000), chat="iMessage;-;+15550000002"),
+                _msg(3, text="just now", date=int((NOW - 30) * 1000)),
+            ]
+        )
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            result = await _poll()
+        assert result["old"] == 1 and "ancient" not in _texts()
+        assert store.unread_total() == 1  # "last week" arrived late: stored as read; "just now" is news
+
+    async def test_replaced_database_restarts_with_a_backfill(self, bb_on, caplog):
+        store.set_cursor("imessage", "5000")  # the old Mac's ROWIDs
+        fake = FakeBB([_msg(1, text="on the new Mac", date=int((time.time() + 3600) * 1000))])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+            assert store.get_cursor("imessage") is None
+            await _poll()  # first run again
+        assert store.get_cursor("imessage") == "1"
+        assert any("Messages database was replaced" in r.getMessage() for r in caplog.records)
+
+    async def test_same_database_never_reset(self, bb_on):
+        store.set_cursor("imessage", "7")
+        fake = FakeBB([_msg(5, date=int((NOW - 3600) * 1000)), _msg(7)])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        assert store.get_cursor("imessage") == "7"
+
+    async def test_imessage_and_sms_threads_of_one_number_both_named(self, bb_on):
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(1), _msg(2, chat="SMS;-;+15551230000")])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+            fake.contacts = [{"displayName": "Mom", "phoneNumbers": ["+15551230000"]}]
+            im.reset_for_tests()
+            await _poll()
+        assert [t["name"] for t in store.list_threads()["items"]] == ["Mom", "Mom"]
+
+    def test_reply_and_echo_clean_alike(self):
+        raw = "cafe\u0301 \u202eok\u200b"
+        assert im.clean_outgoing(raw) == store.clean_text("café ok")

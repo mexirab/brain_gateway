@@ -349,6 +349,21 @@ class TestReply:
         r = await post("c-20000001")
         assert r.status_code == 429 and r.json()["error"] == "rate_limited"
 
+    async def test_racing_retries_send_once_and_both_say_sending(self, aphone, monkeypatch):
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-40000000", "x")
+        messages_store.set_failed(row["id"])
+        sends = []
+
+        async def record(*args):
+            sends.append(args)
+
+        monkeypatch.setattr(routes_light_messages, "_send", record)
+        body = {"client_msg_id": "c-40000000", "text": "x"}
+        a, b = await asyncio.gather(*(aphone.post(_reply_url(tid), headers=_h(), json=body) for _ in range(2)))
+        await drain_tasks()
+        assert len(sends) == 1 and a.json()["status"] == b.json()["status"] == "sending"
+
     async def test_concurrent_requests_respect_the_in_flight_cap(self, aphone, monkeypatch):
         tid = _seed(1)
         real_add = messages_store.add_outgoing
