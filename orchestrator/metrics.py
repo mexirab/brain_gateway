@@ -32,6 +32,22 @@ REQUEST_LATENCY = Histogram(
     buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 13.0, 17.0, 22.0, 30.0, 45.0, 60.0, 120.0, 300.0],
 )
 
+# Bodies refused by RequestSizeLimitMiddleware (orchestrator.py), before auth.
+# surface: light (/light/*, published off the tailnet through Funnel) | api (every other route)
+# reason:  length_required (411: chunked/no length where one is needed, or any
+#          Transfer-Encoding on /light/) | too_large (413) | bad_length (400: unparsable Content-Length)
+# Never an alert: anyone on the internet can drive surface="light". No Grafana
+# panel yet (no Light row): query it. surface is the path, not the caller, so
+# LAN/tailnet calls to :8888/light/... count as light too.
+REQUEST_BODY_REFUSED_TOTAL = Counter(
+    "bgw_request_body_refused_total",
+    "Requests refused for their body size or framing, before auth",
+    ["surface", "reason"],
+)
+for _s in ("light", "api"):
+    for _r in ("length_required", "too_large", "bad_length"):
+        REQUEST_BODY_REFUSED_TOTAL.labels(surface=_s, reason=_r)
+
 REQUEST_ERRORS = Counter(
     "bgw_request_errors_total",
     "Total request errors",
@@ -2387,9 +2403,15 @@ LIGHT_DEVICES = Gauge(
     "bgw_light_devices",
     "Approved Light Phone devices with a working push endpoint",
 )
+# Push or not: LightPhoneSilent's gate. A phone LightOS gives no push endpoint
+# (push_state none) still polls /light/v1, so it counts here but not above.
+LIGHT_DEVICES_APPROVED = Gauge(
+    "bgw_light_devices_approved",
+    "Approved Light Phone devices, with or without push",
+)
 LIGHT_LAST_SEEN = Gauge(
     "bgw_light_last_seen_timestamp_seconds",
-    "When an approved Light Phone last called /light/v1 (0 = never since start)",
+    "When an approved Light Phone last called /light/v1 (0 = no approved phone, or bridge off)",
 )
 # result: done (answered in the sync window) | late (answered after it, pushed) |
 #         asleep (brain asleep, wake off: the asleep reply) | asleep_timeout (woken brain

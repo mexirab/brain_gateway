@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 
 from orchestrator import inbox, light_auth, light_chat, light_push, light_shortcuts, routes_light, state_store
 from orchestrator.config import Settings, settings
@@ -367,6 +369,128 @@ class TestDevices:
         _pair()
         (row,) = light_push.list_devices()
         assert "push_endpoint" not in row and row["push_host"] == PUSH_HOST and row["approved"] is True
+
+
+# ===========================================================================
+# Device gauges (LightPhoneSilent's inputs)
+# ===========================================================================
+
+
+def _gauge(name: str) -> float | None:
+    return REGISTRY.get_sample_value(name)
+
+
+def _set_seen(device: str, when: str) -> None:
+    with state_store.get_db() as conn:
+        conn.execute("UPDATE light_devices SET last_seen_at = ? WHERE id = ?", (when, device))
+
+
+class TestDeviceGauges:
+    def test_approved_gauge_ignores_push_state(self, tmp_db, light_on):
+        # The live phone: approved, no push endpoint (LightOS offered none).
+        _pair(endpoint=None)
+        assert _gauge("bgw_light_devices") == 0
+        assert _gauge("bgw_light_devices_approved") == 1
+        assert light_push.has_reachable_device() is False  # delivery still needs push
+
+    def test_approved_gauge_follows_approve_and_remove(self, tmp_db, light_on):
+        light_push.register_device(DEVICE, "", "", PUSH_URL)
+        assert (_gauge("bgw_light_devices_approved"), _gauge("bgw_light_devices")) == (0, 0)  # pending
+        light_push.approve_device(DEVICE)
+        assert (_gauge("bgw_light_devices_approved"), _gauge("bgw_light_devices")) == (1, 1)
+        light_push.clear_push(DEVICE)
+        assert (_gauge("bgw_light_devices_approved"), _gauge("bgw_light_devices")) == (1, 0)
+        light_push.delete_device(DEVICE)
+        assert (_gauge("bgw_light_devices_approved"), _gauge("bgw_light_devices")) == (0, 0)
+
+    def test_gone_wake_keeps_the_phone_approved(self, tmp_db, light_on):
+        _pair()
+        light_push._set_push_result(DEVICE, PUSH_URL, "gone")
+        assert (_gauge("bgw_light_devices_approved"), _gauge("bgw_light_devices")) == (1, 0)
+
+    def test_approval_seeds_last_seen_from_the_table(self, tmp_db, light_on):
+        # A pending phone's calls stamp the row but not the gauge; approving it
+        # must not leave LightPhoneSilent reading "never seen".
+        light_push.register_device(DEVICE, "", "", None)
+        _set_seen(DEVICE, "2026-12-09T08:00:00")
+        light_push.LIGHT_LAST_SEEN.set(0)
+        light_push.approve_device(DEVICE)
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
+
+    def test_last_seen_is_the_newest_approved_phone(self, tmp_db, light_on):
+        _pair(DEVICE, None)
+        _pair(OTHER_DEVICE, None)
+        _set_seen(DEVICE, "2026-12-09T08:00:00")
+        _set_seen(OTHER_DEVICE, "2026-12-09T09:30:00")
+        light_push.init()
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 9, 30).timestamp()
+        # Removing the newest falls back to the other phone; removing both zeroes it.
+        light_push.delete_device(OTHER_DEVICE)
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
+        light_push.delete_device(DEVICE)
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == 0
+        assert _gauge("bgw_light_devices_approved") == 0
+
+    def test_pending_phone_is_not_counted_or_seen(self, tmp_db, light_on):
+        _pair(DEVICE, None)
+        _set_seen(DEVICE, "2026-12-09T08:00:00")
+        light_push.register_device(OTHER_DEVICE, "", "", None)  # pending, seen now
+        assert _gauge("bgw_light_devices_approved") == 1
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
+
+    def test_touch_moves_last_seen_for_approved_only(self, tmp_db, light_on):
+        light_push.register_device(DEVICE, "", "", None)
+        light_push.LIGHT_LAST_SEEN.set(0)
+        light_push.touch(DEVICE)
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == 0
+        light_push.approve_device(DEVICE)
+        light_push.LIGHT_LAST_SEEN.set(0)
+        light_push.touch(DEVICE)
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") > 0
+
+    def test_refresh_failure_never_breaks_the_write_or_the_call(self, tmp_db, light_on, caplog):
+        # An unreadable last_seen_at makes every refresh fail (MAX picks it).
+        _pair(DEVICE, None)
+        _pair(OTHER_DEVICE, None)
+        _set_seen(DEVICE, "not-a-time")
+        assert light_push.touch(OTHER_DEVICE) == "approved"
+        assert light_push.clear_push(OTHER_DEVICE) is True
+        assert "Device gauge refresh failed: ValueError" in caplog.text
+        assert "not-a-time" not in caplog.text  # class only, never the row
+
+    def test_gauges_set_all_or_nothing(self, tmp_db, light_on):
+        # A bad row must not pair approved=1 with a stale last-seen ("silent
+        # for 56 years"): nothing moves until a refresh succeeds. Approving
+        # would move all three (push 0->1, approved 0->1, last-seen 0->t).
+        light_push.register_device(DEVICE, "", "", PUSH_URL)  # pending
+        names = ("bgw_light_devices", "bgw_light_devices_approved", "bgw_light_last_seen_timestamp_seconds")
+        assert [_gauge(n) for n in names] == [0, 0, 0]
+        _set_seen(DEVICE, "not-a-time")
+        light_push.approve_device(DEVICE)
+        assert [_gauge(n) for n in names] == [0, 0, 0]
+
+    def test_failed_startup_seed_heals_on_the_next_call(self, tmp_db, light_on):
+        # A failed init() must not hold the alert's gate at 0 until the next
+        # approval or removal (possibly weeks): the phone's next call fixes it.
+        _pair(endpoint=None)
+        _set_seen(DEVICE, "not-a-time")
+        light_push.LIGHT_DEVICES_APPROVED.set(0)
+        light_push.LIGHT_LAST_SEEN.set(0)
+        light_push.init()
+        assert _gauge("bgw_light_devices_approved") == 0
+        assert light_push.touch(DEVICE) == "approved"  # rewrites last_seen_at
+        assert _gauge("bgw_light_devices_approved") == 1
+        assert abs(_gauge("bgw_light_last_seen_timestamp_seconds") - datetime.now().timestamp()) < 60
+
+    def test_last_seen_comes_from_the_table(self, tmp_db, light_on):
+        # A call never sets "now" on its own: a phone removed while its call
+        # was in flight can't leave a fresh last-seen behind.
+        _pair(DEVICE, None)
+        _pair(OTHER_DEVICE, None)
+        _set_seen(OTHER_DEVICE, "2026-12-09T08:00:00")
+        light_push.delete_device(DEVICE)
+        assert light_push.touch(DEVICE) is None
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
 
 
 # ===========================================================================
@@ -1475,6 +1599,81 @@ class TestVoiceSizeLimits:
         # including the dashboard's /api/light/* admin routes.
         assert size_app.post("/api/chat", content=body()).status_code == 200
         assert size_app.post("/api/light/devices", content=body()).status_code == 200
+
+
+_REFUSED_SERIES = [(s, r) for s in ("light", "api") for r in ("length_required", "too_large", "bad_length")]
+
+
+def _refused(surface: str, reason: str) -> float | None:
+    return REGISTRY.get_sample_value("bgw_request_body_refused_total", {"surface": surface, "reason": reason})
+
+
+class TestBodyRefusedCounter:
+    """bgw_request_body_refused_total{surface, reason}: one count per refusal,
+    by surface. Never alerted on (refusals happen before auth)."""
+
+    @pytest.fixture
+    def size_app(self, light_on, monkeypatch):
+        import orchestrator.orchestrator as orch
+
+        monkeypatch.setattr(orch, "MAX_BODY_SIZE", 1000)
+        app = FastAPI()
+        app.add_middleware(orch.RequestSizeLimitMiddleware)
+
+        @app.api_route("/{rest:path}", methods=["GET", "POST", "PUT"])
+        async def served(rest: str):
+            return {"ok": True}
+
+        return TestClient(app)
+
+    def test_series_are_preseeded(self):
+        assert [k for k in _REFUSED_SERIES if _refused(*k) is None] == []
+
+    @pytest.mark.parametrize(
+        "method,path,kwargs,status,surface,reason",
+        [
+            pytest.param(
+                "POST", "/light/v1/chat", {"content": b"x" * (16 * 1024 + 1)}, 413, "light", "too_large", id="light-413"
+            ),
+            pytest.param(
+                "POST",
+                "/light/v1/chat",
+                {"content": b"{}", "headers": {"Transfer-Encoding": "chunked"}},
+                411,
+                "light",
+                "length_required",
+                id="light-411",
+            ),
+            pytest.param(
+                "PUT",
+                "/light/v1/x",
+                {"headers": {"content-length": "12abc"}},
+                400,
+                "light",
+                "bad_length",
+                id="light-400",
+            ),
+            pytest.param("POST", "/api/chat", {"content": b"x" * 1001}, 413, "api", "too_large", id="api-413"),
+            pytest.param(
+                "POST", "/api/pantry/scan", {"content": iter([b"x"])}, 411, "api", "length_required", id="api-411"
+            ),
+            pytest.param(
+                "PUT", "/api/x", {"headers": {"content-length": "12abc"}}, 400, "api", "bad_length", id="api-400"
+            ),
+        ],
+    )
+    def test_each_refusal_counts_once_on_its_series(self, size_app, method, path, kwargs, status, surface, reason):
+        before = {k: _refused(*k) for k in _REFUSED_SERIES}
+        assert size_app.request(method, path, **kwargs).status_code == status
+        after = {k: _refused(*k) for k in before}
+        assert {k: after[k] - before[k] for k in before if after[k] != before[k]} == {(surface, reason): 1}
+
+    def test_passing_requests_count_nothing(self, size_app):
+        before = {k: _refused(*k) for k in _REFUSED_SERIES}
+        assert size_app.post("/light/v1/chat", json={}).status_code == 200
+        assert size_app.get("/light/v1/status").status_code == 200
+        assert size_app.post("/api/chat", json={"m": 1}).status_code == 200
+        assert {k: _refused(*k) for k in before} == before
 
 
 class TestVoiceRoutes:
