@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: see what Jess made (2026-12-10)
+
+Branch `feat/light-media`. The phone side is the next Jess app version (jess-light).
+
+### Why
+A picture, video or song Jess made reached the Light Phone only as a "Your picture is ready" card with Dismiss: it could be seen only on the dashboard. The phone can now open them.
+
+### Added
+- **`/light/v1/media`** (list), **`/light/v1/media/{id}`** (a picture as a ≤ 1080 px JPEG re-encoded with nothing but pixels; a video as the stored MP4) and **`/light/v1/music/{id}`** (the stored MP3) in `orchestrator/routes_light_media.py`, logic in `orchestrator/light_media.py`. A file is served only for its own done row (`<id>.<ext>` with its kind's extension, never a symlink); `private, no-store` + `nosniff`; no prompts anywhere.
+- **`media: {type, id}`** on finished `media` / `music` cards in `/light/v1/sync` and `/light/v1/inbox`; **`features.media`** in `POST /light/v1/device`.
+- **`LIGHT_MEDIA_ENABLED`** (default `true`; a typo reads as off). Pictures and videos also need `COMFYUI_ENABLED`, songs `MUSIC_ENABLED`.
+- Hardening from review: one `Range` at most (several → 416 before Starlette's O(n²) parse), videos and songs over 48 MB aren't sent, a damaged stored picture is a counted 404, and a card whose file can't be checked goes out without `media` instead of failing `/sync`.
+- **`bgw_light_media_served_total{type,result}`**, pre-seeded (`monitoring/README.md` → Light Phone bridge).
+- `media_maker.list_done()` and `music_maker.list_done()`: the newest done rows.
+
+### Changed
+- **`music_maker.stored_song()`**: the song-file check moved out of `routes_music.py` (unchanged), so `/api/music` and the phone share it.
+- **`docs/LIGHT_PHONE.md`**: What Jess made, and a known limit: every approved device (tool devices too) can fetch everything Jess made in the last week, from any channel.
+
+### Upgrade
+Nothing on Jupiter: CI deploys it and the feature is on by default. Install the Jess app version that has the viewer (jess-light README → Install).
+
+---
+
 ## [Unreleased] — Find my Light Phone: "Jess, ring my phone" (2026-12-10)
 
 Branch `feat/light-ring`.

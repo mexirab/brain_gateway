@@ -2601,3 +2601,27 @@ MESSAGES_CONFIG_PROBLEMS = Gauge(
     "bgw_messages_config_problems",
     "Messages were asked for but can't run: a refused setting, or a store that didn't come up",
 )
+
+# What Jess made, fetched by a Light Phone (routes_light_media.py).
+# type: list (GET /light/v1/media) | media (a picture/video request before its kind
+#       is known: bad_id, not_found, feature_off) | picture | video | song |
+#       card (the media field of a /sync or /inbox card)
+# result: ok (sending started) | bad_id | not_found | feature_off |
+#         error (a stored picture didn't re-encode; the list or a card lookup failed) |
+#         bad_range (a Range header with several ranges or over 64 chars: 416) |
+#         too_big (a file over light_media.MAX_SEND_BYTES)
+LIGHT_MEDIA_SERVED_TOTAL = Counter(
+    "bgw_light_media_served_total",
+    "Pictures, videos and songs (and the list of them) sent to a Light Phone",
+    ["type", "result"],
+)
+for _t, _results in (
+    ("list", ("ok", "feature_off", "error")),
+    ("media", ("bad_id", "not_found", "feature_off")),
+    ("picture", ("ok", "error")),
+    ("video", ("ok", "bad_range", "too_big")),
+    ("song", ("ok", "bad_id", "not_found", "feature_off", "bad_range", "too_big")),
+    ("card", ("error",)),
+):
+    for _r in _results:
+        LIGHT_MEDIA_SERVED_TOTAL.labels(type=_t, result=_r)

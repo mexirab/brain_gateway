@@ -643,6 +643,10 @@ class Settings(BaseSettings):
     light_voice_enabled: bool = True
     light_voice_max_seconds: int = 30  # longest clip the phone may send (also sizes the body cap)
     light_voice_stt_wait_seconds: int = 240  # wait for STT after waking Helios (cold wake measured ~121 s)
+    # What Jess made (light_media.py): the phone views finished pictures and videos
+    # (COMFYUI_ENABLED) and plays songs (MUSIC_ENABLED). Files stay on Jupiter;
+    # the phone downloads one while it is open and deletes it after.
+    light_media_enabled: bool = True
 
     # -- Messages on the Light Phone (Phase 2: messages_store.py, imessage_source.py,
     # jobs_messages.py, routes_light_messages.py; docs/MESSAGES.md) -------------
@@ -1304,6 +1308,25 @@ class Settings(BaseSettings):
             return float(text)
         except ValueError:
             return -1.0
+
+    @field_validator("light_media_enabled", mode="before")
+    @classmethod
+    def _light_media_enabled_parse(cls, v):
+        """It decides what goes out through Funnel: a typo
+        (`LIGHT_MEDIA_ENABLED=flase`) reads as off, with an ERROR line, and
+        never stops the orchestrator. Empty = unset = on (the default)."""
+        if isinstance(v, bool) or v is None:
+            return True if v is None else v
+        text = str(v).strip().lower()
+        if text in ("", "1", "true", "yes", "on"):
+            return True
+        if text not in ("0", "false", "no", "off"):
+            import logging
+
+            logging.getLogger(__name__).error(
+                "[CONFIG] LIGHT_MEDIA_ENABLED is not true/false; the phone can't open what Jess made."
+            )
+        return False
 
     @field_validator("music_enabled", mode="before")
     @classmethod

@@ -95,6 +95,7 @@ from orchestrator.routes_config import router as config_router
 # Light Phone bridge (/light/v1/* for the phone, /api/light/* for the owner)
 from orchestrator.routes_light import admin_router as light_admin_router
 from orchestrator.routes_light import router as light_router
+from orchestrator.routes_light_media import router as light_media_router
 from orchestrator.routes_light_messages import admin_router as messages_admin_router
 from orchestrator.routes_light_messages import router as messages_router
 from orchestrator.routes_light_shopping import router as light_shopping_router
@@ -448,6 +449,7 @@ app.include_router(setup_router)
 # off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
 app.include_router(light_router)
 app.include_router(light_shopping_router)
+app.include_router(light_media_router)
 app.include_router(light_admin_router)
 # Messages on the Light Phone (/light/v1/messages/*, same auth as the bridge;
 # /api/messages/status for the owner). 404 feature_off while MESSAGES_ENABLED is off.

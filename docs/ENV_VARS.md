@@ -586,6 +586,7 @@ At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_A
 | `LIGHT_VOICE_ENABLED` | `true` | Tap-to-talk and spoken replies (`light_voice.py`). Advertised only when `STT_URL` and a TTS backend (`TTS_URL`) are set; a sleeping Helios is woken only with `HELIOS_WAKE_ENABLED`. |
 | `LIGHT_VOICE_MAX_SECONDS` | `30` | Longest clip the phone may send (3–30). Also sizes the orchestrator's body cap for `POST /light/v1/voice/turn` (16 kHz × 2 bytes × seconds + 4 KB); Caddy's 1 MB is fixed and covers 30 s. |
 | `LIGHT_VOICE_STT_WAIT_SECONDS` | `240` | How long a voice turn waits for STT after waking Helios (10–600). A cold wake measured ~121 s to STT. |
+| `LIGHT_MEDIA_ENABLED` | `true` | The phone opens the pictures, videos and songs Jess made (`GET /light/v1/media*`, `/light/v1/music/{id}`, the `media` field on cards). Pictures and videos also need `COMFYUI_ENABLED`, songs `MUSIC_ENABLED`. A value that isn't true/false reads as off (ERROR line), never stopping the orchestrator. `docs/LIGHT_PHONE.md` → What Jess made. |
 
 Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 

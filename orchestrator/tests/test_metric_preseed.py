@@ -56,6 +56,12 @@ PRESEEDED = (
         for s in ("light", "api")
         for r in ("length_required", "too_large", "bad_length")
     ),
+    # Light Phone media failures: the first one after a restart must be visible.
+    ("bgw_light_media_served_total", {"type": "picture", "result": "error"}),
+    ("bgw_light_media_served_total", {"type": "card", "result": "error"}),
+    ("bgw_light_media_served_total", {"type": "list", "result": "error"}),
+    ("bgw_light_media_served_total", {"type": "media", "result": "not_found"}),
+    ("bgw_light_media_served_total", {"type": "song", "result": "not_found"}),
     # Gauges, set at startup (light_auth.start_bridge): both exist at 0 before it.
     ("bgw_light_enabled", {"state": "configured"}),
     ("bgw_light_enabled", {"state": "effective"}),

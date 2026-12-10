@@ -4,6 +4,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - chat with Jess, by typing or by voice (tap to talk; Jess answers out loud);
 - see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
 - see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
+- open the pictures, videos and songs Jess made (see [What Jess made](#what-jess-made));
 - set and cancel reminders;
 - run a few Home Assistant shortcuts;
 - read and answer messages (iMessage now; Signal and WhatsApp later), once `MESSAGES_ENABLED` is on: `docs/MESSAGES.md`.
@@ -182,6 +183,16 @@ Tap to talk on the phone; the phone detects silence, uploads the clip, and plays
 - Failures end the job with `stt_down`, `tts_down`, `brain_error`, `busy` or `rate_limited` and a short message for the phone. One `[LIGHT] Voice job <id8> … ended <result> (<reason>)` line per job.
 - A cold Helios wake makes the first voice turn take ~2-3 minutes (STT ~2 min after the plug, the brain ~30 s later).
 
+## What Jess made
+
+`routes_light_media.py` + `light_media.py` (its docstring is the spec). Needs `LIGHT_MEDIA_ENABLED` (default on; a typo reads as off). Pictures and videos also need `COMFYUI_ENABLED`, songs `MUSIC_ENABLED`: a kind that's off is neither listed nor served (with music off its files aren't pruned either). `features.media` tells the phone either kind is on.
+- **Cards:** a finished picture, video or song card on `/sync` and `/inbox` carries `media: {type, id}` while its file is still on Jupiter. The phone shows **View** / **Play** on it; **GOT IT** in the viewer dismisses the card.
+- **`GET /light/v1/media`:** the last 20 pictures, videos and songs whose files still exist (kept `COMFYUI_KEEP_DAYS` / `MUSIC_KEEP_DAYS`, 7 by default), newest first. Ids, types and times only: the rows keep no prompts.
+- **`GET /light/v1/media/{id}`:** a picture as a JPEG re-encoded for the phone (≤ 1080 px, nothing but pixels; the stored PNG is ~3 MB) or a video as the stored MP4 (~5 MB, no ffmpeg in the image). **`GET /light/v1/music/{id}`:** the stored MP3.
+- A file is served only for its own done row, as `<id>.<ext>` with its kind's extension, never through a symlink. Everything goes out `private, no-store` + `nosniff`, like `/api/media`.
+- The phone streams the file into its own storage while the viewer is open and deletes it on close. It gives up after 90 s (~56 KB/s for a 5 MB video); the edge puts no size or time cap on responses. A video or song over 48 MB isn't sent (`too_big`); one `Range` (a seek) is served, several are refused (416) before Starlette parses them.
+- A card whose file can't be checked (an unreadable media dir) goes out without `media`: the sync never fails for it (`bgw_light_media_served_total{type="card",result="error"}`, WARNING `[LIGHT] Card media lookup failed: <Class>`).
+
 ## Chat behaviour
 
 - A turn is a RAM job.
@@ -223,7 +234,7 @@ LightOS gives tools no push and no location, so "find" means "ring" (`light_ring
 
 ## Monitoring
 
-Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`.
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`. What Jess made: `bgw_light_media_served_total{type,result}`.
 
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
@@ -239,6 +250,7 @@ Caddy logs only to `docker logs light-edge`.
 
 - **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat. That includes every tool device.
+- **Everything Jess made, from any channel.** Any approved device (the Shopping tool too) can fetch every picture, video and song of the last week, dashboard-made ones included. The picture model is uncensored, so a picture can be adult content; it shows only when opened, and nothing stays on the phone or in a cache.
 - **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
