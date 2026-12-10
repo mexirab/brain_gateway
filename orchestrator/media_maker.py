@@ -860,6 +860,19 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def list_done(limit: int = 20) -> List[Dict[str, Any]]:
+    """The newest finished jobs, newest first: ``id, kind, created_at, file``
+    (never the prompt: media_jobs doesn't keep one). Rows only: a caller that
+    serves the file checks it is still there (pruned after comfyui_keep_days)."""
+    limit = max(1, min(int(limit), 100))
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, created_at, file FROM media_jobs WHERE status = 'done' ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def _close_job(job_id: str, status: str, file: Optional[str] = None, error: Optional[str] = None) -> bool:
     """queued → done/failed. False if the row was already closed."""
     with get_db() as conn:

@@ -415,6 +415,33 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def stored_song(music_id: str) -> Optional[Path]:
+    """This id's own ``<id>.mp3`` for a done row: never another row's file,
+    never a symlink (a file planted in MUSIC_DIR can't point outside it).
+    None when not done, failed or pruned. Blocking: call in a thread. Used by
+    /api/music and /light/v1/music."""
+    job = get_job(music_id)
+    if not job or job.get("status") != "done" or job.get("file") != f"{music_id}.mp3":
+        return None
+    path = music_path(job["file"])
+    if path is None or path.is_symlink() or not path.is_file():
+        return None
+    return path
+
+
+def list_done(limit: int = 20) -> List[Dict[str, Any]]:
+    """The newest finished songs, newest first: ``id, created_at, file``
+    (music_jobs keeps no style or lyrics). Rows only: check the file with
+    stored_song() before serving it."""
+    limit = max(1, min(int(limit), 100))
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, created_at, file FROM music_jobs WHERE status = 'done' ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def _close_job(job_id: str, status: str, file: Optional[str] = None, error: Optional[str] = None) -> bool:
     """queued → done/failed. False if the row was already closed."""
     if error is not None and not _ERR_CODE_RE.match(error):

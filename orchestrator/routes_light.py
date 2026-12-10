@@ -38,9 +38,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
-from orchestrator import inbox, light_auth, light_chat, light_push, light_ring, light_shortcuts
+from orchestrator import inbox, light_auth, light_chat, light_media, light_push, light_ring, light_shortcuts
 from orchestrator.config import settings
-from orchestrator.metrics import LIGHT_RING_EVENTS_TOTAL
+from orchestrator.metrics import LIGHT_MEDIA_SERVED_TOTAL, LIGHT_RING_EVENTS_TOTAL
 from orchestrator.request_body import read_capped as _read_capped
 
 logger = logging.getLogger(__name__)
@@ -112,14 +112,37 @@ def _visible(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [i for i in items if not (i["kind"] == "message" and i.get("ref") in _HIDDEN_MESSAGE_REFS)]
 
 
+def _open_cards() -> List[Dict[str, Any]]:
+    """The cards the phone gets (blocking: call in a thread). A finished
+    picture, video or song carries ``_media`` (``light_media.card_media``)
+    while its file is still there and features.media is on."""
+    items = _visible(inbox.list_pending())
+    if light_media.enabled():
+        for item in items:
+            if item["kind"] not in ("media", "music"):
+                continue
+            try:
+                item["_media"] = light_media.card_media(item["kind"], item.get("ref"))
+            except Exception as e:  # noqa: BLE001 — an extra field must never break the phone's sync
+                # (an unreadable media dir: EACCES, EIO). The card goes out without it.
+                LIGHT_MEDIA_SERVED_TOTAL.labels(type="card", result="error").inc()
+                logger.warning("[LIGHT] Card media lookup failed: %s", type(e).__name__)
+    return items
+
+
 def _card(item: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+    card = {
         "id": item["id"],
         "kind": item["kind"],
         "text": item["text"],
         "created_at": item["created_at"],
         "actions": _ACTIONS.get(item["kind"], ["dismiss"]),
     }
+    # {"type": "picture"|"video"|"song", "id": …}: GET /light/v1/media/{id} or
+    # /light/v1/music/{id}. Older phones ignore it.
+    if item.get("_media"):
+        card["media"] = item["_media"]
+    return card
 
 
 def _banner(cards: List[Dict[str, Any]], replies: int) -> Optional[Dict[str, str]]:
@@ -190,6 +213,8 @@ async def register_device(request: Request):
             "shopping": True,
             # Find my phone (light_ring): the Jess app rings when /sync carries "ring".
             "ring": True,
+            # What Jess made: pictures, videos, songs (routes_light_media).
+            "media": light_media.enabled(),
         },
     }
     if outcome["push_error"]:
@@ -340,7 +365,7 @@ async def sync(request: Request, ack: str = ""):
     ids = [j for j in ack.split(",")[:20] if _JOB_ID_RE.fullmatch(j)]
     if ids:
         light_chat.ack(device_id, ids)
-    items = _visible(await asyncio.to_thread(inbox.list_pending))
+    items = await asyncio.to_thread(_open_cards)
     replies = light_chat.unacked_replies(device_id)
     answer: Dict[str, Any] = {
         "ok": True,
@@ -411,7 +436,7 @@ async def ring_found(request: Request):
 async def list_cards(request: Request):
     if err := await _paired(request):
         return err
-    items = _visible(await asyncio.to_thread(inbox.list_pending))
+    items = await asyncio.to_thread(_open_cards)
     return JSONResponse({"ok": True, "items": [_card(i) for i in items]})
 
 
