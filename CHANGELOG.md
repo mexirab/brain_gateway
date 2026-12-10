@@ -4,6 +4,18 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — HA call_service: full-match id / service check (2026-11-25)
+
+### Security
+- `HomeAssistantClient.call_service` checked the entity id and service with `re.match(r"^...$")`. Python's `$` also matches before a trailing newline, so `"light.kitchen\n"` / `"turn_on\n"` passed, and there was no length bound. It now uses `isinstance` + `fullmatch` on `ha_guard.ENTITY_ID_RE` / `SERVICE_RE` (made public). Chat, fast path and `/api/ha/command` were already covered by `ha_guard.check_ha_call`; internal callers (routine `ha_action`, wind-down scenes, ambient LED, focus audio, whose speaker `start_focus` lets the model pick) have only this check. Not exploitable before (httpx refuses a newline in the URL; HA strips one from the body's entity id): defence in depth.
+- The domain part of `ENTITY_ID_RE` is now bounded (`{1,64}`), for the guard too. A non-string id is refused instead of raising `TypeError`. The refusal no longer echoes the value (the message goes back to the model; logs use `result.reason`, `invalid entity_id` / `invalid service`).
+- `config.py`: the Helios plug id check uses the same pattern with `fullmatch`.
+
+### Tests
+- `test_ha_guard.py`: `TestCallServiceFormat` (real client over a MockTransport, refused calls make no HTTP request), `TestHeliosPlugIdFormat`, new `TestCheckHaCall` rows.
+
+---
+
 ## [Unreleased] — Write-tool gate: a meds-list or project change needs words that state it (2026-12-05)
 
 Branch `fix/meds-list-gate`. Closes the MEDIUM the security review of #210 deferred, and a HIGH the review of this branch found on main.
