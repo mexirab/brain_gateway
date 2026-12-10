@@ -89,7 +89,8 @@ counts as a write):
 - speaks, pushes or silences later: ``set_reminder``, ``cancel_reminder``,
   ``create_calendar_event``, ``sleep_mode`` on, ``selfcare_log`` / ``log_meal``
   logging and ``routine_action`` done (a fake "meds taken" stops the meds
-  nudge), ``helios_power`` sleep (a hard power cut of the brain's box);
+  nudge), ``helios_power`` sleep (a hard power cut of the brain's box),
+  ``find_phone`` ring (the Light Phone rings at alarm volume later);
 - makes something that arrives later with a push: ``make_media`` (a picture
   or video), ``make_music`` (a song);
 - lists and records: ``shopping_list``, ``add_task`` / ``complete_task`` /
@@ -108,7 +109,7 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
 - **request**: the message asks for that kind of change. Each tool needs one
   of its families (memory, reminder, calendar, meds/projects, selfcare,
   do-not-disturb, list, task, kitchen, sheet, focus, bookmark, routine,
-  Helios, workout, media); ``brain_dump`` needs one per item, from where
+  Helios, workout, media, phone); ``brain_dump`` needs one per item, from where
   ``brain_dump_manager.destination`` will send it (a reminder — category
   reminder, or a task / errand due now or today → reminder; the backlog →
   task, errands also list; anything else → memory), or the words "brain
@@ -510,6 +511,7 @@ HELIOS = "helios"
 WORKOUT = "workout"
 MEDIA = "media"
 MUSIC = "music"
+PHONE = "phone"
 
 
 @dataclass(frozen=True)
@@ -586,6 +588,8 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     "log_meal": GatedTool(_fs(SELFCARE), _fs("today"), _fs("log")),
     "routine_action": GatedTool(_fs(ROUTINE, SELFCARE), _fs("skip", "pause", "resume", "stop", "status"), _fs("done")),
     "helios_power": GatedTool(_fs(HELIOS), _fs("wake", "status"), _fs("sleep")),
+    # Rings later, at alarm volume: no outside text may start it. Stop stays open.
+    "find_phone": GatedTool(_fs(PHONE), _fs("status", "stop"), _fs("ring")),
     "shopping_list": GatedTool(_fs(LIST), _fs("list"), _fs("add", "remove", "check", "uncheck", "clear_checked")),
     "add_task": GatedTool(_fs(TASK)),
     "complete_task": GatedTool(_fs(TASK)),
@@ -2298,6 +2302,17 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
         r"(?: (?!(?:alarms?|timers?|ringtones?|playlists?|reminders?|wake)\b)\w+){0,3} (?:to|into) (?:a |an )?"
         r"(?:music|song|tune|melody|jingle|lullaby|rap)" + _MUSIC_NOT_A_SONG,
     ),
+    # Finding the user's own phone in so many words; phrases only ("the phone
+    # bill", "call me on my phone" ask for nothing). Word strings: "where's"
+    # reads "where s".
+    PHONE: _rx(
+        r"(?:ring|ping|buzz) (?:my|the) (?:light )?phone",
+        r"make (?:my|the) (?:light )?phone (?:ring|buzz|beep)",
+        r"(?:find|locate) (?:my|the) (?:light )?phone",
+        r"where (?:s|is) (?:my|the) (?:light )?phone",
+        r"lost (?:my|the) (?:light )?phone",
+        r"(?:can ?t|cannot|can not) find (?:my|the) (?:light )?phone",
+    ),
 }
 
 # Family verbs that are often nouns: they count unless a determiner comes
@@ -2314,6 +2329,7 @@ _ASK_STANDALONE: Dict[str, re.Pattern] = {
     REMINDER: _rx(r"remind\w*"),
     SELFCARE: _rx(r"(?:log|track) (?:that|this|it|them)"),
     TASK: _rx(r"mark (?:it|that|this|them) (?:as )?(?:done|complete|completed|finished)"),
+    PHONE: _rx(r"(?:ring|ping|buzz) (?:it|your (?:light )?phone)", r"make (?:it|your (?:light )?phone) ring"),
 }
 
 # Doing a picture or video over: Jess offers it right after one she made,
@@ -2442,6 +2458,7 @@ _FAMILY_WRITE_VERBS: Dict[str, FrozenSet[str]] = {
     # None: only the MEDIA / MUSIC phrases count (see _FAMILY_PHRASES).
     MEDIA: frozenset(),
     MUSIC: frozenset(),
+    PHONE: frozenset(),  # phrases only
 }
 _DETERMINERS = _terms(
     "a an the my your our his her their its this that these those any some every each new last latest recent one"
@@ -2495,6 +2512,9 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
         # its own noun anyway.
         "song songs tune tunes jingle jingles melody melodies lullaby lullabies ballad ballads soundtrack serenade"
     ),
+    # None: "phone" is everyone's noun ("add a phone charger to the list"); the
+    # PHONE phrases name the phone themselves.
+    PHONE: frozenset(),
 }
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {
     DND: ("do not disturb", "sleep mode", "quiet mode"),

@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
 from orchestrator import calculator, shared
@@ -2033,6 +2033,100 @@ async def _reg_voice_style(arguments: dict) -> str:
     if override:
         return f"Current voice style: {override['style']} (set by you, ongoing)."
     return "No voice style override — I'm using the automatic tone for each situation (editable in Settings → Voice Style)."
+
+
+def _ago(minutes: Optional[int]) -> str:
+    if not isinstance(minutes, int):
+        return "a while ago"
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    hours = minutes // 60
+    return f"about {hours} hour{'s' if hours != 1 else ''} ago"
+
+
+@register_tool("find_phone")
+async def _reg_find_phone(arguments: dict) -> str:
+    """Find my Light Phone (light_ring.py): ring it at its next check-in,
+    report whether it rang / was found, or cancel. No location exists, so the
+    replies never say where it is. Hidden unless the Light bridge serves."""
+    from orchestrator import light_ring
+    from orchestrator.config import settings as _settings
+
+    if not _settings.light_enabled:
+        return "The Light Phone bridge is off, so I can't reach your Light Phone."
+    no_phone = "There's no Light Phone paired with me, so I can't ring it."
+    too_old = (
+        "it didn't say it was ringing, so its Jess app may be too old to ring (it needs the version with "
+        "Find my phone)."
+    )
+    hours = light_ring.RING_MINUTES // 60
+    action = str(arguments.get("action") or "status").strip().lower()
+
+    if action == "stop":
+        before = await asyncio.to_thread(light_ring.status)
+        if not await asyncio.to_thread(light_ring.stop):
+            return "Your Light Phone isn't set to ring right now."
+        if before.get("state") == "rang":
+            return (
+                "I've cancelled the ring, but your Light Phone already rang: the sound stops on its own "
+                "after two minutes, and tapping Found it clears the screen."
+            )
+        return "Okay, I've cancelled the ring."
+
+    if action == "ring":
+        if not await asyncio.to_thread(light_ring.has_phone):
+            return no_phone
+        await asyncio.to_thread(light_ring.request, "tool")
+        status = await asyncio.to_thread(light_ring.status)
+        seen = status.get("last_seen_minutes")
+        if seen is None:
+            when = "the next time it checks in with me (about every 15 minutes)"
+        elif seen > 2 * light_ring.POLL_MINUTES:
+            when = (
+                f"as soon as it checks in again. It last checked in {_ago(seen)}, so it may be off, "
+                f"flat, out of signal or just asleep; I'll keep trying for {hours} hours"
+            )
+        elif seen >= light_ring.POLL_MINUTES:
+            when = f"when it next checks in: it last did {_ago(seen)}, so it's a little overdue"
+        else:
+            eta = max(1, status.get("eta_minutes") or 1)
+            when = f"within about {eta} minute{'s' if eta != 1 else ''}: it last checked in {_ago(seen)}"
+        return (
+            f"I've asked your Light Phone to ring. It will ring {when}, for two minutes. "
+            "Tap Found it on the phone to stop it."
+        )
+
+    status = await asyncio.to_thread(light_ring.status)
+    if not status.get("has_phone"):
+        return no_phone
+    state = status.get("state")
+    seen = f" It last checked in with me {_ago(status.get('last_seen_minutes'))}."
+    if status.get("last_seen_minutes") is None:
+        seen = ""
+    if state == "found":
+        return f"You tapped Found it on your Light Phone {_ago(status.get('found_minutes_ago'))}."
+    if state == "rang" and status.get("sounding"):
+        return "Your Light Phone is ringing right now."
+    if state == "rang":
+        return (
+            f"Your Light Phone rang {_ago(status.get('rang_minutes_ago'))} for two minutes and is "
+            "showing Found it on its screen. Ask me to ring it again if you still can't find it."
+        )
+    if state == "sent":
+        return f"Your Light Phone got the ring request {_ago(status.get('sent_minutes_ago'))}, but {too_old}"
+    if state == "waiting":
+        return f"Your Light Phone hasn't checked in since you asked, so it hasn't rung yet.{seen}"
+    if state == "stopped":
+        return f"The last ring was cancelled.{seen}"
+    if state == "expired":
+        return (
+            f"The last ring request ran out after {hours} hours without Found it being tapped.{seen} "
+            "If the phone is really lost, remove it from Jess and change its token (docs/LIGHT_PHONE.md, "
+            "losing the phone)."
+        )
+    return f"Your Light Phone isn't set to ring.{seen}"
 
 
 @register_tool("helios_power")

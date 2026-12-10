@@ -143,6 +143,11 @@ REQUESTS = [
     ("workout_setup", "push my bench up to 185"),
     ("modify_workout", "push up my workout to 4pm"),
     ("log_set", "squats 3x10"),
+    ("find_phone", "ring my phone"),
+    ("find_phone", "where's my phone?"),
+    ("find_phone", "I lost my Light Phone, can you find it?"),
+    ("find_phone", "I can't find my phone"),
+    ("find_phone", "make the phone ring please"),
 ]
 
 
@@ -187,6 +192,9 @@ NOT_REQUESTS = [
     ("start_focus", "what's on my calendar?"),
     ("routine_action", "what's the weather?"),
     ("helios_power", "check the system logs"),
+    ("find_phone", "what's in the email about my phone bill?"),
+    ("find_phone", "call me on my phone if it's urgent"),
+    ("find_phone", "add a phone charger to the list"),
     ("log_set", "what's the weather like for a run?"),
     # A move counts only next to a count or a duration.
     ("log_set", "is a 30 day plank challenge worth it?"),
@@ -317,6 +325,7 @@ def test_yes_counts_only_after_jess_asks_about_that_change(tool, assistant, user
         ("complete_task", "Shall I mark it done?"),
         ("sleep_mode", "Want me to turn on do not disturb?"),
         ("create_calendar_event", "The concert is on Friday. Should I book it?"),
+        ("find_phone", "It last checked in 3 minutes ago. Want me to ring your phone?"),
     ],
 )
 def test_offers_name_their_family(tool, offer):

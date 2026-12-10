@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Dict, List
 
 from orchestrator import shared
+from orchestrator.config import settings
 from orchestrator.exercises_seed import EXERCISE_EQUIPMENT, MUSCLES
 from orchestrator.ha_guard import HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.ha_integration import Entity
@@ -1094,6 +1095,32 @@ STATIC_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "find_phone",
+            "description": (
+                "Find the user's Light Phone by making it ring. Use this when the user says "
+                "'ring my phone', 'find my phone', 'where's my phone?', 'I lost my phone', "
+                "'make my phone ring', 'stop ringing my phone' or 'did my phone ring?'. "
+                "action=ring makes it ring loudly at its next check-in with Jess (up to about "
+                "15 minutes; the result says roughly when). There is no location: never guess "
+                "where the phone is. action=status = has it been found / is it ringing; "
+                "action=stop cancels a ring."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["ring", "status", "stop"],
+                        "description": "ring = make it ring, status = ring state and last check-in, stop = cancel",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "shopping_list",
             "description": "Manage the user's shopping/grocery list. ALWAYS call this when the user says 'add X to my shopping list', 'add X to my grocery list', 'what's on my list', 'remove X from my list', or 'clear checked items'. Supports multiple named lists (grocery, shopping, hardware, etc.).",
             "parameters": {
@@ -1852,6 +1879,10 @@ MEDIA_TOOL_NAMES: frozenset[str] = frozenset({"make_media"})
 # on incomplete config); the handler stays registered and self-gates.
 MUSIC_TOOL_NAMES: frozenset[str] = frozenset({"make_music"})
 
+# Find my phone (light_ring.py) — hidden unless the Light Phone bridge serves
+# (settings.light_enabled is its effective state); the handler self-gates too.
+LIGHT_TOOL_NAMES: frozenset[str] = frozenset({"find_phone"})
+
 # Assembled tool-list cache. Rebuilt only when the HA tool cache refreshes
 # (every ~5 min) or a feature flag flips — get_all_tools/get_voice_tools are
 # called on every LLM round, including tool-continuation rounds. The cache key
@@ -1877,6 +1908,7 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
         getattr(shared, "COMFYUI_ENABLED", False),
         getattr(shared, "MUSIC_ENABLED", False),
+        settings.light_enabled,
     )
     if key != _tools_cache_key:
         static = STATIC_TOOLS
@@ -1900,6 +1932,8 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in MEDIA_TOOL_NAMES]
         if not getattr(shared, "MUSIC_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in MUSIC_TOOL_NAMES]
+        if not settings.light_enabled:
+            static = [t for t in static if t.get("function", {}).get("name") not in LIGHT_TOOL_NAMES]
         tools = [ha_tool] + static
         if shared.EXPERT_ENABLED and shared.JESS_ADVANCED:
             tools.append(_EXPERT_TOOL)
@@ -1946,6 +1980,7 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         "focus_sprint",
         "sleep_mode",
         "voice_style",  # "talk softer" is a spoken request
+        "find_phone",  # "ring my phone" is asked out loud, the phone being lost
         "decide_for_me",
         "start_routine",
         "routine_action",

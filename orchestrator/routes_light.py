@@ -17,7 +17,10 @@ Everything reuses the gateway's own paths, attributed ``via="light"``:
 - reminders (``parse_time_expression`` / ``tool_set_reminder`` /
   ``tool_cancel_reminder`` — no LLM, works while Helios sleeps);
 - chat (``light_chat`` → ``/v1/chat/completions``);
-- HA shortcuts (``light_shortcuts`` → ``ha_guard`` → ``call_service``).
+- HA shortcuts (``light_shortcuts`` → ``ha_guard`` → ``call_service``);
+- find my phone (``light_ring``): ``/sync`` hands the Jess app an open ring
+  request, ``POST /ring/ringing`` confirms the alert, ``POST /ring/found``
+  closes it; the owner rings through ``/api/light/ring`` or ``find_phone``.
 
 Errors are ``{"ok": false, "error": "<code>"}``. Logs carry ids and lengths.
 """
@@ -35,8 +38,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
-from orchestrator import inbox, light_auth, light_chat, light_push, light_shortcuts
+from orchestrator import inbox, light_auth, light_chat, light_push, light_ring, light_shortcuts
 from orchestrator.config import settings
+from orchestrator.metrics import LIGHT_RING_EVENTS_TOTAL
 from orchestrator.request_body import read_capped as _read_capped
 
 logger = logging.getLogger(__name__)
@@ -184,6 +188,8 @@ async def register_device(request: Request):
             "show_text": settings.light_show_text,
             # The single-purpose tools: Shopping (routes_light_shopping) needs no flag.
             "shopping": True,
+            # Find my phone (light_ring): the Jess app rings when /sync carries "ring".
+            "ring": True,
         },
     }
     if outcome["push_error"]:
@@ -325,7 +331,8 @@ async def status(request: Request):
 @router.get("/sync")
 async def sync(request: Request, ack: str = ""):
     """Everything the phone needs after a wake: open cards, chat replies it
-    hasn't acked, and the one banner to show (null = clear it). ``ack`` =
+    hasn't acked, the one banner to show (null = clear it) and, for the Jess
+    app while one is open, the ring request (find my phone). ``ack`` =
     comma-separated job ids the phone has shown since its last sync."""
     if err := await _paired(request):
         return err
@@ -335,15 +342,64 @@ async def sync(request: Request, ack: str = ""):
         light_chat.ack(device_id, ids)
     items = _visible(await asyncio.to_thread(inbox.list_pending))
     replies = light_chat.unacked_replies(device_id)
-    return JSONResponse(
-        {
-            "ok": True,
-            "cards": [_card(i) for i in items],
-            "chat_replies": replies,
-            "banner": _banner(items, len(replies)),
-            "messages_unread": await _messages_unread(),
-        }
-    )
+    answer: Dict[str, Any] = {
+        "ok": True,
+        "cards": [_card(i) for i in items],
+        "chat_replies": replies,
+        "banner": _banner(items, len(replies)),
+        "messages_unread": await _messages_unread(),
+    }
+    ring = await asyncio.to_thread(_ring_for, device_id)
+    if ring:
+        answer["ring"] = ring
+    return JSONResponse(answer)
+
+
+def _ring_for(device_id: str) -> Optional[Dict[str, str]]:
+    """The open ring request, for the Jess app only (a single-purpose tool
+    can't ring). Never breaks a sync."""
+    try:
+        device = light_push.get_device(device_id)
+        if not device or not light_ring.is_jess_device(device):
+            return None
+        return light_ring.deliver(device)
+    except Exception as e:  # noqa: BLE001 — a ring must never break a sync
+        LIGHT_RING_EVENTS_TOTAL.labels(event="error").inc()
+        logger.warning("[LIGHT] Ring lookup failed: %s", type(e).__name__)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Find my phone
+# ---------------------------------------------------------------------------
+
+
+async def _ring_answer(request: Request, step: Any) -> JSONResponse:
+    """``{"id": "<16 hex>"}`` → ``step(id, device)``. An old or unknown id
+    answers ``stale: true`` (the phone acts the same either way)."""
+    if err := await _paired(request):
+        return err
+    ring_id = (await _json(request) or {}).get("id")
+    if not light_ring.valid_id(ring_id):
+        return _err("bad_id", 400)
+    try:
+        current = await asyncio.to_thread(step, ring_id, _device(request))
+    except Exception as e:  # noqa: BLE001 — answer in the API's shape; the phone retries
+        logger.error("[LIGHT] Ring update failed: %s", type(e).__name__)
+        return _err("server_error", 503)
+    return JSONResponse({"ok": True} if current else {"ok": True, "stale": True})
+
+
+@router.post("/ring/ringing")
+async def ring_ringing(request: Request):
+    """The Jess app scheduled the alert: the phone is ringing."""
+    return await _ring_answer(request, light_ring.rang)
+
+
+@router.post("/ring/found")
+async def ring_found(request: Request):
+    """FOUND IT on the phone."""
+    return await _ring_answer(request, light_ring.found)
 
 
 # ---------------------------------------------------------------------------
@@ -745,6 +801,34 @@ async def list_devices():
             "devices": await asyncio.to_thread(light_push.list_devices),
         }
     )
+
+
+@admin_router.get("/ring")
+async def ring_status():
+    """Find my phone: the current ring request and the phone's last check-in."""
+    if err := _admin_off():
+        return err
+    return JSONResponse({"ok": True, **await asyncio.to_thread(light_ring.status)})
+
+
+@admin_router.post("/ring")
+async def ring_action(request: Request):
+    """``{"action": "ring"}`` rings the Jess app at its next check-in (open
+    ``light_ring.RING_MINUTES``); ``{"action": "stop"}`` cancels it. For a
+    dashboard button (an HA button would need API_TOKEN in HA: every /api
+    route)."""
+    if err := _admin_off():
+        return err
+    action = (await _json(request) or {}).get("action")
+    if action == "stop":
+        stopped = await asyncio.to_thread(light_ring.stop)
+        return JSONResponse({"ok": True, "stopped": stopped})
+    if action != "ring":
+        return _err("bad_action", 400)
+    if not await asyncio.to_thread(light_ring.has_phone):
+        return _err("no_phone", 409)
+    await asyncio.to_thread(light_ring.request, "api")
+    return JSONResponse({"ok": True, **await asyncio.to_thread(light_ring.status)})
 
 
 @admin_router.post("/devices/{device_id}/approve")
