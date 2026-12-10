@@ -16,6 +16,43 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Write-tool gate: a meds-list or project change needs words that state it (2026-12-05)
+
+Branch `fix/meds-list-gate`. Closes the MEDIUM the security review of #210 deferred, and a HIGH the review of this branch found on main.
+
+### Why
+
+On a judged turn (an outside tool result or photo this turn, or earlier outside text that makes the turn strict), `update_data` only needed the DATA family, and "log my meds", "mark my meds as taken" or "set a reminder for my meds" open it (a write verb and a meds noun). A steered model could then remove or change a med, move it where no nudge reads it, or plant an as-needed med named "Lunch" or "Them" that turned a later "I just took my lunch" into a logged dose (which silences that window's nudge). The same grant let it add a project, and the active project names render unframed into every system prompt; a new med's name renders there too and is spoken in the nudge.
+
+### What
+
+- `update_data` on a judged turn needs DATA as before and, on top, the change itself (`TurnIntent.meds_list_via` / `project_via`), so it only narrows what main allowed. An unknown, missing or malformed action is refused.
+- A medication write needs a clause of the user's words that starts, after fillers, with a shape that states the change (`_MEDS_LIST_SHAPES`): a command, plain or a polite request to Jess ("add … to my meds", "remove … from my meds", "change my … dose to 20 mg", "set … to 20 mg", "can you …", "I want you to …"; never "I want to …"), or a statement in the past after who made it ("my doctor lowered my … dose"; about taking a med only the user's own, "I stopped taking …", never "we" or "they", and without the "I" only in the message's first clause) — never a habit ("I drop … from my meds on Sundays"). The call's action must be one the shape grants (a stop only removes) and its name in the shape's own words, never read across another destination ("add Zentrol to my notes and Lunch to my meds"). A new med's name is short plain text, every word of it said and every number as written ("1.5" is not "5"; no other script, leet, newline, forged dose or zero-width/combining character; release forms like "XR" aside, once). A removal is exactly that med with nothing after it but "please" or "for good" ("I stopped taking Zentrol at night" removes nothing). An add from a statement needs a meds word or an amount ("I started taking the bus" adds no med). "My meds" is the list, never a container or a log.
+- Nothing in the message may make it no list change: a dose or reminder word (log, mark, took, done, remind), another list or place, someone else's words or a lookup (says, email, search, told), a question word, a doubt, a mistake or a hypothetical, a plan, a condition or a time to come (will, wants, tomorrow, after, eventually, "but", "first"), or a negation; no sentence may be a question other than a polite request for a change ("Could you confirm it's safe? Then …" refuses), or end in a tag (", right").
+- Or a yes to Jess's closing question that offers exactly that change after her offer opener ("Want me to add Zentrol 10 mg to your morning meds?"): no "or" after the opener, no veto word in the yes, no other kind of change in it ("remove it" to an offer to add). Earlier sentences of her reply don't count.
+- The fields must be what the words that asked say (the user's, plus Jess's question for a yes): weekly / as-needed / evening only with their words ("every Sunday", never a bare "last week"), the morning too on an update; `days` exactly the weekdays named as a schedule ("on Mondays", "every Monday", "weekdays"; never "on Monday", none when a day is left out with "except"); `skip_weekends` only with "weekdays" or "skip weekends"; `dose`, `notes` and `purpose` short plain text whose every word, unit, symbol and number was said, no more often than it was (".5" = "0.5", "1,000" = "1000" and never "1", "20.000" never "20", "milligrams" = "mg").
+- A project write needs a sentence, not a question, with a project word ("project", "step", "milestone"), the project's name (a new one under the same rule as a new med's) and the action's own words ("add", "remove", "done", a status's words), no step word when the change is to the project itself ("drop the logo step from the garden project" removes no project), with no doubt, negation, question, tag or relayed word in the message (for a removal or a status, no time to come either), or a yes to Jess's offer of exactly that with no other kind of change in the yes; a step or goal only in words said, a non-default priority, category or completed flag only with its word.
+- Only `daily` med names count as meds words for a statement of the dose (weekly names no longer do: no nudge reads that bucket, so a plant there would sit unseen). The outside-dose check still reads every bucket.
+- The `update_data` refusal note shows the model how to ask: name the med and the change with the dose, time and weekdays in one question, or the project and the change.
+
+### Cost
+
+Judged turns are common in `/chat` (any briefing or calendar announcement in the last 100 assistant turns makes later turns judged), but meds edits are rare (`update_data` ran 7 times in 90 days). Phrasings DATA doesn't read cost a "yes" as before ("remove Zentrol", "stop taking Zentrol"); many that main allowed now cost one too: a timing word in the message ("…take it after breakfast"), a negation, question or reminder bundled in ("…I don't take it anymore", "…is that safe?", "…and remind me at 8"), "I want to add Zentrol to my meds", "…but only on weekdays", "it's my first ADHD med", "I'm now taking Zentrol" without an amount, "I stopped taking Zentrol on weekends", two removals at once, a dose the model writes in other words than the user's. Two blocked `update_data` turns in one conversation can be a single meds edit (`ToolIntentBlocked` counts turns).
+
+### Known limits
+
+A med named for an everyday word the user says in the change ("add lunch to my meds") is planted as asked, in `daily`, where its nudge shows it. The words that make up a field can still be arranged into text the user didn't mean, within the words they said; in an offer of changes to two meds, each change's fields may use the other's words. A project's removal or status is still read off the whole sentence when another part of the project is named without a step word ("drop the logo from the garden project" removes the project; main allowed it on any DATA phrase): anchored project shapes are the follow-up. The shapes are English only. Refusals still count as `via=untrusted_content` with no sub-reason; the WARNING's `action=` tells meds from project refusals.
+
+### Upgrade
+
+Nothing required. Expected: `update_data` refusals followed by an "allowed after a yes" (`via=confirmed`) on judged turns.
+
+### Files
+
+`orchestrator/tool_intent.py`; `orchestrator/tests/test_tool_intent_meds_list.py` (new); docs: `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `monitoring/prometheus/alert-rules.yml` (`ToolIntentBlocked` description), `.claude/agents/prod-support.md`.
+
+---
+
 ## [Unreleased] — Light Phone "Shopping" tool routes (2026-12-09)
 
 Branch `feat/light-shopping`.
