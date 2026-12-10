@@ -53,7 +53,9 @@ from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
 
-MAX_DEVICES = 5
+# Each Light tool pairs as its own device (Jess, Shopping, Workout, Pantry = 4),
+# leaving room to re-pair one before removing the old row.
+MAX_DEVICES = 8
 MAX_PENDING = 2  # unapproved rows; the owner clears them with --remove / --approve
 NEW_DEVICES_PER_HOUR = 3  # new device ids admitted (approved or pending) per hour
 # A phone counts as reachable for reminder delivery if it synced this recently,

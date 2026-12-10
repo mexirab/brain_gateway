@@ -95,6 +95,7 @@ from orchestrator.routes_config import router as config_router
 # Light Phone bridge (/light/v1/* for the phone, /api/light/* for the owner)
 from orchestrator.routes_light import admin_router as light_admin_router
 from orchestrator.routes_light import router as light_router
+from orchestrator.routes_light_shopping import router as light_shopping_router
 
 # First-boot setup wizard (`/api/setup/*`)
 from orchestrator.routes_setup import router as setup_router
@@ -444,6 +445,7 @@ app.include_router(setup_router)
 # BearerAuthMiddleware answers 404 for all of /light/* while LIGHT_ENABLED is
 # off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
 app.include_router(light_router)
+app.include_router(light_shopping_router)
 app.include_router(light_admin_router)
 
 
