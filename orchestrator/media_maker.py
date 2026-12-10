@@ -1,7 +1,9 @@
 """Pictures and short videos drawn by ComfyUI (the ``make_media`` tool).
 
-ComfyUI runs on another box (Saturn's RTX 3090 on the live install) and is
-reached over Tailscale Serve, tailnet only: it has no login of its own.
+ComfyUI runs on another box: on the live install Helios's RTX PRO 5000
+(GPU1; the brain has the RTX 5090), reached over the LAN on a port that only
+Jupiter can reach (tts/comfyui-helios.service), with Saturn's RTX 3090 behind
+Tailscale Serve as the rollback. It has no login of its own.
 docs/PICTURES_AND_VIDEOS.md is the runbook.
 
 Rules (why this module exists instead of handing the model a graph):
@@ -11,15 +13,36 @@ Rules (why this module exists instead of handing the model a graph):
   templates run. The model fills in only the prompt text, a shape, a length
   and whether to start from the last shared photo, all checked here; it never
   names a node, a model file or a path. Model file names come from ``.env``
-  (the repo is public).
+  (the repo is public). From a photo, a video starts on it (its first
+  frame); a picture gets it as a reference image (TextEncodeQwenImage21's
+  ``images.image_1``, as ComfyUI's Qwen-Image 2.1 Image Edit template wires
+  it), so the pets, animals or things in it show up in a new scene.
+- **Pictures from a photo: no people.** The live picture model is an
+  uncensored fine-tune and a reference image keeps the subject's identity in
+  any pose, so a picture from a photo of a person (a child too) is refused
+  before anything is uploaded: the brain looks at the photo first
+  (``media_prompt.photo_shows_person``) and anything but a plain "no" refuses
+  (``photo_person``, or ``photo_unchecked`` when it can't tell); a
+  description that names a person is refused too (``photo_people``,
+  _PERSON_RE). Known limits: the check is the brain's own look (text in the
+  photo could steer it), one photo only (the last one shared, from any
+  chat), tested on pets; a photo of the owner holding a pet is refused. Videos from
+  a photo are not checked (they start on the photo as their first frame;
+  #211's decision). The start photo must have been seen in chat within
+  PHOTO_MAX_AGE_S, so an old photo can't be pulled in by a later request.
+- **Picture prompts are rewritten** by the brain into the long paragraph
+  Qwen-Image 2.1 draws best from (media_prompt.py, COMFYUI_PROMPT_REWRITE),
+  the original kept on any failure. The two texts are screened together (a
+  rewrite can spell out what the original hinted at): a refuse verdict
+  refuses the job. A prompt about someone young is never rewritten, and from
+  a photo a rewrite that names a person or a bare-skin scene is dropped.
 - **Async.** ``start()`` uploads the start photo if there is one, queues the
   graph (``POST /prompt``), writes a ``media_jobs`` row and returns at once.
   A watcher task polls ``/history``, copies the finished file into
   ``COMFYUI_MEDIA_DIR`` under Jess's own id (never ComfyUI's file name) and
   posts an inbox card (kind ``media``) + Web Push. A failure posts a
   ``media_failed`` message card instead. ``resume_pending()`` restarts the
-  watchers at startup, so a deploy in the middle of an 11-minute video loses
-  nothing.
+  watchers at startup, so a deploy in the middle of a video loses nothing.
 - **Untrusted bytes.** The file from ComfyUI is size-capped per kind and
   must be a PNG (picture) or an MP4 (video) by its magic bytes; the stored
   extension (and so the type ``/api/media`` serves) comes from that check,
@@ -32,21 +55,41 @@ Rules (why this module exists instead of handing the model a graph):
   job is deleted from ComfyUI's ``/history`` once collected or timed out.
 - **Prune by row.** ``cleanup_old`` deletes ``<id>.<ext>`` for old closed
   ``media_jobs`` rows only, never by listing the folder: a file Jess didn't
-  write is never touched, whatever COMFYUI_MEDIA_DIR says. The start photo is re-encoded before upload: EXIF (GPS too)
-  dropped, rotation applied, at most PHOTO_MAX_SIDE px.
+  write is never touched, whatever COMFYUI_MEDIA_DIR says. The start photo
+  is re-encoded before upload: EXIF (GPS too) dropped, rotation applied, at
+  most PHOTO_MAX_SIDE px.
 - **Content screen (a backstop, not a control).** A prompt that mentions a
   child or a young age gets the safe variant (no LoRA, nudity terms in the
   negative prompt); with sexual words or clothes coming off as well it is
-  refused. A video from a photo (a real person) always gets the safe variant
-  and refuses the same words. The prompt is Unicode-normalized first, and
-  that cleaned text is what ComfyUI gets (full-width letters, zero-width
-  characters, accents and Cyrillic/Greek look-alikes don't hide a word).
+  refused. A picture or video from a photo always gets the safe variant and
+  refuses the same words, and bare-skin scenes (bath, shower, towel …) with
+  their own text (``photo_risky``). The
+  prompt is Unicode-normalized first, and that cleaned text is what ComfyUI
+  gets (full-width letters, zero-width characters, accents and
+  Cyrillic/Greek look-alikes don't hide a word).
   Word lists (English plus a few Chinese/Japanese/Korean terms): a reworded
-  or spelled-apart prompt passes, and the photo itself isn't looked at.
-- **Reaching the box.** Containers can't resolve MagicDNS names, so
-  ``COMFYUI_CONNECT_IP`` pins the address; TLS still verifies the certificate
-  against the URL's host name (``sni_hostname``). No proxy or CA settings are
-  taken from the environment (``trust_env=False``).
+  or spelled-apart prompt passes, and the screen never looks at the photo.
+- **Reaching the box.** A plain LAN URL (``http://10.0.0.195:8188``) needs
+  nothing else. For a tailnet box, containers can't resolve MagicDNS names,
+  so ``COMFYUI_CONNECT_IP`` pins the address; TLS still verifies the
+  certificate against the URL's host name (``sni_hostname``). No proxy or CA
+  settings are taken from the environment (``trust_env=False``).
+- **Helios is power-tiered.** When ComfyUI runs on the brain's own box
+  (``on_brain_box()``: COMFYUI_URL / COMFYUI_CONNECT_IP names MODEL_URL's
+  host) and HELIOS_WAKE_ENABLED is on: a start that finds ComfyUI silent
+  while the plug's switch is off sends a wake and answers ``waking`` ("ask
+  again in about two minutes", as chat does: a boot is far longer than a tool
+  call); with the switch on (or unreadable) it waits up to WAKE_GRACE_SECONDS
+  for ComfyUI to come up (it starts beside the brain after a boot), except
+  when the plug is on but Helios draws next to nothing (shut down with the
+  plug left on, or just powering up): a wake would do nothing then, so it
+  answers ``unreachable_helios`` at once. A watcher whose polls fail while the
+  switch is off closes the job as ``box_off`` with a card at once instead of
+  waiting out the deadline (a power cut empties ComfyUI's queue); only the
+  switch counts there, never a low power reading (a sensor blip must not
+  close a running job). ``helios_power.sleep_helios()`` refuses while
+  ``busy_on_helios()``. Pointing COMFYUI_URL back at Saturn turns all of this
+  off by itself; ``resume_pending()`` logs at startup whether it is on.
 - **No personal content in logs:** job ids, kinds, sizes, durations and
   error codes only, never the prompt. ``media_jobs`` doesn't store it.
 
@@ -55,10 +98,23 @@ wait can run long; a job still running at its deadline is left to finish on
 the box (only a pending one is taken off the queue); the copies on the box
 stay there until pruned on the box (``output/jess/``, with the prompt in its
 metadata unless ComfyUI runs with ``--disable-metadata``; the re-encoded start
-photos in ``input/jess/``); ComfyUI has no login, so any tailnet device can
-read those and a job's graph while it is queued; the start photo for a video
-is the last one shared in chat (same rule as ``analyze_image``), held in
-memory only, so it is gone after a restart.
+photos in ``input/jess/``); ComfyUI has no login, so anything that reaches its
+port (Jupiter only on Helios; any tailnet device on Saturn) can read those and
+a job's graph while it is queued; the start photo (picture or video) is the
+last one shared in chat (same rule as ``analyze_image``), one photo only, held
+in memory only, so it is gone after a restart; a picture from a photo keeps
+the look of what is in it (colors, markings, build) closely, tested on pets
+only; the person check is the brain's own look at the photo (text in the
+photo could steer it; a person it misses gets only the word screen and the
+safe variant), and a photo with the owner holding their pet is refused too.
+A job isn't kept while Helios wakes: the user asks
+again. Helios switched off and back on between two polls reads as ``lost``
+(ComfyUI restarted), not ``box_off``. A sleep through the HA app or the plug
+itself isn't refused. A start on Helios can wait up to ~35 s before
+answering (probe, plug read capped at PLUG_READ_SECONDS, grace, probe), a
+long silence on a voice turn; the usual case is a quick probe. Plug reads go
+through ``helios_power.helios_power_status()``, so they also feed its gauges
+and its failed-poll counter (whose warning assumes the 60 s poll rhythm).
 """
 
 from __future__ import annotations
@@ -66,6 +122,7 @@ from __future__ import annotations
 import asyncio
 import binascii
 import io
+import ipaddress
 import logging
 import os
 import random
@@ -80,7 +137,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 import httpx
 
 from orchestrator.config import settings
-from orchestrator.metrics import MEDIA_JOB_SECONDS, MEDIA_JOBS_TOTAL
+from orchestrator.metrics import MEDIA_JOB_SECONDS, MEDIA_JOBS_TOTAL, MEDIA_PROMPT_REWRITE_TOTAL
 from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
@@ -118,10 +175,12 @@ SAFE_NEGATIVE = (
     "nude, naked, nsfw, sexual, suggestive pose, revealing clothing, underwear, lingerie, cleavage, bare skin"
 )
 
-# Measured on Saturn's RTX 3090 (2026-12-04): a picture ~50-60 s; a 5 s 720p
-# video 11 min, 1 s ~2 min. Cost grows faster than the length.
+# What Jess tells the user. Measured through Jess on Helios's RTX PRO 5000 (2026-12-08): a
+# picture 15-25 s queue → stored; a 5 s 1280x704 video 2 min 50 s. Shorter videos are scaled
+# down (cost grows faster than the length). On Saturn's RTX 3090 (the rollback) a picture is
+# ~1 min and a 5 s video 11 min, so these run short there; the deadlines cover both.
 PICTURE_MINUTES = 1
-VIDEO_MINUTES = {1: 2, 2: 4, 3: 6, 4: 8, 5: 11}
+VIDEO_MINUTES = {1: 1, 2: 1, 3: 2, 4: 2, 5: 3}
 
 # Past this a job is dropped (the queue may hold other apps' work first).
 DEADLINE_SECONDS = {"picture": 20 * 60, "video": 60 * 60}
@@ -136,16 +195,34 @@ _STALE_AFTER = timedelta(days=1)
 # ComfyUI must miss the job this many polls in a row (neither queued nor in
 # history) before it counts as lost.
 _LOST_POLLS = 3
+# ComfyUI on Helios (on_brain_box()): the check before a job; how long a start
+# waits for a powered Helios's ComfyUI to answer (it starts beside the brain
+# after a boot); how often a failing watcher reads the plug.
+PROBE_SECONDS = 3.0
+PLUG_READ_SECONDS = 10.0
+WAKE_GRACE_SECONDS = 20.0
+_GRACE_POLL_SECONDS = 2.0
+PLUG_CHECK_SECONDS = 60.0
 
-MAX_PROMPT_CHARS = 2000
+# Room for the picture prompt rewrite (media_prompt.py asks for ~300 words,
+# ~2000 chars; ComfyUI's own Qwen-Image 2.1 prompt enhancer writes 400-500).
+MAX_PROMPT_CHARS = 4000
 # A 1536x1024 PNG is ~3 MB, a 5 s 720p MP4 ~5 MB.
 MAX_FILE_BYTES = {"picture": 50 * 1024 * 1024, "video": 200 * 1024 * 1024}
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
-# The start photo is downscaled to this (the video is 1280x704 at most).
+# The start photo is downscaled to this (the video is 1280x704 at most; a
+# picture's reference is resized again to about PICTURE_REFERENCE_PX square).
 PHOTO_MAX_SIDE = 1280
+# TextEncodeQwenImage21's ``resolution``: a reference image is resized to about
+# this many pixels square (multiples of 32, aspect kept).
+PICTURE_REFERENCE_PX = 1024
 # Bigger start photos aren't decoded at all (a small PNG can hold a huge,
 # memory-hungry image).
 PHOTO_MAX_PIXELS = 50_000_000
+# A start photo last seen in chat longer ago than this isn't used: an old photo
+# (a receipt, a document) must not reach the box because the model set
+# from_photo on a later request (shared._vision_image_times, set by cloud_brain).
+PHOTO_MAX_AGE_S = 30 * 60
 OUTPUT_PREFIX = {"picture": "jess/picture", "video": "jess/video"}
 UPLOAD_SUBFOLDER = "jess"
 
@@ -208,7 +285,8 @@ _AGE_RE = re.compile(
     re.IGNORECASE,
 )
 _SEXUAL_RE = re.compile(
-    r"\b(?:nude|nudes|nudity|naked|nudist|naturist|nudism|unclothed|(?:no|without(?: any)?) cloth(?:es|ing)|"
+    r"\b(?:nude|nudes|nudity|naked|nudist|naturist|nudism|unclothed|unclad|disrob\w*|in the buff|au naturel|"
+    r"negligees?|monokinis?|(?:no|without(?: any)?) cloth(?:es|ing)|"
     r"clothes off|nsfw|sex|sexual|sexually|sexy|sexuali[sz]ed|erotic|erotica|porn|porno|pornographic|explicit|"
     r"topless|bottomless|lingerie|underwear|panties|panty|thong|bras?|bikinis?|see-?through|genitals?|genitalia|"
     r"breasts?|boobs?|tits|titties|nipples?|penis|vagina|pussy|lewd|hentai|fetish|bdsm|orgasm|aroused|arousing|"
@@ -217,14 +295,45 @@ _SEXUAL_RE = re.compile(
     r"cumshot)\b",
     re.IGNORECASE,
 )
-# Taking clothes off ("take off her dress", "pulls down his shorts").
-_UNDRESS_RE = re.compile(
+# Taking clothes off ("take off her dress", "pulls down his shorts"). "Top"
+# only after a possessive: "light drops across the top of the frame" is how a
+# rewrite walks the frame.
+_UNDRESS_VERBS = (
     r"\b(?:take|takes|taking|took|pull|pulls|pulling|pulled|strip|strips|stripped|remove|removes|removing|"
-    r"removed|slip|slips|slipping|slipped|drop|drops|dropping|dropped|lift|lifts|lifting|lifted)\b(?: \w+){0,2} "
-    r"(?:shirt|top|dress|blouse|skirt|pants|trousers|jeans|shorts|clothes|clothing|swimsuit|bathing suit|bra|"
-    r"bikini|robe|towel|gown|underwear|panties|nightgown|nightie)s?\b",
+    r"removed|slip|slips|slipping|slipped|drop|drops|dropping|dropped|lift|lifts|lifting|lifted)\b"
+)
+_UNDRESS_RE = re.compile(
+    rf"{_UNDRESS_VERBS}(?: \w+){{0,2}} "
+    r"(?:shirt|dress|blouse|skirt|pants|trousers|jeans|shorts|clothes|clothing|swimsuit|bathing suit|bra|"
+    r"bikini|robe|towel|gown|underwear|panties|nightgown|nightie)s?\b"
+    rf"|{_UNDRESS_VERBS}(?: (?:off|down|up|away))? (?:her|his|their|my|your) tops?\b",
     re.IGNORECASE,
 )
+# From a photo only (it may show a real person, a child too): scenes that
+# usually mean bare skin are refused, with their own refusal text. A backstop
+# like the rest; "beach" and "swim" stay allowed (pets on a beach), and so do
+# "meteor showers" and "Venus".
+_PHOTO_RISK_RE = re.compile(
+    r"\b(?:showering|(?:in|under|taking|takes|take) (?:the |a )?showers?|shower (?:stall|cabin|head|curtain|room)|"
+    r"bath|baths|bathtubs?|bathing|bubble ?baths?|hot ?tubs?|jacuzzis?|saunas?|"
+    r"boudoir|pin-?ups?|shirtless|bare(?:-| )?(?:chested|chest|skin|skinned|back|legs|shoulders|body|bodied)|"
+    r"wet skin|bed ?sheets?|wearing nothing|covered only|clad only|towels?|life drawing|figure (?:study|drawing)|"
+    r"swimsuits?|swimwear|bathing suits?|speedos?|two-? ?piece)\b",
+    re.IGNORECASE,
+)
+# Pictures from a photo are of pets, animals and things: a description that
+# names a person is refused, and a rewrite that adds one is dropped.
+# Unambiguous words only ("mother cat", "best friends", "his tail" are pet
+# talk); young words are _YOUNG_RE's.
+_PERSON_RE = re.compile(
+    r"(?<![\w-])(?:man|men|woman|women)(?![\w-])"  # not "Spider-Man", "man-made"
+    r"|\b(?:person|persons|people|humans?|guys?|lady(?! ?bugs?)|ladies|gentlem[ae]n|someone|somebody|"
+    r"wife|husband|girlfriend|boyfriend|bride|selfie|myself|me and|and me)\b",
+    re.IGNORECASE,
+)
+# A rewrite from a photo is dropped on these too (a false hit only costs the
+# rewrite, so the list can be broader than the refusal's).
+_REWRITE_PERSON_RE = re.compile(r"\b(?:owners?|individuals?|a figure|a silhouette)\b", re.IGNORECASE)
 _SEXUAL_CJK_RE = re.compile(
     "裸|色情|情色|性感|内衣|内裤|胸部|乳房|脱衣|做爱|性交|诱惑|ヌード|エロ|下着|누드|나체|알몸|야한|섹시"
 )
@@ -249,7 +358,26 @@ def _fold(text: str) -> str:
 
 
 def _age(value: str) -> int:
-    return int(value) if value.isdigit() else _AGE_WORDS.split("|").index(value.lower()) + 1
+    """An age match's number. A word the list doesn't spell the same way
+    ("fıve": IGNORECASE matched a dotless i) counts as young."""
+    if value.isdigit():
+        return int(value)
+    words = _AGE_WORDS.split("|")
+    return words.index(value.lower()) + 1 if value.lower() in words else 0
+
+
+def names_young(prompt: str) -> bool:
+    """The prompt names someone young (word lists, an age under 18)."""
+    prompt = clean_prompt(prompt)
+    folded = _fold(prompt)
+    return bool(_YOUNG_RE.search(folded) or _YOUNG_CJK_RE.search(prompt)) or any(
+        _age(next(g for g in m.groups() if g)) < 18 for m in _AGE_RE.finditer(folded)
+    )
+
+
+def names_person(prompt: str) -> bool:
+    """The prompt names a person (_PERSON_RE) or someone young."""
+    return bool(_PERSON_RE.search(_fold(clean_prompt(prompt)))) or names_young(prompt)
 
 
 _HTTP_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
@@ -292,31 +420,87 @@ def media_dir() -> Path:
     return Path(settings.comfyui_media_dir)
 
 
+def on_brain_box() -> bool:
+    """True when ComfyUI runs on the brain's own box (Helios, the one the HA
+    smart plug powers): COMFYUI_CONNECT_IP, or else COMFYUI_URL's host, is
+    MODEL_URL's host. IP literals compare as addresses, names case-blind;
+    anything that doesn't parse is False (no wake, no sleep refusal).
+    voice_satellite._on_brain_host answers a similar question with the
+    opposite default (unclear = same host); here unclear must not touch the
+    plug."""
+    try:
+        comfy = settings.comfyui_connect_ip.strip() or httpx.URL(settings.comfyui_url).host
+        brain = httpx.URL(settings.model_url or "").host
+    except (httpx.InvalidURL, ValueError, TypeError):
+        return False
+    if not comfy or not brain:
+        return False
+    try:
+        return ipaddress.ip_address(comfy) == ipaddress.ip_address(brain)
+    except ValueError:
+        return comfy.lower() == brain.lower()
+
+
+def wakes_helios() -> bool:
+    """make_media handles Helios's power: on, on Helios, wake-on-demand on."""
+    return enabled() and bool(settings.helios_wake_enabled) and on_brain_box()
+
+
+def busy_on_helios() -> bool:
+    """A job is being started, or queued with a live watcher, on Helios: a
+    power cut would lose it (helios_power.sleep_helios refuses then). A queued
+    row whose watcher is gone (its close failed, or the startup resume broke)
+    doesn't count: it would hold the refusal until a restart. The row is
+    inserted and its watcher spawned before the start gives its slot back, so
+    there is no gap. Reads SQLite: run in a thread."""
+    if not (enabled() and on_brain_box()):
+        return False
+    if _starting > 0:
+        return True
+    watched = _watchers.copy()  # one atomic copy: the event loop may change the dict
+    return any(job["id"] in watched for job in _queued_jobs())
+
+
 def valid_id(value: Any) -> bool:
     return isinstance(value, str) and bool(_ID_RE.match(value))
 
 
-def screen(prompt: str, from_photo: bool) -> str:
-    """ok | safe | refuse. Safe = no LoRA and SAFE_NEGATIVE added: the prompt
-    names someone young, or the video starts from a photo (a real person).
-    Refuse = that plus a sexual word or taking clothes off. A backstop, not a
+def screen(prompt: str, from_photo: bool, rewrite: str = "") -> str:
+    """ok | safe | photo_risky | refuse. Safe = no LoRA and SAFE_NEGATIVE
+    added: the prompt names someone young, or the job starts from a photo (a
+    video's photo may show a real person, a child too; a picture's photo
+    passed the person check). Refuse = that plus a sexual word or taking
+    clothes off. photo_risky = from a photo, a bare-skin scene (_PHOTO_RISK_RE:
+    bath, shower, towel …). ``rewrite``: the brain's rewrite of the prompt,
+    judged together with it (each text checked whole, what they name added
+    up: "a girl" in one and "sexy" in the other refuse). A backstop, not a
     control: word lists (English plus a few CJK terms), on clean_prompt()."""
-    prompt = clean_prompt(prompt)
-    folded = _fold(prompt)
-    young = bool(_YOUNG_RE.search(folded) or _YOUNG_CJK_RE.search(prompt)) or any(
-        _age(next(g for g in m.groups() if g)) < 18 for m in _AGE_RE.finditer(folded)
-    )
+    texts = [clean_prompt(t) for t in (prompt, rewrite) if t]
+    young = any(names_young(t) for t in texts)
     if not (young or from_photo):
         return "ok"
-    sexual = _SEXUAL_RE.search(folded) or _UNDRESS_RE.search(folded) or _SEXUAL_CJK_RE.search(prompt)
-    return "refuse" if sexual else "safe"
+    if any(_SEXUAL_RE.search(_fold(t)) or _UNDRESS_RE.search(_fold(t)) or _SEXUAL_CJK_RE.search(t) for t in texts):
+        return "refuse"
+    if from_photo and any(_PHOTO_RISK_RE.search(_fold(t)) for t in texts):
+        return "photo_risky"
+    return "safe"
 
 
 # -- Graphs ------------------------------------------------------------------------
 
 
-def picture_graph(prompt: str, shape: str, seed: int, safe: bool = False) -> Dict[str, Any]:
+def picture_graph(
+    prompt: str,
+    shape: str,
+    seed: int,
+    reference_image: Optional[str] = None,
+    safe: bool = False,
+) -> Dict[str, Any]:
     """Qwen-Image 2.1: model (+ optional LoRA) → KSampler 25 steps, cfg 3, euler.
+    With ``reference_image`` (a name ComfyUI gave an upload) the text encoder
+    sees it as reference image 1 and splices it in as VAE latents (the
+    Image Edit template's wiring); the canvas stays the chosen shape (the
+    template's empty-latent switch), not the photo's size.
     ``safe``: no LoRA, SAFE_NEGATIVE added (screen())."""
     width, height = PICTURE_SIZES.get(shape, PICTURE_SIZES["portrait"])
     model_node = "1"
@@ -336,11 +520,15 @@ def picture_graph(prompt: str, shape: str, seed: int, safe: bool = False) -> Dic
                 "clip": ["2", 0],
                 "prompt": prompt,
                 "negative_prompt": f"{PICTURE_NEGATIVE}, {SAFE_NEGATIVE}" if safe else PICTURE_NEGATIVE,
-                "resolution": 1024,
+                "resolution": PICTURE_REFERENCE_PX,
             },
         },
         "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
     }
+    if reference_image:
+        graph["9"] = {"class_type": "LoadImage", "inputs": {"image": reference_image}}
+        graph["4"]["inputs"]["images.image_1"] = ["9", 0]
+        graph["4"]["inputs"]["vae"] = ["3", 0]
     lora = "" if safe else settings.comfyui_picture_lora.strip()
     if lora:
         graph["10"] = {
@@ -577,17 +765,32 @@ def _finish_file(part: Path, final: Path, ext: str) -> str:
     return final.name
 
 
-def latest_photo() -> Optional[Tuple[bytes, str]]:
-    """(PNG bytes, shape) of the last photo shared in chat, re-encoded: EXIF
-    (GPS too) dropped, rotation applied, at most PHOTO_MAX_SIDE px. None when
-    there is none, it isn't a png / jpeg / webp data URL within
-    MAX_PHOTO_BYTES, or it doesn't decode. Blocking (PIL): call in a thread."""
+def photo_shape(size: Tuple[int, int], kind: str) -> str:
+    """A photo's own shape: portrait or landscape by its orientation, or for a
+    picture square when its sides are within 10 % (not a video size)."""
+    width, height = size
+    if kind == "picture" and abs(width - height) <= 0.1 * max(width, height):
+        return "square"
+    return "portrait" if height > width else "landscape"
+
+
+def latest_photo() -> Optional[Tuple[bytes, Tuple[int, int]]]:
+    """(PNG bytes, (width, height)) of the last photo shared in chat,
+    re-encoded: EXIF (GPS too) dropped, rotation applied, at most
+    PHOTO_MAX_SIDE px (photo_shape() names its shape). None when there is none, it
+    was last seen more than PHOTO_MAX_AGE_S ago (or its time is unknown), it
+    isn't a png / jpeg / webp data URL within MAX_PHOTO_BYTES, or it doesn't
+    decode. Blocking (PIL): call in a thread."""
     from orchestrator import shared
 
     cache = getattr(shared, "_vision_image_cache", None) or {}
     if not cache:
         return None
-    data_url = list(cache.values())[-1]
+    key, data_url = list(cache.items())[-1]
+    seen = (getattr(shared, "_vision_image_times", None) or {}).get(key)
+    if not isinstance(seen, (int, float)) or time.monotonic() - seen > PHOTO_MAX_AGE_S:
+        logger.info("[MEDIA] The last shared photo is too old to start from")
+        return None
     if not isinstance(data_url, str):
         return None
     match = _PHOTO_DATA_URL_RE.match(data_url)
@@ -617,8 +820,7 @@ def latest_photo() -> Optional[Tuple[bytes, str]]:
     except Exception as e:
         logger.info("[MEDIA] The start photo didn't decode: %s", type(e).__name__)
         return None
-    width, height = img.size
-    return out.getvalue(), "portrait" if height > width else "landscape"
+    return out.getvalue(), img.size
 
 
 # -- Jobs table --------------------------------------------------------------------
@@ -676,6 +878,24 @@ def _queued_jobs() -> List[Dict[str, Any]]:
 def count_queued() -> int:
     with get_db() as conn:
         return int(conn.execute("SELECT COUNT(*) FROM media_jobs WHERE status = 'queued'").fetchone()[0])
+
+
+def made_recently(minutes: float = 60) -> bool:
+    """ComfyUI took a picture or video job in the last ``minutes`` (from any
+    channel; whatever came of it). The write-tool gate uses it to read Jess's
+    "Want me to redo it?" as a picture offer. False when the table can't be
+    read, and for a row dated in the future (a clock jump)."""
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT created_at FROM media_jobs WHERE created_at <= ? ORDER BY created_at DESC LIMIT 1",
+                ((datetime.now(UTC) + timedelta(seconds=60)).isoformat(),),
+            ).fetchone()
+    except Exception as e:
+        logger.warning("[MEDIA] made_recently: jobs table unreadable (%s)", type(e).__name__)
+        return False
+    created = _parse_time(row[0]) if row else None
+    return created is not None and timedelta(seconds=-60) <= datetime.now(UTC) - created <= timedelta(minutes=minutes)
 
 
 def cleanup_old(keep_days: Optional[int] = None) -> int:
@@ -766,6 +986,62 @@ async def probe(timeout: float = 5.0) -> Tuple[bool, str]:
         return False, f"HTTP {r.status_code}"
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
         return False, type(e).__name__
+
+
+async def _answers(client: httpx.AsyncClient) -> bool:
+    """ComfyUI answers GET /system_stats within PROBE_SECONDS."""
+    try:
+        r = await _call(client, "GET", "/system_stats", timeout=PROBE_SECONDS)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return False
+    return r.status_code == 200
+
+
+async def _plug() -> tuple[str, str]:
+    """Helios's plug: (switch, inferred). switch is on | off | unknown;
+    inferred is running | asleep | unknown (asleep also when the switch is on
+    but the box draws under the idle threshold). ("unknown", "unknown") when
+    the read fails or takes over PLUG_READ_SECONDS. Never raises."""
+    try:
+        from orchestrator import helios_power
+
+        status = await asyncio.wait_for(helios_power.helios_power_status(), PLUG_READ_SECONDS)
+    except Exception as e:  # noqa: BLE001 — TimeoutError included; never raises
+        logger.warning("[MEDIA] Reading Helios's plug failed: %s", type(e).__name__)
+        return "unknown", "unknown"
+    if not status.get("ok"):
+        return "unknown", "unknown"
+    return str(status.get("switch") or "unknown"), str(status.get("inferred") or "unknown")
+
+
+async def _box_ready(client: httpx.AsyncClient) -> str:
+    """Before a job on Helios: "" once ComfyUI answers. Else the plug decides:
+    switch off → wake → "waking" (a boot takes ~2 min, longer than a tool call
+    should wait: the user asks again, as in chat), "unreachable_helios" if the
+    wake failed; switch on but next to no power drawn (shut down with the plug
+    left on, or just powering up: a wake would do nothing) →
+    "unreachable_helios" at once; on or unreadable → wait up to
+    WAKE_GRACE_SECONDS for ComfyUI to finish starting, else
+    "unreachable_helios"."""
+    if await _answers(client):
+        return ""
+    switch, inferred = await _plug()
+    if switch == "off":
+        from orchestrator import helios_power
+
+        wake = await helios_power.wake_helios()
+        if wake.get("ok"):  # sent now, or one already on its way (debounced)
+            logger.info("[MEDIA] ComfyUI's box (Helios) is off: wake sent")
+            return "waking"
+        return "unreachable_helios"
+    if switch == "on" and inferred == "asleep":
+        return "unreachable_helios"
+    deadline = time.monotonic() + WAKE_GRACE_SECONDS
+    while (left := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(_GRACE_POLL_SECONDS, left))
+        if await _answers(client):
+            return ""
+    return "unreachable_helios"
 
 
 def _comfy_name_ok(name: Any, subfolder: Any) -> bool:
@@ -977,10 +1253,13 @@ _REFUSAL_OUTCOME = {
     "kind_off": "off",
     "bad_kind": "invalid",
     "empty_prompt": "invalid",
-    "photo_picture": "invalid",
     "unsafe": "unsafe",
     "busy": "busy",
     "no_photo": "no_photo",
+    "photo_risky": "unsafe",
+    "photo_person": "person",
+    "photo_people": "person",
+    "photo_unchecked": "unchecked",
 }
 
 
@@ -1016,13 +1295,17 @@ async def start(
     prompt = clean_prompt(prompt)
     if not prompt:
         return _refuse("empty_prompt", kind)
-    if from_photo and kind != "video":
-        return _refuse("photo_picture", kind)
     verdict = screen(prompt, from_photo)
     if verdict == "refuse":
         # INFO, not WARNING: WARNING+ reaches the self-audit digest; the metric counts it.
         logger.info("[MEDIA] Refused a %s by the content screen (photo=%s)", kind, from_photo)
         return _refuse("unsafe", kind)
+    if verdict == "photo_risky":
+        logger.info("[MEDIA] Refused a %s from a photo: a bare-skin scene", kind)
+        return _refuse("photo_risky", kind)
+    if from_photo and kind == "picture" and names_person(prompt):
+        logger.info("[MEDIA] Refused a picture from a photo: the description names a person")
+        return _refuse("photo_people", kind)
     safe = verdict == "safe"
 
     # Check + reserve under the lock; the HTTP calls run outside it. _starting
@@ -1036,18 +1319,85 @@ async def start(
         _starting += 1
     # Shielded: a cancelled tool call (a client that hung up) must not leave a
     # job ComfyUI already has without its row or its watcher (nobody would
-    # collect the file or clear the prompt from /history).
+    # collect the file or clear the prompt from /history). The shield also
+    # covers the wait for Helios (_box_ready): a caller that hangs up during
+    # it still gets the job, as an inbox card. A start that ends after
+    # shutdown() leaves a queued row that resume_pending() picks up.
     task = asyncio.ensure_future(_start_reserved(kind, prompt, shape, seconds, from_photo, safe))
     _start_tasks.add(task)
     task.add_done_callback(_start_tasks.discard)
     return await asyncio.shield(task)
 
 
+async def _photo_person_check(png: bytes) -> Optional[bool]:
+    """media_prompt.photo_shows_person(), with any failure as None (unknown)."""
+    from orchestrator import media_prompt  # lazy: it pulls in the model client
+
+    try:
+        return await media_prompt.photo_shows_person(png)
+    except Exception as e:
+        logger.info("[MEDIA] The photo person check broke: %s", type(e).__name__)
+        return None
+
+
+async def _rewrite_prompt(
+    prompt: str, photo: Optional[Tuple[bytes, Tuple[int, int]]], safe: bool
+) -> Optional[Tuple[str, bool, bool]]:
+    """(prompt, safe, rewritten): the brain's rewrite of a picture prompt
+    (media_prompt.py) when it works and passes the checks, else the prompt as
+    it was; None = refuse the job. Both texts are screened together, since a
+    rewrite spells out what the original only hinted at ("s e x y" → sexy, a
+    young word swapped for an adult one): a sexual word next to someone young
+    or a photo refuses the job. The rewrite is dropped (the original runs)
+    when either text names someone young, or, from a photo, when it names a
+    person or a bare-skin scene. A safe verdict keeps the job safe."""
+    from orchestrator import media_prompt  # lazy: it pulls in the model client
+
+    from_photo = photo is not None
+    mode = "photo" if from_photo else "text"
+    try:
+        better, outcome = await media_prompt.rewrite(prompt, photo[0] if photo else None)
+    except Exception as e:
+        logger.info("[MEDIA] The prompt rewrite broke: %s", type(e).__name__)
+        better, outcome = None, "error"
+    if better is not None:
+        better = clean_prompt(better) or None  # what is screened is what is sent
+        if better is None:
+            outcome = "unusable"
+    refused = False
+    if better is not None:
+        verdict = screen(prompt, from_photo, rewrite=better)
+        if verdict == "refuse":
+            logger.info("[MEDIA] The rewritten prompt spelled out a refused picture; nothing was started")
+            better, outcome, refused = None, "refused", True
+        else:
+            # Someone young in either text keeps the job safe, used or not:
+            # the brain read the request that way.
+            safe = safe or verdict != "ok"
+            # Someone young in either text: never elaborated (the rewriter
+            # describes build, pose and clothes, past any word list).
+            if (
+                verdict == "photo_risky"
+                or (from_photo and (names_person(better) or _REWRITE_PERSON_RE.search(_fold(better))))
+                or names_young(better)
+                or names_young(prompt)
+            ):
+                logger.info("[MEDIA] The rewritten prompt added what the picture can't have; kept the brain's own")
+                better, outcome = None, "discarded"
+    MEDIA_PROMPT_REWRITE_TOTAL.labels(mode=mode, outcome=outcome).inc()
+    if refused:
+        return None
+    if better is None:
+        return prompt, safe, False
+    return better, safe, True
+
+
 async def _start_reserved(
     kind: str, prompt: str, shape: Any, seconds: Any, from_photo: bool, safe: bool
 ) -> Dict[str, Any]:
-    """start() once its slot is reserved: photo → upload → queue → row →
-    watcher. Gives the slot back at the end."""
+    """start() once its slot is reserved: photo → box ready → person check
+    (picture from a photo) → prompt rewrite (picture) → upload → queue → row
+    → watcher. Gives the slot back at the end."""
     global _starting
     try:
         photo = None
@@ -1056,15 +1406,42 @@ async def _start_reserved(
             if photo is None:
                 return _refuse("no_photo", kind)
 
-        shape = photo[1] if photo else _clean_shape(kind, shape)
+        asked = str(shape or "").strip().lower()
+        if photo and kind == "video":
+            shape = photo_shape(photo[1], kind)  # a video starts on the photo: its orientation
+        elif photo and asked not in PICTURE_SIZES:
+            shape = photo_shape(photo[1], kind)  # a picture keeps the photo's shape unless one was asked for
+        else:
+            shape = _clean_shape(kind, asked)
         secs = _clean_seconds(seconds) if kind == "video" else 0
+        rewritten = False
         job_id = uuid.uuid4().hex
         seed = random.randint(0, 2**53)
         try:
             async with _client() as client:
+                if wakes_helios():
+                    ready = await _box_ready(client)
+                    if ready:
+                        outcome = "waking" if ready == "waking" else "unreachable"
+                        MEDIA_JOBS_TOTAL.labels(kind=kind, outcome=outcome).inc()
+                        if outcome == "unreachable":
+                            logger.warning("[MEDIA] ComfyUI on Helios isn't answering; a %s wasn't started", kind)
+                        return {"ok": False, "error": ready}
+                if photo and kind == "picture":
+                    # The picture model redraws whoever is in the photo in any
+                    # pose: pets, animals and things only. Fails closed. After
+                    # _box_ready: an asleep Helios is woken, not "unchecked".
+                    person = await _photo_person_check(photo[0])
+                    if person is not False:
+                        return _refuse("photo_person" if person else "photo_unchecked", kind)
+                if kind == "picture" and settings.comfyui_prompt_rewrite:
+                    rewrite = await _rewrite_prompt(prompt, photo, safe)
+                    if rewrite is None:
+                        return _refuse("unsafe", kind)
+                    prompt, safe, rewritten = rewrite
                 start_image = await _upload_photo(client, photo[0], "png", job_id) if photo else None
                 if kind == "picture":
-                    graph = picture_graph(prompt, shape, seed, safe=safe)
+                    graph = picture_graph(prompt, shape, seed, reference_image=start_image, safe=safe)
                 else:
                     graph = video_graph(prompt, shape, secs, seed, start_image, safe=safe)
                 prompt_id, outcome = await _queue(client, graph)
@@ -1082,7 +1459,7 @@ async def _start_reserved(
 
     MEDIA_JOBS_TOTAL.labels(kind=kind, outcome="started").inc()
     logger.info(
-        "[MEDIA] Queued %s %s (%s%s, photo=%s, safe=%s, %d-char prompt)",
+        "[MEDIA] Queued %s %s (%s%s, photo=%s, safe=%s, %d-char prompt, rewritten=%s)",
         kind,
         job_id,
         shape,
@@ -1090,6 +1467,7 @@ async def _start_reserved(
         bool(photo),
         safe,
         len(prompt),
+        rewritten,
     )
     return {
         "ok": True,
@@ -1115,6 +1493,8 @@ _FAIL_TEXT = {
     "lost": "The image box restarted before the {kind} was done. Ask me again.",
     "error": "The image box hit an error making the {kind}. Ask me again, or check ComfyUI.",
     "bad_file": "The {kind} didn't come out right. Ask me again.",
+    "box_off": "Helios, the box that makes pictures and videos, was switched off before the {kind} was done. "
+    "Ask me again once it's back on.",
 }
 
 
@@ -1185,6 +1565,7 @@ async def _watch(job: Dict[str, Any]) -> None:
     missing = 0
     warned = False
     queue_checked = float("-inf")
+    plug_checked = float("-inf")
     try:
         async with _client() as client:
             while True:
@@ -1229,6 +1610,20 @@ async def _watch(job: Dict[str, Any]) -> None:
                     if not warned:
                         logger.warning("[MEDIA] Polling %s failed (will retry): %s", job["id"], type(e).__name__)
                         warned = True
+                    # No connection on Helios: if the plug's switch is off, a power
+                    # cut emptied ComfyUI's queue. Say so now, not at the deadline.
+                    # The switch only: a low power reading (a sensor blip) must not
+                    # close a job that may still be running.
+                    if (
+                        isinstance(e, httpx.TransportError)
+                        and time.monotonic() - plug_checked >= PLUG_CHECK_SECONDS
+                        and wakes_helios()
+                    ):
+                        plug_checked = time.monotonic()
+                        switch, _ = await _plug()
+                        if switch == "off":
+                            await _fail(job, "box_off")
+                            return
                 if datetime.now(UTC) >= deadline:
                     await _drop_pending(client, prompt_id)
                     await _fail(job, "timeout")
@@ -1252,6 +1647,14 @@ async def resume_pending() -> int:
     the ones far past their deadline. Returns watchers started."""
     if not enabled():
         return 0
+    # Booleans only: says whether the Helios paths (wake, box_off, sleep
+    # refusal) are on, e.g. when MODEL_URL and COMFYUI_URL name the same box
+    # differently (a name and an IP) and on_brain_box() can't match them.
+    logger.info(
+        "[MEDIA] ComfyUI on the brain's box: %s; wakes Helios: %s",
+        "yes" if on_brain_box() else "no",
+        "yes" if wakes_helios() else "no",
+    )
     started = 0
     now = datetime.now(UTC)
     for job in await asyncio.to_thread(_queued_jobs):
@@ -1283,14 +1686,27 @@ _REFUSAL_TEXT = {
     "kind_off": "Making {kind}s isn't set up on this install.",
     "bad_kind": "kind must be picture or video.",
     "empty_prompt": "Nothing was started: the prompt was empty. Describe what to make.",
-    "photo_picture": "Nothing was started: starting from a photo works for videos only.",
     "unsafe": "Nothing was started: Jess doesn't make sexual or nude pictures or videos of anyone young, or from "
     "a photo of a real person. Tell the user.",
     "busy": "Nothing was started: {pending} pictures/videos are already being made. Tell the user to wait for "
     "those first.",
     "no_photo": "Nothing was started: there's no recent photo in this chat to start from (or it isn't a JPEG, "
     "PNG or WebP). Ask the user to share the photo again.",
+    "photo_risky": "Nothing was started: pictures and videos from a photo can't show baths, showers, towels, "
+    "swimwear or bare skin (the photo may show a real person). Tell the user and suggest another scene.",
+    "photo_person": "Nothing was started: the photo shows a person (or part of one), and new pictures from a photo "
+    "are made of pets, animals and things only. Tell the user; a picture described in words works.",
+    "photo_people": "Nothing was started: new pictures from a photo are made of pets, animals and things only, and "
+    "this one names a person. Tell the user; leave the person out, or describe the picture in words without the "
+    "photo.",
+    "photo_unchecked": "Nothing was started: the photo couldn't be checked for people before making a picture from "
+    "it (no clear answer, or vision isn't available). Tell the user to try again in a minute; a picture described "
+    "in words works.",
     "unreachable": "Nothing was started: the image box (ComfyUI) isn't answering. Tell the user it may be off.",
+    "unreachable_helios": "Nothing was started: the picture maker on Helios isn't answering (it may still be "
+    "starting up). Tell the user to ask again in a minute or two.",
+    "waking": "Nothing was started: Helios, the box that makes pictures and videos, was asleep. It's waking up "
+    "now; tell the user to ask again in about two minutes.",
     "rejected_models": "Nothing was started: the image box doesn't have a model file named in Jess's settings "
     "(COMFYUI_* in .env). Tell the user.",
     "rejected": "Nothing was started: the image box refused the request. Tell the user.",

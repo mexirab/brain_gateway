@@ -132,6 +132,7 @@ TRUSTED_RESULT_TOOLS = frozenset(
         "workout_setup",
         "modify_workout",
         "make_media",  # fixed text built in code; the picture comes later
+        "make_music",  # fixed text built in code; the song comes later
     }
 )
 

@@ -1,4 +1,6 @@
-# Qwen4-35B-A3B trial (2026-12-04) — now the live brain
+# Qwen4-35B-A3B trial (2026-12-04) — live 2026-12-04 → 2026-12-08, now the rollback
+
+> **Superseded 2026-12-08** by Qwen4-35B-A3B-Unbound Q4_K_M on the RTX 5090 alone at 64K (`QWEN4_UNBOUND.md`). This build's unit is now `tts/llama-server-primary-qwen4-q8.service` (on Helios: `llama-server-primary.service.qwen4-q8.bak`). Below, "the live unit" / `tts/llama-server-primary.service` means that rollback copy.
 
 **Outcome:** the uncensored build of Qwen4-35B-A3B (Q8_0) replaced Qwen3.8-Flash-Next on 2026-12-04.
 - It runs on Helios with llama.cpp v1.1.1, split across both GPUs (`-ts 40,60`), 262K context, vision included.

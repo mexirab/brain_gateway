@@ -1182,16 +1182,16 @@ STATIC_TOOLS = [
                     },
                     "correspondent": {
                         "type": "string",
-                        "description": "Optional sender/author name (e.g. 'IRS', 'Dr Smith Clinic').",
+                        "description": "Optional sender/author name that already exists in Paperless (e.g. 'IRS', 'Dr Smith Clinic').",
                     },
                     "document_type": {
                         "type": "string",
-                        "description": "Optional doc type label ('invoice', 'statement', 'medical', 'tax', etc.).",
+                        "description": "Optional doc type that already exists in Paperless ('invoice', 'statement', 'medical', 'tax', etc.).",
                     },
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional tag names. Missing tags are created by Paperless if the server setting allows; otherwise ignored.",
+                        "description": "Optional tag names that already exist in Paperless, up to 10. Unknown ones are skipped and reported, never created.",
                     },
                 },
                 "required": ["filename"],
@@ -1679,8 +1679,9 @@ STATIC_TOOLS = [
             "name": "make_media",
             "description": (
                 "Make a new picture, or a short video (1-5 s), on the home image box when the user asks for one "
-                '("make me a picture of…", "draw…", "make a video of…", "animate this photo"). It runs in '
-                "the background: a picture takes about a minute, a video about 2 minutes per second. The result "
+                '("make me a picture of…", "draw…", "make a video of…", "animate this photo", "make more '
+                'pictures of my dog from this photo"). It runs in '
+                "the background: a picture takes about a minute, a 5-second video about 3 minutes. The result "
                 "shows up in the chat inbox. Say it's on its way; never describe it as done."
             ),
             "parameters": {
@@ -1692,14 +1693,19 @@ STATIC_TOOLS = [
                         "description": (
                             "Your detailed English description from the user's request, in full sentences: the "
                             "subject, how they look and what they do, the setting, the light, the style or kind of "
-                            "shot. Video: what moves and how the camera moves. From a photo: only what should "
-                            'happen. Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
+                            "shot. Video: what moves and how the camera moves. Video from a photo: only what should "
+                            'happen. Picture from a photo: who or what to keep from it ("the cat and the dog from '
+                            'the photo") and the new scene. '
+                            'Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
                         ),
                     },
                     "shape": {
                         "type": "string",
                         "enum": ["portrait", "landscape", "square"],
-                        "description": "Default portrait for people, landscape for scenes. Square is pictures only.",
+                        "description": (
+                            "Default portrait for people, landscape for scenes. Square is pictures only. From a "
+                            "photo, leave it out to keep the photo's shape (a video always keeps its orientation)."
+                        ),
                     },
                     "seconds": {
                         "type": "integer",
@@ -1709,10 +1715,53 @@ STATIC_TOOLS = [
                     },
                     "from_photo": {
                         "type": "boolean",
-                        "description": "Video only: start from the photo the user just shared in chat.",
+                        "description": (
+                            "Start from the photo the user just shared in chat: a video animates it; a picture "
+                            "puts the pets, animals or things in it in a new scene (not people: refused)."
+                        ),
                     },
                 },
                 "required": ["kind", "prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_music",
+            "description": (
+                "Make a new song, or an instrumental, on the home music box when the user asks for one "
+                '("make me a song about…", "write a song for…", "compose a lullaby", "make a jingle"). Write the '
+                "lyrics yourself from their idea unless they gave their own. It runs in the background, about a "
+                "minute. The song shows up in the chat inbox. Say it's on its way; never describe it as done."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style": {
+                        "type": "string",
+                        "description": (
+                            "One or two English sentences: genre, mood, tempo feel, instruments and the voice, "
+                            'e.g. "warm acoustic folk, fingerpicked guitar, soft female vocal, hopeful".'
+                        ),
+                    },
+                    "lyrics": {
+                        "type": "string",
+                        "description": (
+                            "The full lyrics, one sung line per line, in sections tagged [Verse], [Chorus], "
+                            "[Bridge], [Outro]. Short, singable lines. A 2-minute song is about two verses, the "
+                            "chorus twice and a bridge. Leave out for an instrumental."
+                        ),
+                    },
+                    "instrumental": {"type": "boolean", "description": "No vocals."},
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 240,
+                        "description": "Song length, default 120.",
+                    },
+                },
+                "required": ["style"],
             },
         },
     },
@@ -1799,6 +1848,10 @@ RESEARCH_TOOL_NAMES: frozenset[str] = frozenset({"look_it_up"})
 # forces it off on incomplete config); the handler stays registered and self-gates.
 MEDIA_TOOL_NAMES: frozenset[str] = frozenset({"make_media"})
 
+# Songs (music_maker.py) — hidden unless MUSIC_ENABLED (config.py forces it off
+# on incomplete config); the handler stays registered and self-gates.
+MUSIC_TOOL_NAMES: frozenset[str] = frozenset({"make_music"})
+
 # Assembled tool-list cache. Rebuilt only when the HA tool cache refreshes
 # (every ~5 min) or a feature flag flips — get_all_tools/get_voice_tools are
 # called on every LLM round, including tool-continuation rounds. The cache key
@@ -1823,6 +1876,7 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "GRIST_ENABLED", False),
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
         getattr(shared, "COMFYUI_ENABLED", False),
+        getattr(shared, "MUSIC_ENABLED", False),
     )
     if key != _tools_cache_key:
         static = STATIC_TOOLS
@@ -1844,6 +1898,8 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in RESEARCH_TOOL_NAMES]
         if not getattr(shared, "COMFYUI_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in MEDIA_TOOL_NAMES]
+        if not getattr(shared, "MUSIC_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in MUSIC_TOOL_NAMES]
         tools = [ha_tool] + static
         if shared.EXPERT_ENABLED and shared.JESS_ADVANCED:
             tools.append(_EXPERT_TOOL)
@@ -1918,6 +1974,9 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         # the chat inbox + a push, never in the reply. Hidden unless
         # COMFYUI_ENABLED (filtered from the full list).
         "make_media",
+        # "Make me a song about…" likewise (inbox + push). Hidden unless
+        # MUSIC_ENABLED.
+        "make_music",
     }
 )
 

@@ -137,13 +137,17 @@ def init_backends(http_client: httpx.AsyncClient):
 
 
 def _resolve_api_key(value: str) -> str:
-    """Resolve API key — supports ${ENV_VAR} syntax for env var references."""
+    """Resolve API key — supports ${ENV_VAR} syntax for env var references.
+
+    Stripped: a stray space or newline makes httpx raise "Illegal header value
+    b'Bearer <the whole key> '", and that text reaches logs (config.py
+    strips the Settings keys the same way)."""
     if not value:
         return ""
     if value.startswith("${") and value.endswith("}"):
         env_name = value[2:-1]
-        return os.environ.get(env_name, "")
-    return value
+        return os.environ.get(env_name, "").strip()
+    return value.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +494,8 @@ RESEARCH_CONTEXT7_API_KEY = settings.research_context7_api_key
 # Pictures + videos (`make_media`, media_maker.py) — config.py auto-disables it
 # on incomplete config; tool_definitions hides the tool when it is off.
 COMFYUI_ENABLED = settings.comfyui_enabled
+# Songs (`make_music`, music_maker.py) — same auto-disable + hiding rule.
+MUSIC_ENABLED = settings.music_enabled
 # Coder box gate (coder_gate.py) — routes answer 404 when off.
 CODER_ENABLED = settings.coder_enabled
 
@@ -547,6 +553,9 @@ VISION_TIMEOUT = settings.vision_timeout
 
 # Per-session image cache for follow-up analysis (keyed by session hash)
 _vision_image_cache: Dict[str, str] = {}
+# When each cached image was last seen in a chat request (time.monotonic(),
+# same keys): make_media uses a start photo only while it is recent.
+_vision_image_times: Dict[str, float] = {}
 
 # ---------------------------------------------------------------------------
 # MemPalace (unified memory system — replaces separate personal_rag)

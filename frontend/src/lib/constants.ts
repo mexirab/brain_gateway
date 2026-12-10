@@ -72,7 +72,7 @@ export const CLUSTER_NODES: readonly ClusterNode[] = [
     gpu: 'RTX 5090 + RTX PRO 5000',
     role: 'GPU model layer — asleep most of the time, woken by an HA smart plug',
     services: [
-      'Brain: Qwen4-35B-A3B uncensored on llama.cpp (RTX 5090 + RTX PRO 5000) — also does vision',
+      'Brain: Qwen4-35B-A3B-Unbound on llama.cpp (RTX 5090 alone) — also does vision',
       'STT: Parakeet TDT v2, int8 ONNX on CPU',
     ],
     power: 'wake-on-demand',

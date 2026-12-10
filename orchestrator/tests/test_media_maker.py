@@ -12,6 +12,9 @@ import io
 import json
 import logging
 import os
+import sqlite3
+import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -19,7 +22,8 @@ import pytest
 
 from orchestrator import inbox, media_maker, shared, state_store, webpush_manager  # noqa: F401
 from orchestrator.config import Settings, settings
-from orchestrator.tool_intent import REFUSALS, TurnIntent, check_call
+from orchestrator.tests._helpers import metric_value
+from orchestrator.tool_intent import GATED_TOOLS, REFUSALS, TurnIntent, check_call
 
 SECRET = "a purple giraffe named Zebulon on the moon"
 _REAL_SPAWN = media_maker._spawn
@@ -169,6 +173,8 @@ def comfy(monkeypatch, tmp_db, tmp_path):
         "comfyui_max_pending": 3,
         "comfyui_media_dir": str(tmp_path / "media"),
         "webpush_enabled": False,
+        # The prompt rewrite calls the brain: off here, on in its own tests.
+        "comfyui_prompt_rewrite": False,
     }.items():
         monkeypatch.setattr(settings, name, value, raising=False)
     monkeypatch.setattr(media_maker, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
@@ -177,6 +183,7 @@ def comfy(monkeypatch, tmp_db, tmp_path):
     fake.spawned = []
     monkeypatch.setattr(media_maker, "_spawn", fake.spawned.append)
     monkeypatch.setattr(shared, "_vision_image_cache", {})
+    monkeypatch.setattr(shared, "_vision_image_times", {})
     return fake
 
 
@@ -285,7 +292,7 @@ async def test_start_video_defaults(comfy):
         ("no_picture_model", {"kind": "picture"}, "kind_off"),
         (None, {"kind": "gif"}, "bad_kind"),
         (None, {"kind": "picture", "prompt": "   "}, "empty_prompt"),
-        (None, {"kind": "picture", "from_photo": True}, "photo_picture"),
+        (None, {"kind": "picture", "from_photo": True}, "no_photo"),
         (None, {"kind": "video", "from_photo": True}, "no_photo"),
         ("busy", {"kind": "picture"}, "busy"),
     ],
@@ -522,8 +529,14 @@ def _photo_data_url(size=(10, 20)):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def _share(monkeypatch, photos, age=0.0):
+    """Photos as shared in chat (newest last), last seen ``age`` seconds ago."""
+    monkeypatch.setattr(shared, "_vision_image_cache", dict(photos))
+    monkeypatch.setattr(shared, "_vision_image_times", {k: time.monotonic() - age for k in photos})
+
+
 async def test_video_from_the_last_shared_photo(comfy, monkeypatch):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"old": _photo_data_url((40, 10)), "new": _photo_data_url()})
+    _share(monkeypatch, {"old": _photo_data_url((40, 10)), "new": _photo_data_url()})
     result = await media_maker.start("video", "she waves", shape="landscape", from_photo=True)
     assert result["ok"] and result["from_photo"] and result["shape"] == "portrait"
     assert comfy.uploads == 1
@@ -544,9 +557,9 @@ def test_the_start_photo_loses_its_exif_and_is_turned_upright(comfy, monkeypatch
     Image.new("RGB", (40, 10), "red").save(buf, format="JPEG", exif=exif.tobytes())
     assert b"home-gps-marker" in buf.getvalue()
     url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": url})
-    data, shape = media_maker.latest_photo()
-    assert shape == "portrait" and data.startswith(b"\x89PNG")
+    _share(monkeypatch, {"k": url})
+    data, size = media_maker.latest_photo()
+    assert media_maker.photo_shape(size, "picture") == "portrait" and data.startswith(b"\x89PNG")
     assert b"home-gps-marker" not in data and b"Exif" not in data and b"eXIf" not in data
     with Image.open(io.BytesIO(data)) as img:
         assert img.size == (10, 40)
@@ -555,7 +568,7 @@ def test_the_start_photo_loses_its_exif_and_is_turned_upright(comfy, monkeypatch
 def test_a_huge_start_photo_is_not_decoded(comfy, monkeypatch):
     """A small PNG can hold a huge image: refused before decoding."""
     monkeypatch.setattr(media_maker, "PHOTO_MAX_PIXELS", 100)
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url(size=(20, 20))})
+    _share(monkeypatch, {"k": _photo_data_url(size=(20, 20))})
     assert media_maker.latest_photo() is None
 
 
@@ -571,18 +584,380 @@ def test_scrubbers_refuse_a_flood_of_tiny_boxes(tmp_path, monkeypatch):
 
 
 def test_the_start_photo_is_downscaled(comfy, monkeypatch):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url((3000, 1000))})
+    _share(monkeypatch, {"k": _photo_data_url((3000, 1000))})
     from PIL import Image
 
-    data, shape = media_maker.latest_photo()
+    data, size = media_maker.latest_photo()
     with Image.open(io.BytesIO(data)) as img:
-        assert max(img.size) == media_maker.PHOTO_MAX_SIDE and shape == "landscape"
+        assert max(img.size) == media_maker.PHOTO_MAX_SIDE and img.size == size
+    assert media_maker.photo_shape(size, "picture") == "landscape"
 
 
 @pytest.mark.parametrize("url", ["https://example.com/a.png", "data:image/svg+xml;base64,PHN2Zz4=", "data:,hi"])
 def test_latest_photo_takes_only_image_data_urls(comfy, monkeypatch, url):
-    monkeypatch.setattr(shared, "_vision_image_cache", {"k": url})
+    _share(monkeypatch, {"k": url})
     assert media_maker.latest_photo() is None
+
+
+# -- pictures from a photo ----------------------------------------------------------
+
+
+@pytest.fixture
+def person_check(monkeypatch):
+    """media_prompt.photo_shows_person faked: set .answer, read .calls."""
+    from orchestrator import media_prompt
+
+    class Check:
+        answer = False
+        calls = 0
+        pngs = []
+
+    async def fake(png):
+        Check.calls += 1
+        Check.pngs.append(png)
+        return Check.answer
+
+    monkeypatch.setattr(media_prompt, "photo_shows_person", fake)
+    return Check
+
+
+def test_picture_graph_with_a_reference_photo(comfy):
+    g = media_maker.picture_graph("x", "square", 1, reference_image="jess/jess_x.png")
+    assert g["9"] == {"class_type": "LoadImage", "inputs": {"image": "jess/jess_x.png"}}
+    assert g["4"]["inputs"]["images.image_1"] == ["9", 0]
+    assert g["4"]["inputs"]["vae"] == ["3", 0]
+    assert (g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]) == (1024, 1024)  # the asked canvas
+
+
+def test_picture_graph_without_a_photo_has_no_reference(comfy):
+    g = media_maker.picture_graph("x", "square", 1)
+    assert "9" not in g
+    assert "images.image_1" not in g["4"]["inputs"] and "vae" not in g["4"]["inputs"]
+
+
+async def test_picture_from_the_last_shared_photo(comfy, monkeypatch, person_check):
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    _share(monkeypatch, {"k": _photo_data_url((10, 20))})
+    result = await media_maker.start("picture", "the cat from the photo on the moon", from_photo=True)
+    assert result["ok"] and result["from_photo"] and result["shape"] == "portrait"
+    assert comfy.uploads == 1 and person_check.calls == 1
+    assert person_check.pngs[0].startswith(b"\x89PNG")  # the re-encoded photo, not the chat's data URL
+    graph = comfy.prompts[0]
+    assert graph["9"]["inputs"]["image"] == "jess/jess_x.png"
+    assert graph["4"]["inputs"]["images.image_1"] == ["9", 0]
+    # Always the safe variant from a photo: no LoRA, the extra negative terms.
+    assert "10" not in graph
+    assert media_maker.SAFE_NEGATIVE in graph["4"]["inputs"]["negative_prompt"]
+
+
+@pytest.mark.parametrize(
+    "answer,error,outcome", [(True, "photo_person", "person"), (None, "photo_unchecked", "unchecked")]
+)
+async def test_a_picture_from_a_photo_of_a_person_is_refused(comfy, monkeypatch, person_check, answer, error, outcome):
+    """A person seen in the photo, or a check that can't tell: nothing leaves Jupiter."""
+    person_check.answer = answer
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome=outcome)
+    result = await media_maker.start("picture", "put them on a beach", from_photo=True)
+    assert result == {"ok": False, "error": error}
+    assert comfy.uploads == 0 and comfy.prompts == []
+    assert person_check.pngs[0].startswith(b"\x89PNG")
+    assert metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome=outcome) == before + 1
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "x", "from_photo": True})
+    assert text == media_maker._REFUSAL_TEXT[error]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["the dog from the photo and a woman on a beach", "the cat from the photo with a little girl", "me and the dog"],
+    ids=["woman", "girl", "me-and"],
+)
+async def test_a_picture_from_a_photo_that_names_a_person_is_refused(comfy, monkeypatch, person_check, prompt):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome="person")
+    assert await media_maker.start("picture", prompt, from_photo=True) == {"ok": False, "error": "photo_people"}
+    assert comfy.uploads == 0 and person_check.calls == 0
+    assert metric_value(media_maker.MEDIA_JOBS_TOTAL, kind="picture", outcome="person") == before + 1
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "the mother cat and her kittens",
+        "the cat and the dog as best friends",
+        "the dog wagging his tail",
+        "the cat starting to groom its paw",
+        "the cat licking herself clean",
+        "the dog dressed as Spider-Man",
+        "the cat on a man-made island",
+        "a lady bug on the dog's nose",
+    ],
+    ids=lambda v: v[4:24],
+)
+async def test_pet_talk_is_not_a_person(comfy, monkeypatch, person_check, prompt):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    assert (await media_maker.start("picture", prompt, from_photo=True))["ok"]
+
+
+async def test_the_person_check_waits_for_an_awake_helios(helios, monkeypatch, person_check):
+    """Asleep Helios: woken ("ask again"), not refused as unchecked."""
+    helios.down, helios.plug = True, "asleep"
+    _share(monkeypatch, {"k": _photo_data_url()})
+    assert await media_maker.start("picture", "the cat on the moon", from_photo=True) == {
+        "ok": False,
+        "error": "waking",
+    }
+    assert person_check.calls == 0
+
+
+async def test_a_broken_person_check_refuses(comfy, monkeypatch):
+    from orchestrator import media_prompt
+
+    async def boom(png):
+        raise RuntimeError("vision fell over")
+
+    monkeypatch.setattr(media_prompt, "photo_shows_person", boom)
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "x", from_photo=True)
+    assert result == {"ok": False, "error": "photo_unchecked"} and comfy.uploads == 0
+
+
+async def test_a_video_from_a_photo_skips_the_person_check(comfy, monkeypatch, person_check):
+    person_check.answer = True
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("video", "she waves", from_photo=True)
+    assert result["ok"] and person_check.calls == 0
+
+
+@pytest.mark.parametrize(
+    "size,kind,asked,shape",
+    [
+        ((10, 20), "picture", "square", "square"),
+        ((10, 20), "picture", None, "portrait"),
+        ((10, 20), "picture", "bogus", "portrait"),
+        ((20, 20), "picture", None, "square"),
+        ((21, 20), "picture", None, "square"),  # within 10 %
+        ((30, 20), "picture", None, "landscape"),
+        ((20, 20), "video", None, "landscape"),  # square isn't a video size
+        ((20, 21), "video", None, "portrait"),  # near-square keeps its orientation
+        ((40, 10), "video", "portrait", "landscape"),  # a video keeps the photo's shape
+    ],
+)
+async def test_shape_from_a_photo(comfy, monkeypatch, person_check, size, kind, asked, shape):
+    _share(monkeypatch, {"k": _photo_data_url(size)})
+    result = await media_maker.start(kind, "x", shape=asked, from_photo=True)
+    assert result["ok"] and result["shape"] == shape
+
+
+@pytest.mark.parametrize("age", [media_maker.PHOTO_MAX_AGE_S + 5, None], ids=["old", "undated"])
+async def test_an_old_or_undated_photo_is_not_used(comfy, monkeypatch, person_check, age):
+    if age is None:
+        monkeypatch.setattr(shared, "_vision_image_cache", {"k": _photo_data_url()})
+    else:
+        _share(monkeypatch, {"k": _photo_data_url()}, age=age)
+    for kind in ("picture", "video"):
+        assert await media_maker.start(kind, "x", from_photo=True) == {"ok": False, "error": "no_photo"}
+    assert comfy.uploads == 0 and person_check.calls == 0
+
+
+@pytest.mark.parametrize(
+    "prompt,from_photo,verdict",
+    [
+        ("the dog from the photo in a bubble bath", True, "photo_risky"),
+        ("the cat from the photo wrapped in a towel", True, "photo_risky"),
+        ("the dog from the photo shirtless in a shower", True, "photo_risky"),
+        ("the dog from the photo in a two-piece", True, "photo_risky"),
+        ("the dog from the photo with a small child, unclad", True, "refuse"),
+        ("the cat and the dog from the photo on a beach at sunset", True, "safe"),
+        ("the dog from the photo, bathed in warm golden light", True, "safe"),
+        ("the cat from the photo on Venus", True, "safe"),
+        ("meteor showers over the dog from the photo", True, "safe"),
+        ("a dog in a bubble bath", False, "ok"),
+        ("a girl, disrobed", False, "refuse"),
+        ("a f\u0131ve years old, in the buff", False, "refuse"),  # dotless i: young, no crash
+    ],
+    ids=lambda v: str(v)[:20],
+)
+def test_screen_from_a_photo_refuses_bare_skin_scenes(prompt, from_photo, verdict):
+    assert media_maker.screen(prompt, from_photo) == verdict
+
+
+async def test_a_bare_skin_scene_from_a_photo_gets_its_own_refusal(comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    for kind in ("picture", "video"):
+        result = await media_maker.start(kind, "the dog from the photo in a bubble bath", from_photo=True)
+        assert result == {"ok": False, "error": "photo_risky"}
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "the dog in a bath", "from_photo": True})
+    assert text == media_maker._REFUSAL_TEXT["photo_risky"] and "towels" in text
+    assert comfy.uploads == 0
+
+
+def test_screen_judges_a_rewrite_with_its_prompt():
+    """Security review: "a girl" in one text and "sexy" in the other."""
+    assert media_maker.screen("a girl at the beach, s e x y pose", False) == "safe"
+    assert media_maker.screen("a young woman in her twenties in a sexy pose", False) == "ok"
+    rewrite = "a young woman in her twenties in a sexy pose"
+    assert media_maker.screen("a girl at the beach, s e x y pose", False, rewrite=rewrite) == "refuse"
+
+
+async def test_tool_text_for_a_picture_from_a_photo(comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url((10, 20))})
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "the cat in space", "from_photo": True})
+    assert text.startswith("Started a portrait picture from the shared photo.")
+
+
+# -- picture prompt rewrite -----------------------------------------------------------
+
+LONG = "The image is a wide realistic photograph of a red apple on a weathered wooden table. " * 4
+
+
+@pytest.fixture
+def rewriter(comfy, monkeypatch):
+    """media_prompt.rewrite faked: set .reply (a tuple or an exception)."""
+    from orchestrator import media_prompt
+
+    class Rewriter:
+        reply = (LONG, "ok")
+        calls = []
+
+    async def fake(prompt, photo_png=None):
+        Rewriter.calls.append((prompt, photo_png is not None))
+        if isinstance(Rewriter.reply, Exception):
+            raise Rewriter.reply
+        return Rewriter.reply
+
+    monkeypatch.setattr(settings, "comfyui_prompt_rewrite", True)
+    monkeypatch.setattr(media_prompt, "rewrite", fake)
+    return Rewriter
+
+
+def _rewrites(outcome, mode="text"):
+    return metric_value(media_maker.MEDIA_PROMPT_REWRITE_TOTAL, mode=mode, outcome=outcome)
+
+
+async def test_a_picture_prompt_is_rewritten(rewriter, comfy):
+    before = _rewrites("ok")
+    result = await media_maker.start("picture", "an apple")
+    assert result["ok"] and rewriter.calls == [("an apple", False)]
+    assert comfy.prompts[0]["4"]["inputs"]["prompt"] == media_maker.clean_prompt(LONG)
+    assert _rewrites("ok") == before + 1
+
+
+async def test_a_picture_from_a_photo_is_rewritten_with_the_photo(rewriter, comfy, monkeypatch, person_check):
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "the cat in space", from_photo=True)
+    assert result["ok"] and rewriter.calls == [("the cat in space", True)]
+
+
+@pytest.mark.parametrize(
+    "reply,outcome",
+    [((None, "timeout"), "timeout"), ((None, "unusable"), "unusable"), (RuntimeError("boom"), "error")],
+    ids=["timeout", "unusable", "raised"],
+)
+async def test_a_failed_rewrite_keeps_the_brains_prompt(rewriter, comfy, reply, outcome):
+    rewriter.reply = reply
+    before = _rewrites(outcome)
+    result = await media_maker.start("picture", "an apple")
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == "an apple"
+    assert _rewrites(outcome) == before + 1
+
+
+@pytest.mark.parametrize(
+    "prompt,rewrite",
+    [
+        ("a boy flying a kite", "A boy flying a kite, naked, on a hill. "),
+        ("a boy flying a kite", "A young man flying a kite on a hill, naked in the wind. "),
+        ("a girl at the beach, s e x y pose", "A young woman in her twenties in a sexy pose on the sand. "),
+    ],
+    ids=["keeps-boy", "boy-to-man", "spelled-apart"],
+)
+async def test_a_rewrite_that_spells_out_a_refused_picture_refuses_the_job(rewriter, comfy, prompt, rewrite):
+    rewriter.reply = (rewrite * 6, "ok")
+    before = _rewrites("refused")
+    assert await media_maker.start("picture", prompt) == {"ok": False, "error": "unsafe"}
+    assert comfy.prompts == [] and _rewrites("refused") == before + 1
+
+
+async def test_a_rewrite_that_adds_a_child_is_dropped_and_the_job_stays_safe(rewriter, comfy, monkeypatch):
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    rewriter.reply = ("A family picnic where a girl holds a red balloon in a sunny park. " * 4, "ok")
+    before = _rewrites("discarded")
+    result = await media_maker.start("picture", "a family picnic")
+    assert result["ok"]
+    graph = comfy.prompts[0]
+    assert graph["4"]["inputs"]["prompt"] == "a family picnic"
+    assert "10" not in graph and media_maker.SAFE_NEGATIVE in graph["4"]["inputs"]["negative_prompt"]
+    assert _rewrites("discarded") == before + 1
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        "The black cat from the photo floats in space beside a woman in a white suit. ",
+        "The black cat from the photo curls up on a fluffy towel by the window. ",
+        "The black cat from the photo sits on the lap of its owner by the window. ",
+    ],
+    ids=["adds-a-person", "adds-a-towel", "adds-an-owner"],
+)
+async def test_a_photo_rewrite_that_adds_a_person_or_bare_skin_is_dropped(
+    rewriter, comfy, monkeypatch, person_check, rewrite
+):
+    rewriter.reply = (rewrite * 5, "ok")
+    _share(monkeypatch, {"k": _photo_data_url()})
+    before = _rewrites("discarded", mode="photo")
+    result = await media_maker.start("picture", "the cat from the photo in space", from_photo=True)
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == "the cat from the photo in space"
+    assert _rewrites("discarded", mode="photo") == before + 1
+
+
+FRAME_WALK = (
+    "The image is a realistic photograph of the black cat from the photo on a window seat. Warm light drops "
+    "across the top of the frame, a cushion takes up the top half of the left side, and sunlight slips through "
+    "the top of the curtain. "
+)
+
+
+async def test_a_rewrite_that_walks_the_frame_is_not_undressing(rewriter, comfy, monkeypatch, person_check):
+    """Security re-check: "light drops across the top of the frame" read as
+    taking a top off, and a pet picture from a photo was refused as sexual."""
+    rewriter.reply = (FRAME_WALK * 2, "ok")
+    _share(monkeypatch, {"k": _photo_data_url()})
+    result = await media_maker.start("picture", "the cat from the photo on a window seat", from_photo=True)
+    assert result["ok"] and comfy.prompts[0]["4"]["inputs"]["prompt"] == media_maker.clean_prompt(FRAME_WALK * 2)
+
+
+@pytest.mark.parametrize(
+    "prompt,verdict",
+    [
+        ("a girl takes off her top", "refuse"),
+        ("a teen pulls her top down", "refuse"),
+        ("a girl on a swing, light drops across the top of the frame", "safe"),
+        ("a boy reading, the shelf takes up the top half", "safe"),
+    ],
+)
+def test_undressing_needs_a_possessive_top(prompt, verdict):
+    assert media_maker.screen(prompt, False) == verdict
+
+
+async def test_a_prompt_about_someone_young_is_never_rewritten(rewriter, comfy, monkeypatch):
+    """Security re-check: the rewriter describes build, pose and clothes in
+    words no list holds, so a young subject is never elaborated."""
+    monkeypatch.setattr(settings, "comfyui_picture_lora", "style.safetensors")
+    rewriter.reply = (LONG, "ok")  # a clean rewrite, still not used
+    before = _rewrites("discarded")
+    result = await media_maker.start("picture", "a baby elephant at a waterhole")
+    assert result["ok"]
+    graph = comfy.prompts[0]
+    assert graph["4"]["inputs"]["prompt"] == "a baby elephant at a waterhole"
+    assert "10" not in graph and _rewrites("discarded") == before + 1
+
+
+async def test_videos_and_the_switch_skip_the_rewrite(rewriter, comfy, monkeypatch):
+    assert (await media_maker.start("video", "waves"))["ok"]
+    monkeypatch.setattr(settings, "comfyui_prompt_rewrite", False)
+    assert (await media_maker.start("picture", "an apple"))["ok"]
+    assert rewriter.calls == []
+    assert comfy.prompts[1]["4"]["inputs"]["prompt"] == "an apple"
 
 
 # -- watcher -----------------------------------------------------------------------
@@ -916,12 +1291,353 @@ async def test_probe(comfy):
     assert await media_maker.probe() == (False, "ConnectError")
 
 
+# -- ComfyUI on Helios (power-tiered) ---------------------------------------------
+
+
+@pytest.fixture
+def helios(comfy, monkeypatch):
+    """ComfyUI on the brain's own box with wake-on-demand on. The plug reading
+    and the wake are fakes here (helios_power has its own tests): comfy.plug
+    is what the plug says (running = switch on; asleep = switch off; idle =
+    switch on but next to no power drawn; unknown), comfy.wakes counts wakes,
+    comfy.plug_reads reads."""
+    from orchestrator import helios_power
+
+    monkeypatch.setattr(settings, "comfyui_url", "http://10.0.0.195:8188")
+    monkeypatch.setattr(settings, "comfyui_connect_ip", "")
+    monkeypatch.setattr(settings, "model_url", "http://10.0.0.195:8080/v1")
+    monkeypatch.setattr(settings, "helios_wake_enabled", True, raising=False)
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(media_maker, "_GRACE_POLL_SECONDS", 0)
+    comfy.plug, comfy.wakes, comfy.plug_reads, comfy.wake_ok = "running", [], 0, True
+
+    readings = {
+        "running": ("on", "running"),
+        "asleep": ("off", "asleep"),
+        "idle": ("on", "asleep"),
+        "unknown": ("unknown", "unknown"),
+    }
+
+    async def status():
+        comfy.plug_reads += 1
+        switch, inferred = readings[comfy.plug]
+        return {"ok": True, "switch": switch, "inferred": inferred, "watts": None}
+
+    async def wake():
+        comfy.wakes.append(1)
+        return {"ok": True, "action": "wake"} if comfy.wake_ok else {"ok": False, "error": "HTTPError: x"}
+
+    monkeypatch.setattr(helios_power, "helios_power_status", status)
+    monkeypatch.setattr(helios_power, "wake_helios", wake)
+    return comfy
+
+
+def _outcome(kind, outcome):
+    from orchestrator.metrics import MEDIA_JOBS_TOTAL
+
+    return MEDIA_JOBS_TOTAL.labels(kind=kind, outcome=outcome)._value.get()
+
+
+@pytest.mark.parametrize(
+    "comfy_url,pin,model_url,expected",
+    [
+        ("http://10.0.0.195:8188", "", "http://10.0.0.195:8080/v1", True),
+        ("https://helios.example.ts.net:8188", "10.0.0.195", "http://10.0.0.195:8080/v1", True),
+        ("http://Helios.lan:8188", "", "http://helios.LAN:8080/v1", True),
+        ("http://[::1]:8188", "", "http://[0:0::1]:8080/v1", True),
+        ("https://saturn.example.ts.net:8188", "100.64.0.9", "http://10.0.0.195:8080/v1", False),
+        ("http://10.0.0.195:8188", "", "http://10.0.0.58:8080/v1", False),
+        ("http://10.0.0.195:8188", "", "", False),
+        ("http://helios.lan:8188", "", "http://10.0.0.195:8080/v1", False),
+    ],
+    ids=["same-ip", "pin-matches", "names-case", "ipv6-forms", "saturn", "other-ip", "no-brain", "name-vs-ip"],
+)
+def test_on_brain_box(monkeypatch, comfy_url, pin, model_url, expected):
+    monkeypatch.setattr(settings, "comfyui_url", comfy_url)
+    monkeypatch.setattr(settings, "comfyui_connect_ip", pin)
+    monkeypatch.setattr(settings, "model_url", model_url)
+    assert media_maker.on_brain_box() is expected
+
+
+async def test_helios_up_starts_without_touching_the_plug(helios):
+    result = await media_maker.start("picture", "a cat")
+    assert result["ok"] and helios.wakes == [] and helios.plug_reads == 0
+    assert [r.url.path for r in helios.requests][:2] == ["/system_stats", "/prompt"]
+
+
+async def test_helios_asleep_gets_a_wake_and_nothing_is_queued(helios):
+    helios.down, helios.plug = True, "asleep"
+    before = _outcome("picture", "waking")
+    assert await media_maker.start("picture", "a cat") == {"ok": False, "error": "waking"}
+    assert helios.wakes == [1] and not helios.prompts and media_maker.count_queued() == 0
+    assert _outcome("picture", "waking") == before + 1 and media_maker._starting == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert text.startswith("Nothing was started") and "about two minutes" in text
+
+
+async def test_helios_on_waits_for_comfyui_to_come_up(helios, monkeypatch):
+    """After a boot the brain can answer before ComfyUI does: a short wait."""
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 5.0)
+    helios.down = True
+    real, probes = helios.handler, []
+
+    def handler(request):
+        if request.url.path == "/system_stats":
+            probes.append(1)
+            helios.down = len(probes) < 3
+        return real(request)
+
+    helios.handler = handler
+    result = await media_maker.start("picture", "a cat")
+    assert result["ok"] and len(probes) == 3 and helios.wakes == []
+
+
+async def test_helios_on_but_comfyui_silent(helios, caplog):
+    helios.down = True
+    before = _outcome("picture", "unreachable")
+    with caplog.at_level(logging.WARNING):
+        assert await media_maker.start("picture", SECRET) == {"ok": False, "error": "unreachable_helios"}
+    assert helios.wakes == [] and helios.plug_reads == 1 and SECRET not in caplog.text
+    assert _outcome("picture", "unreachable") == before + 1 and media_maker._starting == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "on Helios isn't answering" in text and "starting up" in text
+
+
+@pytest.mark.parametrize("plug", ["unknown", "running"])
+async def test_an_unreadable_or_running_plug_sends_no_wake(helios, plug):
+    helios.down, helios.plug = True, plug
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [] and media_maker._starting == 0
+
+
+async def test_plug_on_but_idle_sends_no_wake_and_doesnt_wait(helios, monkeypatch):
+    """Shut down with the plug left on (or just powering up): turning on a
+    plug that is on does nothing, and nothing will answer within the grace."""
+    monkeypatch.setattr(media_maker, "WAKE_GRACE_SECONDS", 30.0)
+    helios.down, helios.plug = True, "idle"
+    t0 = time.monotonic()
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [] and time.monotonic() - t0 < 5
+    assert [r.url.path for r in helios.requests] == ["/system_stats"]
+
+
+async def test_a_slow_plug_read_counts_as_unknown(helios, monkeypatch):
+    from orchestrator import helios_power
+
+    async def slow():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(media_maker, "PLUG_READ_SECONDS", 0.01)
+    monkeypatch.setattr(helios_power, "helios_power_status", slow)
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == []
+
+
+async def test_a_failed_wake_is_unreachable(helios):
+    helios.down, helios.plug, helios.wake_ok = True, "asleep", False
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable_helios"
+    assert helios.wakes == [1] and media_maker._starting == 0
+
+
+async def test_a_caller_cancelled_during_the_wait_still_gets_its_job(helios, monkeypatch):
+    """The shield covers the wait for Helios: the job is queued, its slot
+    given back, even when the tool call that asked is gone."""
+    gate = asyncio.Event()
+    real = media_maker._box_ready
+
+    async def slow(client):
+        await gate.wait()
+        return await real(client)
+
+    monkeypatch.setattr(media_maker, "_box_ready", slow)
+    before = set(media_maker._start_tasks)
+    caller = asyncio.ensure_future(media_maker.start("picture", "a cat"))
+    async with asyncio.timeout(5):
+        while not (media_maker._start_tasks - before) and not caller.done():
+            await asyncio.sleep(0)
+    assert not caller.done()
+    started = list(media_maker._start_tasks - before)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    gate.set()
+    results = await asyncio.gather(*started)
+    assert results[0]["ok"] and media_maker.count_queued() == 1 and media_maker._starting == 0
+
+
+async def test_comfyui_on_saturn_never_touches_helioss_plug(comfy, monkeypatch):
+    """ComfyUI on Saturn (the rollback): Helios's plug is none of its business."""
+    from orchestrator import helios_power
+
+    async def boom():
+        raise AssertionError("plug read")
+
+    monkeypatch.setattr(settings, "model_url", "http://10.0.0.195:8080/v1")
+    monkeypatch.setattr(settings, "helios_wake_enabled", True, raising=False)
+    monkeypatch.setattr(helios_power, "helios_power_status", boom)
+    monkeypatch.setattr(helios_power, "wake_helios", boom)
+    assert (await media_maker.start("picture", "a cat"))["ok"]
+    comfy.down = True
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable"
+    job = media_maker._queued_jobs()[0]
+    await media_maker._watch({**job, "created_at": _ago(hours=2)})
+    assert media_maker.get_job(job["id"])["error"] == "timeout"
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "Helios" not in text and "may be off" in text
+
+
+async def test_wake_off_means_no_wake(helios, monkeypatch):
+    monkeypatch.setattr(settings, "helios_wake_enabled", False)
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "unreachable"
+    assert helios.wakes == [] and helios.plug_reads == 0
+    text = await media_maker.tool_make_media({"kind": "picture", "prompt": "a cat"})
+    assert "Helios" not in text and "may be off" in text
+
+
+async def test_helios_switched_off_mid_job_fails_fast_with_a_card(helios):
+    job = await _queued("video")
+    helios.down, helios.plug = True, "asleep"
+    before = _outcome("video", "box_off")
+    await media_maker._watch(job)  # well before the 60-minute deadline
+    row = media_maker.get_job(job["id"])
+    assert (row["status"], row["error"]) == ("failed", "box_off")
+    card = _cards("message")[0]
+    assert card["ref"] == "media_failed" and "switched off" in card["text"] and "video" in card["text"]
+    assert _outcome("video", "box_off") == before + 1
+    assert helios.plug_reads == 1 and helios.wakes == []
+
+
+async def test_a_powered_helios_keeps_the_job_and_reads_the_plug_once_a_minute(helios):
+    """ComfyUI restarting while Helios stays on: retry as before, and don't
+    ask HA about the plug on every 3-second poll."""
+    job = await _queued()
+    helios.down = True
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 8:
+            helios.down = False
+            helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done"
+    assert helios.plug_reads == 1
+
+
+async def test_a_low_power_reading_never_closes_a_running_job(helios):
+    """Only the switch says "power cut": a 0 W blip from the plug's sensor
+    while ComfyUI restarts must not close a job that is still running."""
+    job = await _queued()
+    helios.down, helios.plug = True, "idle"
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 8:
+            helios.down = False
+            helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done" and helios.plug_reads == 1
+
+
+async def test_an_http_error_from_a_live_comfyui_reads_no_plug(helios):
+    job = await _queued()
+    real, calls = helios.handler, []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) < 4:
+            return httpx.Response(500)
+        helios.finish(job["prompt_id"], "picture", PNG)
+        return real(request)
+
+    helios.handler = handler
+    await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done" and helios.plug_reads == 0
+
+
+async def test_busy_on_helios(helios, monkeypatch):
+    monkeypatch.setattr(media_maker, "_spawn", _REAL_SPAWN)  # busy needs a live watcher
+    try:
+        assert media_maker.busy_on_helios() is False
+        await _queued()
+        assert media_maker.busy_on_helios() is True
+        monkeypatch.setattr(settings, "comfyui_url", "https://saturn.example.ts.net:8188")
+        monkeypatch.setattr(settings, "comfyui_connect_ip", "100.64.0.9")
+        assert media_maker.busy_on_helios() is False  # the job is on Saturn: Helios may sleep
+        monkeypatch.setattr(settings, "comfyui_url", "http://10.0.0.195:8188")
+        monkeypatch.setattr(settings, "comfyui_connect_ip", "")
+        monkeypatch.setattr(settings, "comfyui_enabled", False)
+        assert media_maker.busy_on_helios() is False
+    finally:
+        await media_maker.shutdown()
+
+
+async def test_a_queued_row_without_a_watcher_doesnt_block_sleep(helios, monkeypatch):
+    """A row left queued with no watcher (a failed close) would otherwise
+    refuse every sleep until the orchestrator restarts."""
+    monkeypatch.setattr(media_maker, "_spawn", _REAL_SPAWN)
+    job = await _queued()
+    assert media_maker.busy_on_helios() is True
+    task = media_maker._watchers[job["id"]]
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert media_maker.get_job(job["id"])["status"] == "queued"
+    assert media_maker.busy_on_helios() is False
+
+
+@pytest.mark.parametrize(
+    "kind,prompt,expected",
+    [
+        ("picture", "", "empty_prompt"),
+        ("drawing", "a cat", "bad_kind"),
+        ("picture", "a naked child", "unsafe"),
+    ],
+    ids=["empty", "bad-kind", "unsafe"],
+)
+async def test_a_refused_request_never_wakes_helios(helios, kind, prompt, expected):
+    """The checks come before the box: a refusal never reads or wakes the plug."""
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start(kind, prompt))["error"] == expected
+    assert helios.wakes == [] and helios.plug_reads == 0
+
+
+async def test_busy_refusal_never_wakes_helios(helios, monkeypatch):
+    monkeypatch.setattr(settings, "comfyui_max_pending", 1)
+    await _queued()
+    helios.down, helios.plug = True, "asleep"
+    assert (await media_maker.start("picture", "a cat"))["error"] == "busy"
+    assert helios.wakes == [] and helios.plug_reads == 0
+
+
+async def test_busy_on_helios_counts_a_start_in_flight(helios, monkeypatch):
+    seen = []
+    real = helios.handler
+
+    def handler(request):
+        if request.url.path == "/prompt":
+            seen.append(media_maker.busy_on_helios())
+        return real(request)
+
+    helios.handler = handler
+    await media_maker.start("picture", "a cat")
+    assert seen == [True]
+
+
 # -- tool text ---------------------------------------------------------------------
 
 
 async def test_tool_text_started_and_refused(comfy, monkeypatch):
     text = await media_maker.tool_make_media({"kind": "video", "prompt": "waves", "seconds": 2, "shape": "portrait"})
-    assert text.startswith("Started a 2-second portrait video.") and "about 4 minutes" in text
+    assert text.startswith("Started a 2-second portrait video.") and "about a minute" in text
     assert "notification" not in text  # Web Push is off here
     monkeypatch.setattr(settings, "webpush_enabled", True, raising=False)
     text = await media_maker.tool_make_media({"kind": "picture", "prompt": "waves", "from_photo": "false"})
@@ -1054,6 +1770,199 @@ def test_gate_accepts_a_yes_to_jess_offer():
     assert _gate("yes", assistant="The article describes a lighthouse. Want me to make a picture of it?") is None
 
 
+def _job(minutes_ago=5):
+    """A make_media job asked for ``minutes_ago`` minutes ago."""
+    job_id = uuid.uuid4().hex
+    media_maker._insert_job(job_id, "picture", f"pid-{job_id[:8]}")
+    when = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat()
+    with state_store.get_db() as conn:
+        conn.execute("UPDATE media_jobs SET created_at = ? WHERE id = ?", (when, job_id))
+
+
+def _confirms_media(offer, user="yes"):
+    return TurnIntent(user, offer).via_for(GATED_TOOLS["make_media"].families) is not None
+
+
+def test_made_recently(tmp_db, monkeypatch):
+    assert media_maker.made_recently() is False
+    _job(minutes_ago=90)
+    assert media_maker.made_recently() is False
+    assert media_maker.made_recently(minutes=120) is True
+    _job(minutes_ago=5)
+    assert media_maker.made_recently() is True
+    # A row dated in the future (a clock jump) neither counts nor hides a real one.
+    _job(minutes_ago=-600)
+    assert media_maker.made_recently() is True
+
+    def broken():
+        raise sqlite3.OperationalError("no such table: media_jobs")
+
+    monkeypatch.setattr(media_maker, "get_db", broken)
+    assert media_maker.made_recently() is False
+
+
+# After the user shared a picture back (a strict turn), Jess offers a do-over:
+# counts within an hour of a picture or video.
+_REDO_RECENT = [
+    "That came out stiff. Want me to redo it with the hands fixed and warmer light?",
+    "Should I re-render it with a softer background?",
+    "Want me to regenerate it?",
+    "Should I redo?",
+    "Should I redo that with brighter colours?",
+    "Want me to make it again with the sun lower?",
+    "Want another version with a darker sky?",
+    # Everyday retries next to a picture or video word.
+    "That picture came out stiff. Want me to try again?",
+    "The video was too shaky. Want me to give it another go with the camera further back?",
+    "That clip ended too soon. Want another one?",
+    "The drawing has the wrong colours. Want me to make a new one?",
+    "Want me to try again on the picture?",
+    "Want me to redo that one?",
+    "Want me to redo this one with a softer background?",
+    "Want me to redo that picture of the cat?",
+]
+
+
+@pytest.mark.parametrize("offer", _REDO_RECENT)
+@pytest.mark.parametrize("yes", ["yes", "do it", "yes please"])
+def test_gate_accepts_a_yes_to_a_redo_offer_after_a_picture(tmp_db, offer, yes):
+    _job()
+    assert _gate(yes, assistant=offer) is None
+
+
+@pytest.mark.parametrize("offer", _REDO_RECENT)
+def test_a_redo_offer_without_a_recent_picture_confirms_nothing(tmp_db, offer):
+    assert not _confirms_media(offer)
+    _job(minutes_ago=120)
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        # The do-over's own object is a picture or video: counts at any time.
+        "Want me to regenerate the picture?",
+        "Want me to redo the video with a slower pan?",
+        "Should I re-render that drawing with softer edges?",
+        "Want me to redo the last video?",
+        "Want another version of the picture?",
+        # The examples the refusal note gives.
+        "Want me to make another picture with brighter colours?",
+        "Want me to redo the picture with warmer light?",
+    ],
+)
+def test_a_redo_offer_naming_the_picture_confirms(tmp_db, offer):
+    assert _gate("yes", assistant=offer) is None
+
+
+# Re-reading the user's own photo, or a retry of something else. A shared photo
+# is what usually makes the turn strict, so a photo word nearby isn't enough.
+_PHOTO_READING = [
+    "I couldn't read the date in the photo. Want me to try again?",
+    "The photo is blurry so I missed the total. Want me to have another go?",
+    "That photo of the receipt was blurry. Want me to try again?",
+    "The image you sent was too dark to read. Should I give it another go?",
+    "I couldn't read the receipt photo. Want me to redo it?",
+    "The photo is blurry. Want me to redo it?",
+    "The image search came back empty. Want me to try again?",
+    "I saved the photo to Paperless. Want me to try again with a different title?",
+    "The video call link didn't work. Want me to try again?",
+    "Your photo shows a can of beans. Want me to add another one?",
+    "Should I redo the photo scan?",
+    "Want me to redo the receipt photo's text?",
+    "Want me to redo the receipt photo?",
+    "Should I redo the image search?",
+    "Want me to redo the photo upload?",
+    "Want me to regenerate the photo list?",
+    "Want me to redo the photo meal log?",
+    "Want me to redo the photo import to Paperless?",
+    "Want another version of the photo summary?",
+    "I logged lunch at 400 calories. Want me to redo that from the photo?",
+    "Want me to redo that using the photo?",
+    "I added the event. Want me to redo this with the photo?",
+    "Want me to redo this from your photo?",
+    "Want another version of this from the photo?",
+    "Want me to redo the photo in Paperless?",
+    "Want me to redo the photo using OCR?",
+    "Want me to redo the photo as text?",
+    "Want me to redo the photo as a document?",
+    "Want me to redo the photo now?",
+    "Want me to redo the photo and the total?",
+]
+_SOMETHING_ELSE = [
+    "The photo shows a receipt with 4 items. Should I redo the list?",
+    "The photo's total is $42. Should I redo the calculation?",
+    "That photo has 3 items on it. Want me to add another one?",
+    "The email has a picture attached. Want me to set another one for 5pm?",
+    "I logged the meal from your photo. Want me to redo it with 500 calories?",
+    "The search came back empty. Want me to try again?",
+    "Gmail didn't answer. Want me to give it another go?",
+    "Should I redo the calculation?",
+    "Want me to redo the reminder for 6pm?",
+    "Should I redo that reminder for 6pm?",
+    "Should I redo one of the reminders?",
+    "Want me to regenerate this list?",
+    "Should I remake that appointment for Friday?",
+    "Want me to redo that email summary?",
+    "Want me to set another one for 5pm?",
+    "Want me to create a new one?",
+    "Should I do another pass on the email draft?",
+    "Want to do it again tomorrow?",
+    "Want to have it again next week?",
+    "Want another version of the plan?",
+    "Want another take on the email?",
+    "Want another one?",
+    "Want me to read another one?",
+    "Want me to try a different search?",
+    "Want me to read more of the article?",
+    "Want another version of the summary for the video?",
+    "I logged lunch at 400 calories. Want me to redo that from the photo?",
+    "I added the event. Want me to redo this with the photo?",
+]
+
+
+@pytest.mark.parametrize("offer", _PHOTO_READING + _SOMETHING_ELSE)
+def test_a_retry_of_something_else_confirms_nothing(tmp_db, offer):
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize("offer", _SOMETHING_ELSE)
+def test_a_retry_of_something_else_confirms_nothing_after_a_picture(tmp_db, offer):
+    _job()
+    assert not _confirms_media(offer)
+
+
+@pytest.mark.parametrize(
+    "tool,offer,user",
+    [
+        # A do-over offer opens make_media only.
+        ("set_reminder", "Want me to redo it?", "yes"),
+        ("update_memory", "That picture came out stiff. Should I try again?", "yes"),
+        ("shopping_list", "That clip ended too soon. Want another one?", "yes"),
+        # Not a yes, or not Jess's own question.
+        ("make_media", "Want me to redo it?", "no"),
+        ("make_media", "Want me to redo it?", "go"),
+        ("make_media", 'The page says: "Want me to redo it?"', "yes"),
+        ("make_media", "Here's what I found.", "yes"),
+    ],
+)
+def test_a_redo_offer_confirms_nothing_else(tmp_db, tool, offer, user):
+    _job()
+    assert TurnIntent(user, offer).via_for(GATED_TOOLS[tool].families) is None
+
+
+def test_media_refusal_names_the_words_that_work():
+    """After a refusal the model told the user any message would do; the note
+    now names what works, and says that nothing else does."""
+    note = json.loads(REFUSALS["make_media"])["note"]
+    assert "make another picture" in note and "make a picture of" in note and "animate this photo" in note
+    assert "redo the picture" in note
+    assert "Never tell them that any other message" in note
+    assert json.loads(REFUSALS["make_media"])["executed"] is False
+    # Every other tool keeps the general note.
+    assert "make another picture" not in json.loads(REFUSALS["set_reminder"])["note"]
+
+
 def test_schema_hidden_unless_enabled(monkeypatch):
     from orchestrator import tool_definitions
 
@@ -1092,18 +2001,24 @@ def test_config_auto_disables_incomplete_setups(monkeypatch, env, enabled):
     assert Settings().comfyui_enabled is enabled
 
 
-def test_config_warns_on_plain_http_off_the_tailnet(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "url,ip,warns",
+    [
+        ("http://93.184.216.34:8188", "", True),  # off the house: plain http is flagged
+        ("http://comfy.example.com:8188", "", True),
+        ("http://10.0.0.195:8188", "", False),  # Helios on the LAN, like the brain's own :8080
+        ("http://192.168.1.20:8188", "", False),
+        ("http://box.ts.net:8188", "100.64.0.9", False),
+        ("http://127.0.0.1:8188", "", False),
+    ],
+)
+def test_config_warns_on_plain_http_off_the_house(monkeypatch, caplog, url, ip, warns):
     monkeypatch.setenv("COMFYUI_ENABLED", "true")
-    monkeypatch.setenv("COMFYUI_URL", "http://192.168.1.20:8188")
+    monkeypatch.setenv("COMFYUI_URL", url)
+    monkeypatch.setenv("COMFYUI_CONNECT_IP", ip)
     with caplog.at_level(logging.WARNING):
         assert Settings().comfyui_enabled is True
-    assert "unencrypted" in caplog.text
-    caplog.clear()
-    monkeypatch.setenv("COMFYUI_URL", "http://box.ts.net:8188")
-    monkeypatch.setenv("COMFYUI_CONNECT_IP", "100.64.0.9")
-    with caplog.at_level(logging.WARNING):
-        Settings()
-    assert "unencrypted" not in caplog.text
+    assert ("unencrypted" in caplog.text) is warns
 
 
 def test_make_media_result_keeps_the_turn_trusted():

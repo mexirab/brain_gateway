@@ -263,11 +263,27 @@ Off unless `COMFYUI_ENABLED=true` (a ComfyUI server on a GPU box: `docs/PICTURES
 
 | Say this | What happens |
 |----------|--------------|
-| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; about a minute later a card with the picture shows up in Chat (plus a notification when Web Push is on) |
-| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; about 2 minutes per second of video |
+| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; within a minute a card with the picture shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; a 5-second video takes about 3 minutes |
 | (share a photo) "Animate this photo" / "Turn this photo into a short video" | The video starts from the photo you just shared |
+| (share a photo of your pets) "Make a picture of my cat and dog from this photo, on a beach" | New pictures of the pets (or animals, or things) in the photo, in the scene you describe. Photos with a person in them, even a hand, are refused |
+| (the picture box is asleep) "Make me a picture of…" | Jess wakes it and asks you to try again in about two minutes; nothing is started yet |
 
-Tap the thumbnail for full size; **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and videos made from a real photo, never come out sexual: those are refused.
+Tap the thumbnail for full size. To look closer at a picture, tap a spot (or the magnifier) to zoom in there, drag to look around, pinch for more, and tap again or **Fit** for the whole picture. **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and pictures or videos made from a real photo, never come out sexual: those are refused.
+
+---
+
+## Songs (optional)
+
+Off unless `MUSIC_ENABLED=true` (an ACE-Step server on a GPU box: `docs/MUSIC.md`). Works by voice too; the song arrives in the dashboard chat.
+
+| Say this | What happens |
+|----------|--------------|
+| "Make me a song about finishing the laundry" / "Write a lullaby for my nephew" | Jess writes the words, starts it and says it's on its way; within a minute or two a card with a player shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 1-minute jazzy jingle about Mondays" / "Make a lo-fi instrumental for focusing" | Same, 30 seconds to 4 minutes long (default 2); say "instrumental" for no singing |
+| "Turn this poem into a song" (with your own words) | Jess uses your words as the lyrics |
+
+Press play on the card; it pauses when Jess starts talking. **Save** opens the share sheet on a phone ("Save to Files") or downloads it on a computer. The card clears after a day, and Jess deletes her copy after a week. "Play a song" is still the speakers, not this.
 
 ---
 
@@ -359,6 +375,7 @@ Highlights:
 - **Reminders** — see + ack pending reminders from any device
 - **Selfcare today** — at-a-glance status for meals / meds / water / movement
 - **Chat by voice** — tap the mic to send a voice message (Jess answers aloud; if it didn't hear you, it says so under the box, e.g. "Didn't catch anything"), or the call button (sound-wave icon) for a hands-free conversation: talk, she answers, she listens again. Tap End to stop. Needs Helios awake; it can't tell you apart from other people talking nearby.
+- **Hear part of a reply again** — highlight words in one of Jess's chat replies (long-press on the phone) and a bar appears above the message box: **Play selection** reads just those words, **Play from here** reads from there to the end of that reply. Handy when a long spoken reply stopped at "The rest is on screen" or got cut off: highlight where she stopped and carry on. The ✕ closes the bar.
 - **Chat avatar (optional)** — tap the person icon in the chat header to show a 3D Jess who reacts while listening/thinking and lip-syncs her spoken replies. Needs a model file set up by whoever runs the box.
 - **Mobile-friendly** — works as a PWA from your phone home screen
 

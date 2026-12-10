@@ -73,6 +73,16 @@ async function mediaBlob(id: string, signal?: AbortSignal): Promise<Blob | null>
   return res.blob();
 }
 
+/** A make_music song (inbox card kind `music`) as an mp3 Blob; null once it is
+ *  gone (not finished, failed, or pruned). One whole-file fetch, so <audio>
+ *  seeks in a blob: URL without HTTP range support in the proxy. */
+async function musicBlob(id: string, signal?: AbortSignal): Promise<Blob | null> {
+  const res = await fetch(`${PROXY}/api/music/${encodeURIComponent(id)}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  return res.blob();
+}
+
 // Server-side fetcher (uses internal Docker URL)
 export async function serverFetch<T>(path: string): Promise<T> {
   const serverBase = process.env.ORCHESTRATOR_URL || 'http://localhost:8888';
@@ -367,6 +377,7 @@ export const api = {
   // Dashboard inbox (reminder + selfcare cards with Done / Snooze)
   inbox: () => fetcher<InboxResponse>('/api/inbox'),
   mediaBlob,
+  musicBlob,
   inboxAction: (id: string, action: 'done' | 'snooze' | 'dismiss', minutes?: number) =>
     inboxPost(`/api/inbox/${encodeURIComponent(id)}/${action}`, minutes ? { minutes } : {}),
   // Web Push

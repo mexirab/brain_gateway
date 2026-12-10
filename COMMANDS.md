@@ -212,9 +212,9 @@ docker logs brain-orchestrator 2>&1 | grep '\[ACTUAL\]' | tail -20
 
 ---
 
-## Helios Primary Model (Qwen4-35B-A3B uncensored Q8_0 MTP via llama.cpp)
+## Helios Primary Model (Qwen4-35B-A3B-Unbound Q4_K_M MTP via llama.cpp)
 
-Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen4-35b-a3b-uncensored-q8` (`llama-server-primary.service` — llama.cpp v1.1.1 from `/home/labadmin/llama.cpp-qwen4`, Qwen4-35B-A3B uncensored Q8_0 MTP GGUF, split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, since the 2026-12-04 cutover; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative; the Flash-Next rollback is `tts/llama-server-primary-flash-next.service`). Restarts in ~6 s from page cache. Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
+Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen4-35b-a3b-unbound-q4km` (`llama-server-primary.service` — llama.cpp v1.1.1 from `/home/labadmin/llama.cpp-qwen4`, Qwen4-35B-A3B-Unbound Q4_K_M MTP GGUF on GPU0 RTX 5090 alone at 64K context, since the 2026-12-08 cutover; GPU1 RTX PRO 5000 is free; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative; the rollback is the Qwen4 Q8 unit `tts/llama-server-primary-qwen4-q8.service`, both GPUs, 262K). Restarts in ~4 s from page cache. Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
 
 ### Check via API
 ```bash
@@ -239,11 +239,16 @@ ssh labadmin@10.0.0.195 "journalctl -u llama-server-primary --no-pager -n 100"
 # brain_auth from "Check via API" above, repo root on Jupiter
 curl -s -H @<(brain_auth) http://10.0.0.195:8080/metrics | grep -E 'llamacpp:(requests_deferred|requests_processing)'
 
-# Both GPUs hold only the brain (262K ctx; the TTS is on a Jupiter RTX 5080): expect GPU0 ~29.1 GiB, GPU1 ~42.9 GiB
-# at load, a little more after long prompts. A python process on either GPU = a stray TTS: stop it.
+# The brain is on GPU0 alone (64K ctx; the TTS is on a Jupiter RTX 5080): expect GPU0 ~24.4 GiB at load, ~24.6 GiB
+# after long prompts. GPU1 holds only ComfyUI (make_media, `comfyui.service`, a python process; models load on
+# the first job). A python process on GPU0 = a stray TTS: stop it.
 ssh labadmin@10.0.0.195 "nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv"
+# ComfyUI on GPU1 (Jupiter-only port; tts/comfyui-helios.service): health from Jupiter, journal on Helios
+curl -s -m 3 http://10.0.0.195:8188/system_stats | head -c 300
+ssh labadmin@10.0.0.195 "systemctl status comfyui --no-pager; journalctl --namespace=comfyui -b --no-pager -n 50"
 
-# Rollback to 64K with the TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary.service
+# Rollback to the Qwen4 Q8 brain (both GPUs, 262K): header of tts/llama-server-primary-qwen4-q8.service
+# TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary-flash-next.service
 
 # Sandbox score
 ssh labadmin@10.0.0.195 "systemd-analyze security llama-server-primary"
@@ -294,7 +299,7 @@ cat /home/labadmin/node_exporter/textfile_collector/jess_nvidia_modules.prom
 sudo apt full-upgrade && sudo systemctl start nvidia-module-check   # if a row is 0
 
 # Helios: STT is stt-onnx (Parakeet v2 int8 ONNX, CPU). parakeet-stt (NeMo, GPU) is disabled.
-# voxcpm-tts on Helios is the disabled rollback (refuses to start next to the 262K brain);
+# voxcpm-tts on Helios is the disabled rollback: keep it disabled (its guard refuses only next to a 262K brain unit);
 # qwen-tts (Qwen3-TTS :8002) is an older rollback, disabled since 2026-10-24.
 ssh labadmin@10.0.0.195 "sudo systemctl status stt-onnx"
 ssh labadmin@10.0.0.195 "journalctl -u stt-onnx --no-pager -n 50"

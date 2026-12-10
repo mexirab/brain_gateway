@@ -112,11 +112,20 @@ class ServiceRegistry:
             # Only when make_media is on: the box isn't part of Jess otherwise.
             # Checked at startup only (bgw_service_healthy is that snapshot,
             # not a live signal) and informational: make_media stays in the
-            # schema while the box is off, and start() answers "unreachable".
+            # schema while the box is off. On Helios (power-tiered, asleep most
+            # of the time) "down" at startup is the normal state, like the
+            # brain's: start() wakes it ("waking") or answers "unreachable".
             "comfyui": ServiceInfo(
                 name="ComfyUI (pictures + videos)",
                 url=settings.comfyui_url if settings.comfyui_enabled else "",
                 features_when_down=["make_media"],
+            ),
+            # Same rule for make_music's ACE-Step box. The probe sends the key
+            # (GET /v1/models), so a wrong MUSIC_API_KEY shows as unhealthy too.
+            "acestep": ServiceInfo(
+                name="ACE-Step (songs)",
+                url=settings.music_url if settings.music_enabled else "",
+                features_when_down=["make_music"],
             ),
         }
 
@@ -168,6 +177,15 @@ class ServiceRegistry:
             from orchestrator import media_maker
 
             svc.healthy, svc.last_error = await media_maker.probe(timeout)
+            svc.last_check = time.time()
+            SERVICE_HEALTHY.labels(service=name).set(1 if svc.healthy else 0)
+            return svc.healthy
+
+        if name == "acestep":
+            # music_maker's own probe: MUSIC_CONNECT_IP pinning + the bearer key.
+            from orchestrator import music_maker
+
+            svc.healthy, svc.last_error = await music_maker.probe(timeout)
             svc.last_check = time.time()
             SERVICE_HEALTHY.labels(service=name).set(1 if svc.healthy else 0)
             return svc.healthy

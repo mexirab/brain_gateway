@@ -4,6 +4,8 @@ All orchestrator-side environment variables, grouped by subsystem. Defaults in p
 
 For the authoritative template, see `.env.example` at the repo root.
 
+**After any `.env` edit, run `docker compose up -d --force-recreate orchestrator`.** The orchestrator reads `.env` once at start, from the single-file bind mount `/app/.env`. A plain `docker compose up -d orchestrator` does nothing when only `.env` changed, because the compose config (and so its hash) is the same. An editor that saves by replacing the file also leaves a running container on the old copy. The same goes for the other services: recreate the one whose setting you changed.
+
 ## Install bootstrap
 
 These keys are written by `install.sh` Stage 2 onto a fresh box. Hand-installs (the manual path in `docs/INSTALL.md`) need to set them too. They drive Docker bind-mounts, the dashboard login, and the first-chat welcome's clickable URL.
@@ -80,9 +82,9 @@ An override set for **Qwen3.8-27B NVFP4 on a single RTX 5090** lives in `.env.ex
 | `FALLBACK_MODEL_API_KEY` | (empty) | Fallback model key. Leave empty when the fallback is the same server as the primary (Helios deployment): `model_auth` sends `MODEL_API_KEY` to that origin. Set it only for a fallback on a different server. |
 | `REAL_STREAMING_ENABLED` | `true` | Real token streaming on `/v1/chat/completions`: gate-safe tokens relay through SSE while the unified tool loop runs (OpenAI-compatible primary only — llama.cpp or vLLM; Anthropic/OpenAI fallbacks stay buffered, as do HA Assist and Telegram which request `stream=false`). Kill switch: `false` restores the old chunk-the-finished-string behavior. Read once at process start from the `/app/.env` bind mount, so flipping it needs `docker compose up -d --force-recreate orchestrator` — plain `up -d orchestrator` is a no-op (compose's config hash doesn't change). Startup log shows the value: `CloudBrain initialized (… real_streaming=…)`. Metrics: `bgw_chat_ttft_seconds` (TTFT) + `bgw_chat_stream_outcome_total{outcome}` (degradation; `died_mid_emission` = truncated answer, watched by the `ChatStreamTruncating` alert). |
 | `VOICE_THINKING_ENABLED` | `false` | Thinking on voice turns. `false`: voice turns send `chat_template_kwargs` = `llm_backend.thinking_off_kwargs()` (`{"enable_thinking": false, "reasoning_effort": "off"}`) with `max_tokens` 1024 (fastest first spoken word). `true`: no kwarg, so the llama-server `--chat-template-kwargs '{"reasoning_effort":"low"}'` flag sets the depth (keep it in the unit), and `max_tokens` rises to 2048 because reasoning tokens count against `max_tokens` on llama.cpp. For a brain that takes unrequested actions with thinking off. Read once at process start from the `/app/.env` bind mount: `docker compose up -d --force-recreate orchestrator` (plain `up -d` is a no-op). Startup log: `CloudBrain initialized (… voice_thinking=…)`. Helios deployment: `true` since 2026-10-24 — required by the Qwen3.8-Flash-Next brain, which took unrequested HA actions on voice turns with thinking off (a mitigation, not a control; nothing ties the flag to the brain, so a pre-2026-10-24 `.env` silently brings the problem back). Detail + latency cost: `docs/VOICE_AND_TTS.md` → Dashboard chat voice replies (Voice mode). |
-| `MODEL_NAME` | `qwen3.6-27b-int4` | Primary model name. Matches `VLLM_SERVED_NAME` (compose) or the llama-server `--alias`. Helios deployment: `qwen4-35b-a3b-uncensored-q8` since the 2026-12-04 Qwen4 cutover (was `qwen3.8-flash-next-q3kxl` 2026-10-24 → 2026-12-04, `qwen3.8-27b-turbo-q6k` 2026-10-02 → 2026-10-24, `qwen3.8-27b-nvfp4` 2026-09-28 → 2026-10-02, `qwen3.6-27b-int4` from 2026-04-26, `Qwen3.5-27B` before). |
+| `MODEL_NAME` | `qwen3.6-27b-int4` | Primary model name. Matches `VLLM_SERVED_NAME` (compose) or the llama-server `--alias`. Helios deployment: `qwen4-35b-a3b-unbound-q4km` since 2026-12-08 (was `qwen4-35b-a3b-uncensored-q8` 2026-12-04 → 2026-12-08, `qwen3.8-flash-next-q3kxl` 2026-10-24 → 2026-12-04, `qwen3.8-27b-turbo-q6k` 2026-10-02 → 2026-10-24, `qwen3.8-27b-nvfp4` 2026-09-28 → 2026-10-02, `qwen3.6-27b-int4` from 2026-04-26, `Qwen3.5-27B` before). |
 | `FALLBACK_MODEL_URL` | — | Fallback model endpoint (optional) |
-| `FALLBACK_MODEL_NAME` | — | Fallback model name (current production: `qwen4-35b-a3b-uncensored-q8`; matches `MODEL_NAME`) |
+| `FALLBACK_MODEL_NAME` | — | Fallback model name (current production: `qwen4-35b-a3b-unbound-q4km`; matches `MODEL_NAME`) |
 | `EMBEDDING_MODEL` | `nomic-ai/nomic-embed-text-v2-moe` | Embedding model for all memory (palace search/writes, RAG, auto_learn). The default is loaded at pinned model + remote-code revisions (`orchestrator/embedding_pin.py`); any other value loads unpinned at `main` with `trust_remote_code=True`. Changing it invalidates existing vectors (re-index). See `docs/MEMPALACE.md` → Embedding model. |
 | `MODEL_SERVER_IP` | — | SSH target for remote model start/stop |
 | `MODEL_SSH_USER` | — | SSH user for model server |
@@ -236,7 +238,7 @@ Jupiter `.env` at cutover: `TTS_URL=http://host.docker.internal:8004`, `TTS_API_
 |----------|---------|---------|
 | `VISION_ENABLED` | `false` | Enable/disable image analysis feature. Off: chat images become a `[PHOTO N NOT ANALYZED]` note, never forwarded to the brain (`TECHNICAL_REFERENCE.md` → Vision) |
 | `VISION_MODEL_URL` | (empty) | Vision model endpoint, e.g. `http://vision.example.tld:8010/v1`. Helios deployment (since 2026-09-28): `http://10.0.0.195:8080/v1` — the multimodal Qwen3.8 primary brain serves vision, so vision needs Helios awake; previously Qwen3-VL-8B-Instruct Q4_K_M on Saturn RTX 3080 (:8010; rollback lines in Jupiter `.env.bak-vision-saturn`). Required when `VISION_ENABLED=true`. |
-| `VISION_MODEL_NAME` | `Qwen3VL-8B-Instruct-Q4_K_M.gguf` | Vision model identifier (the served model name; default matches the llama.cpp `--model` filename). Helios deployment: `qwen4-35b-a3b-uncensored-q8` since 2026-12-04 (the brain's `--alias`; vision runs on the primary — photos verified in the Qwen4 A/B; was `qwen3.8-flash-next-q3kxl`, before that `qwen3.8-27b-turbo-q6k`). llama-server ignores the request's model name, so these names are labels. |
+| `VISION_MODEL_NAME` | `Qwen3VL-8B-Instruct-Q4_K_M.gguf` | Vision model identifier (the served model name; default matches the llama.cpp `--model` filename). Helios deployment: `qwen4-35b-a3b-unbound-q4km` since 2026-12-08 (the brain's `--alias`; vision runs on the primary — photo checked in the Unbound smoke tests; was `qwen4-35b-a3b-uncensored-q8`, then `qwen3.8-flash-next-q3kxl`, before that `qwen3.8-27b-turbo-q6k`). llama-server ignores the request's model name, so these names are labels. |
 | `VISION_MAX_IMAGE_SIZE` | `10485760` | Maximum image upload size in bytes (10 MB) |
 | `VISION_TIMEOUT` | `120` | Vision model request timeout in seconds (covers queueing behind chat on the single llama slot) |
 
@@ -299,6 +301,8 @@ HA Companion push is optional and enabled by the profile's `notifications.mobile
 ## Brain Gateway Core
 
 A few essential vars that always need to be set. These are usually defined in `.env` at the repo root:
+
+Secrets sent in a request header (`API_TOKEN`, `HA_TOKEN`, `MODEL_API_KEY`, `FALLBACK_MODEL_API_KEY`, `TTS_API_KEY`, `PAPERLESS_API_TOKEN`, `GRIST_API_KEY`, `RESEARCH_CONTEXT7_API_KEY`, and YAML `api_key: "${VAR}"` values) lose surrounding whitespace at load. One with a control character inside is ignored, with `[CONFIG] <VAR> contains a control character; ignoring it.` at ERROR (an empty `API_TOKEN` stops the orchestrator starting). Passwords are taken as written.
 
 | Variable | Purpose |
 |----------|---------|
@@ -393,7 +397,7 @@ Thin file handoff to Paperless-ngx on Jupiter for OCR + auto-tagging. If `PAPERL
 | `PAPERLESS_URL` | (empty) | Paperless-ngx base URL (e.g. `http://paperless.example.tld:8777`). Required when enabled. Must resolve from inside the orchestrator container — if Paperless is not on `gateway-net`, use the host's LAN IP + port (container names and tailnet MagicDNS names may not resolve). |
 | `PAPERLESS_API_TOKEN` | (empty) | Paperless API token. Required when enabled; must be >= 8 characters. Use a dedicated non-superuser account — see `jess-features/F-012-paperless-bridge.md` → Read tools. |
 | `PAPERLESS_INBOX_PATH` | `/app/data/paperless_inbox` | Container-side staging dir the `paperless_save` tool reads from. Host-side: `/opt/gateway_mvp/data/app/paperless_inbox/`, bind-mounted via the existing `/app/data` mount. Filename-only inputs — handler rejects `/`, `\`, `..`, absolute paths, null bytes, and symlink escape. |
-| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). |
+| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). Each must already exist in Paperless and be visible to Jess's Paperless user, or it is skipped and reported; they go first within the 10-tag cap. |
 | `PAPERLESS_UPLOAD_TIMEOUT_SECONDS` | `30` | Per-upload httpx timeout. Metric bucketed into `bgw_paperless_upload_latency_seconds`. |
 
 ## Grist spreadsheet (`spreadsheet` tool)
@@ -420,18 +424,35 @@ Sandboxed research helper (`orchestrator/research_helper.py`; behaviour in `TECH
 
 ComfyUI on a GPU box draws them (`orchestrator/media_maker.py`; runbook, model files and box setup: `docs/PICTURES_AND_VIDEOS.md`). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`. `validate_comfyui_config` (`config.py`) clamps the numbers and, on an incomplete setup, logs `[CONFIG] COMFYUI_ENABLED=true but …; disabling make_media.` and forces it off (never raises).
 
+**ComfyUI on Helios (live since 2026-12-08):** when `COMFYUI_URL`'s host (or `COMFYUI_CONNECT_IP`) is the same as `MODEL_URL`'s, `media_maker.on_brain_box()` treats ComfyUI as living on the power-tiered brain box. With `HELIOS_WAKE_ENABLED` on, a request then probes ComfyUI first: plug switch off → wakes Helios and answers "waking, ask again in about two minutes" with nothing queued; switch on but ComfyUI silent → waits up to 20 s for it to finish starting (no wait when the plug reads next to no power: shut down with the plug on). A job whose box was switched off mid-render fails as `box_off` (an inbox card) once the switch reads off (read at most once a minute; a low power reading alone never closes a job); `helios_power` sleep is refused (`media_active`, HTTP 409) while a job runs there. Pointing `COMFYUI_URL` back at Saturn turns all of this off by itself.
+
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `COMFYUI_ENABLED` | `false` | Enable `make_media`. When off it is removed from the LLM schema (`MEDIA_TOOL_NAMES`, part of the tool-cache key) and no watcher, prune or `/api/media` file exists; the handler stays registered and self-gates. Exposed as `shared.COMFYUI_ENABLED`. Turning it on sends prompts (and start photos) to the ComfyUI box — `docs/PRIVACY.md`. |
-| `COMFYUI_URL` | (empty) | ComfyUI's server root, `http(s)://host:port`, no path (a path would be dropped). Tailnet only (ComfyUI has no login): `https://<box>.<tailnet>.ts.net:8188` via Tailscale Serve. Plain `http` off loopback / `100.64.0.0/10` logs a warning. Required. |
+| `COMFYUI_URL` | (empty) | ComfyUI's server root, `http(s)://host:port`, no path (a path would be dropped). ComfyUI has no login, so the box must admit only Jupiter: live `http://10.0.0.195:8188` (Helios, whose unit's IP allow-list admits Jupiter + loopback only); rollback `https://<box>.<tailnet>.ts.net:8188` via Tailscale Serve (Saturn). Plain `http` to a public address or a hostname logs a warning (loopback, private LAN and `100.64.0.0/10` don't). Required. |
 | `COMFYUI_CONNECT_IP` | (empty) | IP to connect to instead of resolving `COMFYUI_URL`'s host (containers can't resolve MagicDNS): the box's Tailscale `100.x` address. The Host header and TLS (SNI + certificate check) keep the URL's name. Must be an IP. |
 | `COMFYUI_PICTURE_MODEL` | (empty) | Qwen-Image 2.1-family checkpoint in ComfyUI `models/diffusion_models`. Empty = no pictures. |
 | `COMFYUI_PICTURE_LORA` | (empty) | Optional LoRA in `models/loras`, on every picture except the content screen's safe variant. |
 | `COMFYUI_PICTURE_LORA_STRENGTH` | `1.0` | LoRA strength, clamped −5…5 (non-finite → 1.0). |
+| `COMFYUI_PROMPT_REWRITE` | `true` | Before a picture is queued, the brain rewrites the tool's prompt into the long paragraph Qwen-Image wants (`media_prompt.py`; one call, at most 30 s, re-screened; any failure keeps the original). `false` sends the tool's prompt as is. |
 | `COMFYUI_VIDEO_MODEL` | `wan2.2_ti2v_5B_fp16.safetensors` | Wan 2.2 TI2V 5B in `models/diffusion_models`. Empty = no videos. At least one of the two models must be set. |
 | `COMFYUI_MAX_PENDING` | `3` | Jobs in flight at once (1–10); one more is refused "busy". |
 | `COMFYUI_MEDIA_DIR` | `/app/data/generated_media` | Where Jess keeps finished files (`<id>.png\|mp4`). Absolute, its own folder: `/app/data` itself or a parent of it disables the feature. Not backed up. |
 | `COMFYUI_KEEP_DAYS` | `7` | Files and `media_jobs` rows older than this are pruned (startup + the daily `inbox_housekeeping` job), 1–3650. The inbox card itself goes after 24 h. |
+
+## Songs (`make_music` tool)
+
+ACE-Step 1.5 on a GPU box makes them (`orchestrator/music_maker.py`; runbook, box install and network: `docs/MUSIC.md`). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`. `validate_music_config` (`config.py`) clamps the numbers and, on an incomplete setup, logs `[CONFIG] MUSIC_ENABLED=true but …; disabling make_music.` and forces it off; a value that isn't true/false or a whole number logs an ERROR and reads as off / the default (never raises).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `MUSIC_ENABLED` | `false` | Enable `make_music`. When off it is removed from the LLM schema (`MUSIC_TOOL_NAMES`) and no task, prune or `/api/music` file exists; the handler stays registered and self-gates. Exposed as `shared.MUSIC_ENABLED`. Turning it on sends the style and lyrics to the music box — `docs/PRIVACY.md`. |
+| `MUSIC_URL` | (empty) | ACE-Step's server root, `http(s)://host:port`, no path, query or user. Live: `https://<box>.<tailnet>.ts.net:7860` via Tailscale Serve. Plain `http` is allowed only to loopback or a `100.64.0.0/10` address (every request carries the key). Required. |
+| `MUSIC_CONNECT_IP` | (empty) | IP to connect to instead of resolving `MUSIC_URL`'s host (containers can't resolve MagicDNS): the box's Tailscale `100.x` address. The Host header and TLS (SNI + certificate check) keep the URL's name. Must be an IP. |
+| `MUSIC_API_KEY` | (empty) | Bearer key for ACE-Step's REST API, the same value as `ACESTEP_API_KEY` in the box's `/etc/acestep.env`. At least 32 printable ASCII characters, no spaces. Required. Sent only to `MUSIC_URL`'s origin. |
+| `MUSIC_MAX_PENDING` | `2` | Songs in flight at once (1–5); one more is refused "busy". The box makes one at a time, so the second waits. |
+| `MUSIC_DIR` | `/app/data/generated_music` | Where Jess keeps finished songs (`<id>.mp3`). Absolute, a folder of its own under `/app/data` (not make_media's folder or inside it), or the feature turns off. Not backed up. |
+| `MUSIC_KEEP_DAYS` | `7` | Songs and `music_jobs` rows older than this are pruned (startup + the daily `inbox_housekeeping` job), 1–3650. The inbox card itself goes after 24 h. |
 
 ## Coder box gate
 
@@ -451,7 +472,7 @@ Brain access for sandboxed Qwen Code boxes on `coder-net` (`orchestrator/coder_g
 | `CODER_SESSION_MAX_TOKENS` | `30000000` | Brain tokens (prompt + completion) per session token. Clamped 10 000–10¹². |
 | `CODER_IDLE_SECONDS` | `20` | A coder request starts only after chat has been idle this long. Clamped 0–300. |
 | `CODER_MAX_WAIT_SECONDS` | `90` | Longest wait for that idle window (and, separately, for the one-at-a-time lock) before 429. Clamped 5–240. |
-| `CODER_CONTEXT_WINDOW` | `131072` | Qwen Code's `contextWindowSize` in the box: it compacts its conversation before this many tokens. **Not read by `config.py`:** compose bakes it into the image at build time, and `jess-coder` hashes it into the image's input label, so after a change run `jess-coder build` (or let the next deploy rebuild it). Never above the brain's real `-c` (262144 now; 65536 after a 64K rollback). Why 128K: `docs/CODER.md` → Context window. |
+| `CODER_CONTEXT_WINDOW` | `65536` | Qwen Code's `contextWindowSize` in the box: it compacts its conversation before this many tokens. **Not read by `config.py`:** compose bakes it into the image at build time, and `jess-coder` hashes it into the image's input label, so after a change run `jess-coder build` (or let the next deploy rebuild it). Never above the brain's real `-c` (65536 now; 262144 after a rollback to the Qwen4 Q8 or Flash-Next unit). Why 64K: `docs/CODER.md` → Context window. |
 
 A layout problem (any of the three doesn't parse, or breaks a rule above) turns the gate off; if they don't parse, the guard watches the defaults. Fixed in code, not env: `CODER_RATE_LIMIT_MAX` = 120 requests/min per coder-net client (`orchestrator.py`, replaces `RATE_LIMIT_MAX` for them) and the gate's own limits (`coder_gate.py` constants).
 
@@ -526,6 +547,46 @@ Two-way capture + reminder channel. A dedicated long-polling task inside the orc
 | `TELEGRAM_VOICE_REPLY_MAX_CHARS` | `1200` | Cap the portion of the reply that gets synthesized to speech. |
 
 Metrics: `bgw_telegram_send_total{result,kind,reason}`, `bgw_telegram_send_latency_seconds{kind}`, `bgw_telegram_update_total{kind,result}` (`kind` includes `voice`\|`photo`), `bgw_telegram_callback_total{action,result}`, `bgw_telegram_media_total{kind,result}` (voice/photo processing outcomes — photo `vision_unreachable` = Helios asleep, not analyzed — + `voice_reply` outbound TTS reply: `ok`\|`tts_failed`\|`send_failed`).
+
+## Light Phone bridge
+
+The `/light/v1/*` API for the Light Phone III "Jess" tool (`orchestrator/light_*.py`, `routes_light.py`), published off the tailnet through Tailscale Funnel and the `light-edge` proxy (compose profile `light`). Setup, exposure, pairing and limits: `docs/LIGHT_PHONE.md`.
+
+`validate_light_config` in `config.py` turns the bridge off (logs an ERROR, never raises) when:
+- `LIGHT_TOKEN` is under 32 characters;
+- `LIGHT_TOKEN` or `LIGHT_PREVIOUS_TOKEN` equals another secret (any setting named `*token` / `*secret` / `*password` / `*api_key` / `*_key`);
+- `LIGHT_PREVIOUS_TOKEN` is short;
+- `LIGHT_SELF_URL` isn't plain http on a loopback host (the relay carries API_TOKEN);
+- `LIGHT_EDGE_SUBNET` isn't an IPv4 network of /16 or narrower, or `LIGHT_EDGE_ADDRESS` isn't inside it.
+
+At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_ADDRESS`, or if its init raises. Every one of these logs an ERROR containing `bridge OFF`, and `LightBridgeOff` fires (`bgw_light_enabled`: configured vs effective; runbook in `monitoring/README.md` → Light Phone bridge). Numeric values are clamped.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `LIGHT_ENABLED` | `false` | Enable `/light/v1/*` and `/api/light/*`. Off = every `/light/*` path is a 404. |
+| `LIGHT_TOKEN` | (empty) | The phone's bearer token (≥ 32 chars, never another secret). Opens `/light/v1/*` only. |
+| `LIGHT_PREVIOUS_TOKEN` | (empty) | Rotation grace window: the old token keeps working while set (startup WARNING). |
+| `LIGHT_EDGE_SUBNET` | `10.213.251.0/29` | `light-edge-net`'s subnet; also read by `docker-compose.yml`. Requests from it reach `/light/v1/*` only. |
+| `LIGHT_EDGE_ADDRESS` | `10.213.251.2` | The orchestrator's fixed address on `light-edge-net` (compose + orchestrator). |
+| `LIGHT_EDGE_PROXY_RANGE` | `10.213.251.4/30` | Where `light-edge` (Caddy) gets its address (compose only); must stay clear of `LIGHT_EDGE_ADDRESS`. The three `LIGHT_EDGE_*` addresses change together (procedure: the light-edge-net comment in `docker-compose.yml`). |
+| `LIGHT_EDGE_PORT` | `8099` | Loopback port `light-edge` publishes for Funnel (compose only). |
+| `LIGHT_PAIRING_WINDOW_SECONDS` | `600` | How long `POST /api/light/pairing` (`scripts/light_pair.py`) admits the next new phone (60–3600). |
+| `LIGHT_PUSH_ALLOWED_HOSTS` | (empty) | Comma list of push hosts the phone's UnifiedPush endpoint may be on (`.x` = subdomains; prefer exact hosts). Empty = no push; the phone polls every 15 min. |
+| `LIGHT_PUSH_MIN_INTERVAL_SECONDS` | `20` | Per-phone wake debounce (5–3600). |
+| `LIGHT_PUSH_TTL_SECONDS` | `3600` | `TTL` header on wake-ups (60–86400). |
+| `LIGHT_SHOW_TEXT` | `true` | Show card text on the phone's banner. `false` = generic. Briefings and medication nudges are always generic. |
+| `LIGHT_SELF_URL` | `http://127.0.0.1:8888` | Orchestrator base for the chat relay. Loopback http only; never `http://orchestrator:8888` (it can resolve to the edge address, which the guard refuses). |
+| `LIGHT_CHAT_SYNC_SECONDS` | `20` | How long `POST /light/v1/chat` waits before answering 202 (1–25). |
+| `LIGHT_CHAT_WAKE_WAIT_SECONDS` | `300` | Max wait for the brain after a Helios wake before giving up (30–900). |
+| `LIGHT_CHAT_HISTORY_TURNS` | `12` | RAM-only rolling chat window per phone, in messages (2–40). |
+| `LIGHT_CHAT_MAX_CHARS` | `1000` | Longest message the phone may send (100–4000). |
+| `LIGHT_SHORTCUTS_PATH` | `/app/data/light_shortcuts.yaml` | Named HA shortcuts the phone may run (host: `data/app/light_shortcuts.yaml`). Missing or unreadable file = none. |
+| `LIGHT_TODAY_ENABLED` | `true` | `GET /light/v1/today` (the merged calendar). Advertised to the phone only when a calendar source is configured. |
+| `LIGHT_VOICE_ENABLED` | `true` | Tap-to-talk and spoken replies (`light_voice.py`). Advertised only when `STT_URL` and a TTS backend (`TTS_URL`) are set; a sleeping Helios is woken only with `HELIOS_WAKE_ENABLED`. |
+| `LIGHT_VOICE_MAX_SECONDS` | `30` | Longest clip the phone may send (3–30). Also sizes the orchestrator's body cap for `POST /light/v1/voice/turn` (16 kHz × 2 bytes × seconds + 4 KB); Caddy's 1 MB is fixed and covers 30 s. |
+| `LIGHT_VOICE_STT_WAIT_SECONDS` | `240` | How long a voice turn waits for STT after waking Helios (10–600). A cold wake measured ~121 s to STT. |
+
+Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
 ## Voice satellite (ATOM Echo)
 

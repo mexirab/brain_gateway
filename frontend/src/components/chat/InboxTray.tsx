@@ -19,6 +19,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { api } from '@/lib/api';
 import MediaCard from '@/components/chat/MediaCard';
+import SongCard from '@/components/chat/SongCard';
 import { INBOX_KEY, useInbox } from '@/lib/hooks';
 import type { InboxItem, InboxResponse } from '@/lib/types';
 
@@ -37,6 +38,7 @@ const MESSAGE_ICONS: Record<string, LucideIcon> = {
   missed_recap: AlertTriangle,
   self_audit: Activity,
   media_failed: AlertTriangle,
+  music_failed: AlertTriangle,
 };
 
 function iconFor(item: InboxItem): LucideIcon {
@@ -54,7 +56,7 @@ function timeLabel(iso: string): string {
 }
 
 /** Actionable cards (Done/Snooze) first, then informational ones (messages,
- *  finished pictures / videos); each group keeps the server's newest-first
+ *  finished pictures / videos / songs); each group keeps the server's newest-first
  *  order. A long briefing must not push the 07:00 med reminder below the fold. */
 function actionableFirst(items: InboxItem[]): InboxItem[] {
   const actionable = (i: InboxItem) => i.kind === 'reminder' || i.kind === 'selfcare';
@@ -154,11 +156,23 @@ export default function InboxTray() {
             />
           );
         }
+        if (item.kind === 'music') {
+          return (
+            <SongCard
+              key={item.id}
+              item={item}
+              timeLabel={timeLabel(item.created_at)}
+              disabled={disabled}
+              btn={btn}
+              onDismiss={() => act(item, 'dismiss')}
+            />
+          );
+        }
         const Icon = iconFor(item);
         if (item.kind === 'message') {
           // Informational: read, then "Got it". Full-width text with the
           // button below it (where reading ends); long digests clamp.
-          const warn = item.ref === 'missed_recap' || item.ref === 'media_failed';
+          const warn = item.ref === 'missed_recap' || item.ref === 'media_failed' || item.ref === 'music_failed';
           const open = expanded.has(item.id);
           const long = item.text.length > 220 || item.text.split('\n').length > 4;
           return (

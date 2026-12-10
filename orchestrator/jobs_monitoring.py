@@ -8,6 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from orchestrator import shared, state_store
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import TEMPERATURE_DELTA, TEMPERATURE_GAUGE
 from orchestrator.reminder_manager import _announce_voice
 from orchestrator.shared import profile
@@ -132,7 +133,7 @@ async def check_closet_temperature() -> None:
                 logger.info(f"[TEMP_ALERT] Closet cooled to {temp}°F — alerts cleared")
 
     except Exception as e:
-        logger.error(f"[TEMP_ALERT] Error: {e}")
+        logger.error("[TEMP_ALERT] Error: %s at %s", exc_brief(e), exc_where(e))
 
 
 # ---------------------------------------------------------------------------

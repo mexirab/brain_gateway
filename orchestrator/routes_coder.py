@@ -36,6 +36,7 @@ from orchestrator.metrics import (
     CODER_REQUESTS_TOTAL,
     CODER_SESSIONS_TOTAL,
 )
+from orchestrator.request_body import read_capped as _read_capped
 from orchestrator.schemas import CoderSessionRequest, error_response, ok_response
 
 logger = logging.getLogger(__name__)
@@ -52,16 +53,6 @@ def _error(status: int, message: str, err_type: str, retry_after: Optional[int] 
 def _bearer(request: Request) -> str:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     return token.strip() if scheme.lower() == "bearer" else ""
-
-
-async def _read_capped(request: Request, limit: int) -> Optional[bytes]:
-    """The body, or None once it passes ``limit`` (chunked bodies included)."""
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf += chunk
-        if len(buf) > limit:
-            return None
-    return bytes(buf)
 
 
 async def _gate_token(request: Request) -> Optional[Dict[str, Any]]:

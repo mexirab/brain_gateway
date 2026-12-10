@@ -224,6 +224,6 @@ async def set_ambient_led(color: str) -> None:
         if result.success:
             logger.debug(f"[AMBIENT] LED set to {color}")
         else:
-            logger.warning(f"[AMBIENT] LED update failed: {result.message}")
+            logger.warning(f"[AMBIENT] LED update failed: {result.reason}")
     except Exception as e:
         logger.warning(f"[AMBIENT] LED error: {e}", exc_info=True)

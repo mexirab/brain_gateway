@@ -10,9 +10,11 @@ Replaces plain text logging with JSON lines. Each log entry includes:
 
 import json
 import logging
+import os
 import re
 import uuid
 from contextvars import ContextVar
+from types import TracebackType
 from typing import Any, Dict
 from urllib.parse import unquote
 
@@ -66,11 +68,61 @@ class JSONFormatter(logging.Formatter):
             if val is not None:
                 entry[key] = val
 
-        # Include exception info if present
+        # Include exception info if present. exc_text first: the
+        # RedactSecretsFilter on the handler leaves the scrubbed traceback there.
         if record.exc_info and record.exc_info[0] is not None:
-            entry["exception"] = self.formatException(record.exc_info)
+            entry["exception"] = record.exc_text or self.formatException(record.exc_info)
+        elif record.exc_text:
+            entry["exception"] = record.exc_text
 
         return json.dumps(entry, default=str)
+
+
+# This package's directory: frames under it are our code, the rest library.
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _frame_where(tb: TracebackType) -> str:
+    code = tb.tb_frame.f_code
+    return f"{code.co_filename.rsplit('/', 1)[-1]}:{tb.tb_lineno} in {code.co_name}"
+
+
+def exc_where(exc: BaseException) -> str:
+    """Where an exception was raised, never its message (exception text can
+    carry user content or a secret). Safe to log in place of ``exc_info``.
+
+    ``file.py:line in func`` of the innermost frame. When that frame is in a
+    library, the innermost frame of our own code comes first:
+    ``reminder_manager.py:441 in _announce_voice via default.py:118 in
+    map_httpcore_exceptions`` (every httpx error is raised from that one httpx
+    line, which alone names no call site)."""
+    tb = exc.__traceback__
+    if tb is None:
+        return "?"
+    app_tb = None
+    while True:
+        if tb.tb_frame.f_code.co_filename.startswith(_APP_DIR):
+            app_tb = tb
+        if tb.tb_next is None:
+            break
+        tb = tb.tb_next
+    where = _frame_where(tb)
+    if app_tb is not None and app_tb is not tb:
+        return f"{_frame_where(app_tb)} via {where}"
+    return where
+
+
+def exc_brief(exc: BaseException) -> str:
+    """The exception class, plus the HTTP status when it carries a response
+    (``HTTPStatusError (HTTP 503)``): what a failure was, never its message.
+    The status tells a brain 400 / 401 / 500 / 503 or a TTS key mismatch from a
+    full queue apart, and carries no content. Pair with ``exc_where``."""
+    name = type(exc).__name__
+    try:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    except Exception:  # noqa: BLE001 — a response property may raise
+        status = None
+    return f"{name} (HTTP {status})" if isinstance(status, int) else name
 
 
 def content_shape(text: Any) -> str:
@@ -197,11 +249,22 @@ class DropPayloadArgsFilter(logging.Filter):
         return True
 
 
+def _add_redaction(handler: logging.Handler) -> None:
+    from orchestrator.redaction import RedactSecretsFilter
+
+    if not any(isinstance(f, RedactSecretsFilter) for f in handler.filters):
+        handler.addFilter(RedactSecretsFilter())
+
+
 def configure_logging(level: str = "INFO"):
     """Replace the root logger's handler with JSON formatter."""
     handler = logging.StreamHandler()
     handler.setFormatter(JSONFormatter())
     handler.addFilter(DropPayloadArgsFilter())
+    # After DropPayloadArgsFilter: scrub configured secrets + URL credentials
+    # from whatever is left (message and traceback). A backstop: call sites
+    # still log the exception class, never its text.
+    _add_redaction(handler)
 
     root = logging.getLogger()
     root.handlers.clear()
@@ -213,3 +276,13 @@ def configure_logging(level: str = "INFO"):
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, StripQueryStringFilter) for f in access.filters):
         access.addFilter(StripQueryStringFilter())
+
+    # uvicorn writes through its own handler (propagate=False): "Exception in
+    # ASGI application" tracebacks land there, not on the root handler. The
+    # uvicorn CLI (the Dockerfile CMD) installs that handler before importing
+    # the app, so it exists here; `python -m orchestrator.orchestrator`
+    # (uvicorn.run after import, dev only) installs it later, unfiltered.
+    # Never add it to uvicorn.access: its AccessFormatter unpacks record.args,
+    # which the filter drops when it rewrites a line.
+    for h in logging.getLogger("uvicorn").handlers:
+        _add_redaction(h)

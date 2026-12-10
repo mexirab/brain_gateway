@@ -33,7 +33,7 @@ from httpx import Response
 
 from orchestrator.metrics import PAPERLESS_UPLOAD_TOTAL
 from orchestrator.paperless_manager import _default_tags_list, _sanitize_body, upload_file
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import capture_logs, metric_value
 from orchestrator.tests.fixtures_memory import PAPERLESS_BASE, make_settings
 from orchestrator.tool_handlers import _reg_paperless_save
 
@@ -193,27 +193,28 @@ class TestUploadFile:
         monkeypatch.setattr(memory_paperless_on, "paperless_default_tags", "env-a, env-b, dup", raising=False)
         long_tag = "z" * 500
         with respx.mock(base_url=PAPERLESS_BASE) as mock:
-            route = mock.post(UPLOAD_PATH).mock(return_value=Response(200, json="ok"))
+            # Every name is unknown to Paperless: this test is about which names get looked up.
+            lookups = mock.get("/api/tags/").mock(return_value=Response(200, json={"results": []}))
+            mock.post(UPLOAD_PATH).mock(return_value=Response(200, json="ok"))
             await upload_file(b"x", "a.pdf", tags=["tool-x", "dup", long_tag])
-        body = route.calls[0].request.content.decode("utf-8", errors="replace")
-        # tool tag "tool-x" present, dup only once, long_tag truncated to 256
-        assert "tool-x" in body
-        assert "env-a" in body
-        assert "env-b" in body
-        assert body.count("dup") == 1
-        # Exactly 256 z's should appear, no 500-char run
-        assert "z" * 256 in body
-        assert "z" * 257 not in body
+        looked_up = [c.request.url.params["name__iexact"] for c in lookups.calls]
+        # env defaults first (operator policy survives the cap), then tool tags;
+        # "dup" once; long tag capped at 256
+        assert looked_up == ["env-a", "env-b", "dup", "tool-x", "z" * 256]
 
     async def test_title_correspondent_doctype_capped(self, memory_paperless_on):
         with respx.mock(base_url=PAPERLESS_BASE) as mock:
+            corrs = mock.get("/api/correspondents/").mock(return_value=Response(200, json={"results": []}))
+            types = mock.get("/api/document_types/").mock(return_value=Response(200, json={"results": []}))
             route = mock.post(UPLOAD_PATH).mock(return_value=Response(200, json="ok"))
             await upload_file(b"x", "a.pdf", title="T" * 500, correspondent="C" * 500, document_type="D" * 500)
         body = route.calls[0].request.content.decode("utf-8", errors="replace")
-        # Each metadata field capped at 256
+        # Title is sent as text, capped at 256; correspondent/type names are
+        # looked up (capped at 256) and never sent as text.
         assert "T" * 256 in body and "T" * 257 not in body
-        assert "C" * 256 in body and "C" * 257 not in body
-        assert "D" * 256 in body and "D" * 257 not in body
+        assert corrs.calls[0].request.url.params["name__iexact"] == "C" * 256
+        assert types.calls[0].request.url.params["name__iexact"] == "D" * 256
+        assert "CCCC" not in body and "DDDD" not in body
 
 
 # ===========================================================================
@@ -323,7 +324,7 @@ class TestPaperlessSaveTool:
                 ("rejected", "400", "bad request"),
                 id="http-fail",
             ),
-            pytest.param({"success": False, "error": "ConnectError: dns"}, ("failed", "ConnectError"), id="error"),
+            pytest.param({"success": False, "error": "ConnectError"}, ("failed", "ConnectError"), id="error"),
         ],
     )
     async def test_upload_failure_surfaces_details(self, memory_paperless_on, paperless_inbox, result, needles):
@@ -389,7 +390,7 @@ class TestPaperlessRoute:
                 {"body": "bad request"},
                 id="http-fail-502",
             ),
-            pytest.param({"success": False, "error": "ConnectError: dns"}, 502, "ConnectError", {}, id="network-502"),
+            pytest.param({"success": False, "error": "ConnectError"}, 502, "ConnectError", {}, id="network-502"),
         ],
     )
     def test_upstream_failure(self, client, memory_paperless_on, result, status, error_part, extra):
@@ -446,3 +447,30 @@ def test_config_auto_disable(caplog, env, enabled):
         assert s.paperless_url == PAPERLESS_BASE
     if env["PAPERLESS_API_TOKEN"] == "short":
         assert any("PAPERLESS_ENABLED=true" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Upload error text is the class only (a malformed token's error quotes it)
+# ---------------------------------------------------------------------------
+
+SECRET = "s3cr3t-T0KEN-abcdef0123456789"
+# What httpx/h11 raise for a header value with trailing whitespace.
+LEAKY_EXC = httpx.LocalProtocolError(f"Illegal header value b'Bearer {SECRET} '")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        LEAKY_EXC,
+        httpx.ConnectError(f"refused {SECRET}"),
+        httpx.ReadTimeout(f"slow {SECRET}"),
+    ],
+    ids=["local-protocol", "connect", "timeout"],
+)
+async def test_paperless_upload_never_echoes_exception_text(memory_paperless_on, exc):
+    with capture_logs("orchestrator.paperless_manager") as cap, respx.mock(base_url=PAPERLESS_BASE) as mock:
+        mock.post("/api/documents/post_document/").mock(side_effect=exc)
+        result = await upload_file(b"x", "a.pdf")
+    assert result == {"success": False, "error": type(exc).__name__}
+    assert SECRET not in cap.text
+    assert type(exc).__name__ in cap.text  # the line was captured
