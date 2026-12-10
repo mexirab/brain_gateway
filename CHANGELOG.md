@@ -4,6 +4,24 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Fix the LightPhoneSilent post-deploy check (2026-12-10)
+
+Branch `docs/light-rules-check`.
+
+### Why
+The check documented for `LightPhoneSilent` (`curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'`) always printed 0, even with the rule loaded: Prometheus's rules API writes `>` as `\u003e`. The fix was pushed to #235 after it had merged, so it never reached main.
+
+### What changed
+The check now greps `.u003e 0`. On Jupiter it prints 1 with the live rule and 0 for a wrong threshold.
+
+### Upgrade actions
+None (docs only).
+
+### Files
+`monitoring/README.md` (Light Phone bridge), `CHANGELOG.md` (the 2026-12-09 LightPhoneSilent entry).
+
+---
+
 ## [Unreleased] — Orchestrator starts offline: no Hugging Face calls at startup; embedding code pin actually holds (2026-11-24)
 
 A deploy on 2026-11-23 failed its health check: loading the embedding model at import sent HEAD requests to huggingface.co, DNS was failing, and the retries kept uvicorn from listening for ~2.5 min (the check waited 40 s). Now the image sets `HF_HUB_OFFLINE=1` and the model loads from `data/hf_cache` only: a full start to `/health` takes ~11 s with no network. Detail: `docs/MEMPALACE.md` → Embedding model.
@@ -293,7 +311,7 @@ Branch `fix/light-silent-alert`. Monitoring and metrics only.
 - **`bgw_request_body_refused_total{surface="light|api", reason="length_required|too_large|bad_length"}`:** counts every `RequestSizeLimitMiddleware` refusal. The six series are pre-seeded. Never alerted on: the refusals happen before auth.
 
 ### Upgrade actions
-None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'` prints 1.
+None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved .u003e 0'` prints 1 (the rules API writes `>` as `\u003e`; this line first said `> 0`, which always printed 0).
 
 ### Files
 `orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
