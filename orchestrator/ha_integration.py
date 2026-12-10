@@ -802,8 +802,9 @@ class HomeAssistantClient:
         # callers (routines, wind-down scenes, ambient LED, focus audio — whose
         # speaker the model can pick) skip check_ha_call, so this is the only
         # id/service check they get. fullmatch, not match + $: $ also matches
-        # before a trailing newline. The refusal never echoes the value: callers
-        # log result.message, and the value can be model text.
+        # before a trailing newline. The refusal never echoes the value: the
+        # message goes back to the model (logs use result.reason), and the value
+        # can be model text.
         if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
             return ExecutionResult(
                 success=False,

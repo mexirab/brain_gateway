@@ -824,6 +824,7 @@ class TestCallServiceFormat:
         else:
             assert not result.success
             assert result.message == f"Invalid {refused} format"
+            assert result.reason == f"invalid {refused}"
             post.assert_not_called()
             assert fake.service_calls == []
 
