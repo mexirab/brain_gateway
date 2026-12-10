@@ -18,6 +18,7 @@ The Light Phone metrics had no Grafana panels, so "is the phone still calling?" 
   - Edge (6h / 1h): push wake-ups by result, auth refusals by reason plus lockouts and edge-blocked, request bodies refused before auth by surface/reason (all routes).
 - Every Light series now has a panel. Each panel's description says what its labels mean, checked against the code.
 - The count panels drop zero series (`> 0`): every Light series is pre-created at 0, and 20 flat voice lines would bury the one that moved. No data there = nothing in the window. Lines don't bridge quiet hours (`span_nulls=False`).
+- Corrected the documented `LightPhoneSilent` post-deploy check (`monitoring/README.md` and the 2026-12-09 entry below): Prometheus's rules API escapes `>` as `\u003e`, so `grep -c '… > 0'` always printed 0. It now greps `.u003e 0`, checked on Jupiter (1 with the rule loaded).
 - The stat descriptions name the one blind spot: the bridge can switch itself off at startup, and then `LightPhoneSilent` can't fire either (`docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'`).
 
 ### Upgrade actions
@@ -49,7 +50,7 @@ Branch `fix/light-silent-alert`. Monitoring and metrics only.
 - **`bgw_request_body_refused_total{surface="light|api", reason="length_required|too_large|bad_length"}`:** counts every `RequestSizeLimitMiddleware` refusal. The six series are pre-seeded. Never alerted on: the refusals happen before auth.
 
 ### Upgrade actions
-None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'` prints 1.
+None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved .u003e 0'` prints 1 (the rules API writes `>` as `\u003e`; this line first said `> 0`, which always printed 0).
 
 ### Files
 `orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
