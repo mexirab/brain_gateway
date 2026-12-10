@@ -74,7 +74,6 @@ _window_used_until: float = 0.0
 _new_device_times: deque = deque()
 _register_lock = threading.Lock()
 _gauge_lock = threading.Lock()
-_gauges_ok = False  # the last _refresh_gauges() succeeded
 
 
 def _now() -> str:
@@ -250,17 +249,19 @@ def get_device(device_id: str) -> Optional[Dict[str, Any]]:
 
 
 def touch(device_id: str) -> Optional[str]:
-    """Stamp last_seen_at. Returns None (not paired), "pending" or "approved"."""
+    """Stamp last_seen_at. Returns None (not paired), "pending" or "approved".
+
+    An approved phone's call re-reads the gauges from the table (one small
+    query) rather than setting last-seen to now: a phone removed while its
+    call was in flight can't leave a fresh last-seen behind, and a failed
+    refresh is retried on the next call."""
     with get_db() as conn:
         row = conn.execute("SELECT approved FROM light_devices WHERE id = ?", (device_id,)).fetchone()
         if row is None:
             return None
         conn.execute("UPDATE light_devices SET last_seen_at = ? WHERE id = ?", (_now(), device_id))
     if row["approved"]:
-        if not _gauges_ok:
-            _refresh_gauges()
-        with _gauge_lock:
-            LIGHT_LAST_SEEN.set(time.time())
+        _refresh_gauges()
         return "approved"
     return "pending"
 
@@ -342,34 +343,33 @@ def _refresh_gauges() -> None:
     """Set the device gauges from the table: push-capable phones, approved
     phones (push or not), and the newest approved last-seen.
 
-    LightPhoneSilent reads the last two. Called at startup and after every
-    write that can change them (register, approve, clear push, remove, a
-    'gone' wake), so a restart, an approval or a removal moves the alert's
-    inputs at once: an approved phone's earlier calls (while pending, or its
-    registration) count as seen, and removing the newest phone falls back to
-    the next one. 0 last-seen = no approved phone.
+    LightPhoneSilent reads the last two. Called at startup, on every approved
+    phone's call (``touch``) and after every write that can change them
+    (register, approve, clear push, remove, a 'gone' wake), so a restart, an
+    approval or a removal moves the alert's inputs at once: an approved
+    phone's earlier calls (while pending, or its registration) count as seen,
+    and removing the newest phone falls back to the next one. 0 last-seen =
+    no approved phone.
 
-    Read and set under ``_gauge_lock`` (``touch`` sets last-seen under it
-    too, after its commit), so whichever runs last leaves the newest state;
-    all three are set together or not at all. A failure leaves
-    ``_gauges_ok`` False and ``touch`` retries, so a failed startup seed
-    can't hold the alert's gate at 0 until the next approval.
+    The table is the only source: one query (one snapshot) under
+    ``_gauge_lock``, and every caller has committed first, so the last
+    refresh leaves the newest state; all three are set together or not at
+    all. A failure keeps the old values until the next call, registration,
+    approval, removal or restart (a removal of the last phone that fails to
+    refresh is only healed by the next restart or pairing).
     """
-    global _gauges_ok
     try:
         with _gauge_lock:
-            push = len(_push_devices())
             with get_db() as conn:
-                approved, last_seen = conn.execute(
-                    "SELECT COUNT(*), MAX(last_seen_at) FROM light_devices WHERE approved = 1"
+                approved, push, last_seen = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(push_state = 'ok' AND push_endpoint IS NOT NULL), 0),"
+                    " MAX(last_seen_at) FROM light_devices WHERE approved = 1"
                 ).fetchone()
             seen = datetime.fromisoformat(last_seen).timestamp() if last_seen else 0
             LIGHT_DEVICES.set(push)
             LIGHT_DEVICES_APPROVED.set(approved)
             LIGHT_LAST_SEEN.set(seen)
-            _gauges_ok = True
     except Exception as e:  # noqa: BLE001 — a gauge must never break a write
-        _gauges_ok = False
         logger.warning("[LIGHT] Device gauge refresh failed: %s", type(e).__name__)
 
 
@@ -499,10 +499,9 @@ def fire_wake(reason: str, device_id: Optional[str] = None) -> None:
 
 
 def reset_for_tests() -> None:
-    global _pairing_until, _window_used_until, _gauges_ok
+    global _pairing_until, _window_used_until
     _last_sent.clear()
     _trailing.clear()
     _new_device_times.clear()
     _pairing_until = 0.0
     _window_used_until = 0.0
-    _gauges_ok = False

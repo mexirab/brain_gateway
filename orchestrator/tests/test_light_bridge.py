@@ -448,33 +448,49 @@ class TestDeviceGauges:
         light_push.touch(DEVICE)
         assert _gauge("bgw_light_last_seen_timestamp_seconds") > 0
 
-    def test_refresh_failure_never_breaks_the_write(self, tmp_db, light_on, caplog):
-        _pair(endpoint=None)
-        with patch.object(light_push, "_push_devices", side_effect=RuntimeError("db gone")):
-            assert light_push.delete_device(DEVICE) is True
-        assert "Device gauge refresh failed: RuntimeError" in caplog.text
-        assert "db gone" not in caplog.text
+    def test_refresh_failure_never_breaks_the_write_or_the_call(self, tmp_db, light_on, caplog):
+        # An unreadable last_seen_at makes every refresh fail (MAX picks it).
+        _pair(DEVICE, None)
+        _pair(OTHER_DEVICE, None)
+        _set_seen(DEVICE, "not-a-time")
+        assert light_push.touch(OTHER_DEVICE) == "approved"
+        assert light_push.clear_push(OTHER_DEVICE) is True
+        assert "Device gauge refresh failed: ValueError" in caplog.text
+        assert "not-a-time" not in caplog.text  # class only, never the row
 
     def test_gauges_set_all_or_nothing(self, tmp_db, light_on):
-        # A bad last_seen row must not pair approved=1 with a stale last-seen
-        # ("silent for 56 years"): nothing moves until a refresh succeeds.
-        light_push.register_device(DEVICE, "", "", None)  # pending
-        assert _gauge("bgw_light_devices_approved") == 0
+        # A bad row must not pair approved=1 with a stale last-seen ("silent
+        # for 56 years"): nothing moves until a refresh succeeds. Approving
+        # would move all three (push 0->1, approved 0->1, last-seen 0->t).
+        light_push.register_device(DEVICE, "", "", PUSH_URL)  # pending
+        names = ("bgw_light_devices", "bgw_light_devices_approved", "bgw_light_last_seen_timestamp_seconds")
+        assert [_gauge(n) for n in names] == [0, 0, 0]
         _set_seen(DEVICE, "not-a-time")
         light_push.approve_device(DEVICE)
-        assert _gauge("bgw_light_devices_approved") == 0
+        assert [_gauge(n) for n in names] == [0, 0, 0]
 
     def test_failed_startup_seed_heals_on_the_next_call(self, tmp_db, light_on):
-        # Without this a failed init() held the alert's gate at 0 until the
-        # next approval or removal, possibly weeks.
+        # A failed init() must not hold the alert's gate at 0 until the next
+        # approval or removal (possibly weeks): the phone's next call fixes it.
         _pair(endpoint=None)
+        _set_seen(DEVICE, "not-a-time")
         light_push.LIGHT_DEVICES_APPROVED.set(0)
-        with patch.object(light_push, "_push_devices", side_effect=RuntimeError("db gone")):
-            light_push.init()
+        light_push.LIGHT_LAST_SEEN.set(0)
+        light_push.init()
         assert _gauge("bgw_light_devices_approved") == 0
-        assert light_push.touch(DEVICE) == "approved"
+        assert light_push.touch(DEVICE) == "approved"  # rewrites last_seen_at
         assert _gauge("bgw_light_devices_approved") == 1
-        assert _gauge("bgw_light_last_seen_timestamp_seconds") > 0
+        assert abs(_gauge("bgw_light_last_seen_timestamp_seconds") - datetime.now().timestamp()) < 60
+
+    def test_last_seen_comes_from_the_table(self, tmp_db, light_on):
+        # A call never sets "now" on its own: a phone removed while its call
+        # was in flight can't leave a fresh last-seen behind.
+        _pair(DEVICE, None)
+        _pair(OTHER_DEVICE, None)
+        _set_seen(OTHER_DEVICE, "2026-12-09T08:00:00")
+        light_push.delete_device(DEVICE)
+        assert light_push.touch(DEVICE) is None
+        assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
 
 
 # ===========================================================================

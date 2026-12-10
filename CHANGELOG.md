@@ -13,8 +13,8 @@ Branch `fix/light-silent-alert`. Monitoring and metrics only.
 
 ### Changed
 - **`bgw_light_devices_approved`:** a new gauge of approved phones, push or not. `light_push._refresh_gauges()` (renamed from `_refresh_gauge`) sets it, `bgw_light_devices` and `bgw_light_last_seen_timestamp_seconds`:
-  - When: at startup, and after every register, approve, clear-push, remove or `gone` wake.
-  - How: from the table, under one lock, and all three together or none.
+  - When: at startup, on every approved phone's call, and after every register, approve, clear-push, remove or `gone` wake.
+  - How: from one query on the table, under one lock, and all three together or none. A call no longer sets last-seen to "now" itself, so a phone removed while its call is in flight can't leave a fresh value behind.
   - So: approving a phone counts its earlier calls as seen, and removing the newest phone falls back to the next one. A failed refresh logs a WARNING (it was debug), and the next paired call retries it.
   - `bgw_light_devices` is unchanged and kept.
 - **`LightPhoneSilent`:** fires when `bgw_light_devices_approved > 0` and nothing has called `/light/v1` for **12h** (was 3h); `for: 30m` is unchanged.
