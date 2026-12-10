@@ -4,6 +4,34 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — LightPhoneSilent covers a phone without push (2026-12-09)
+
+Branch `fix/light-silent-alert`. Monitoring and metrics only.
+
+### Why
+`LightPhoneSilent` was gated on `bgw_light_devices`, which counts only approved phones with a working push endpoint. The real phone is approved, but LightOS never gave it a push endpoint (`push_state none`), so that gauge read 0 and the alert could never fire. `LightPushFailing` can't fire either, since nothing is pushed. So no alert covered the phone.
+
+### Changed
+- **`bgw_light_devices_approved`:** a new gauge of approved phones, push or not. `light_push._refresh_gauges()` (renamed from `_refresh_gauge`) sets it, `bgw_light_devices` and `bgw_light_last_seen_timestamp_seconds`:
+  - When: at startup, and after every register, approve, clear-push, remove or `gone` wake.
+  - How: from the table, under one lock, and all three together or none.
+  - So: approving a phone counts its earlier calls as seen, and removing the newest phone falls back to the next one. A failed refresh logs a WARNING (it was debug), and the next paired call retries it.
+  - `bgw_light_devices` is unchanged and kept.
+- **`LightPhoneSilent`:** fires when `bgw_light_devices_approved > 0` and nothing has called `/light/v1` for **12h** (was 3h); `for: 30m` is unchanged.
+  - Why 12h: the phone polls about every 15 min, but Android's Doze can space background work hours apart, and the phone may be off overnight.
+  - New `keep_firing_for: 15m`: an orchestrator restart no longer sends a false "resolved".
+  - The summary now shows how long the phone has been silent.
+  - Own Alertmanager route: still `pushover-quiet`, but it repeats every 24h instead of 4h.
+- **`bgw_request_body_refused_total{surface="light|api", reason="length_required|too_large|bad_length"}`:** counts every `RequestSizeLimitMiddleware` refusal. The six series are pre-seeded. Never alerted on: the refusals happen before auth.
+
+### Upgrade actions
+None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'` prints 1.
+
+### Files
+`orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
 ## [Unreleased] — Light bridge refuses bodies without Content-Length on every route (2026-12-09)
 
 Branch `fix/light-chunked-body`. Found by the live pentest after the voice release.

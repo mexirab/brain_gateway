@@ -34,6 +34,7 @@ from orchestrator.metrics import (
     EMBEDDING_HEALTHY,
     LIGHT_EDGE_BLOCKED_TOTAL,
     PHONE_CALENDAR_LAST_SYNC,
+    REQUEST_BODY_REFUSED_TOTAL,
 )
 
 # Configure structured JSON logging
@@ -298,14 +299,17 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         # published off the tailnet, its bodies are small JSON or one WAV, and
         # the phone always sends Content-Length. A GET with neither header has
         # no body and passes.
-        if (path.startswith("/light/") and "transfer-encoding" in request.headers) or (
+        light = path.startswith("/light/")
+        surface = "light" if light else "api"
+        if (light and "transfer-encoding" in request.headers) or (
             not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS
         ):
+            REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="length_required").inc()
             return JSONResponse({"error": "Content-Length required"}, status_code=411)
         if content_length:
             if path == LIGHT_VOICE_PATH and request.method == "POST":
                 limit = light_voice.max_body()
-            elif path.startswith("/light/"):
+            elif light:
                 limit = LIGHT_MAX_BODY
             elif request.method == "POST":
                 limit = _PATH_UPLOAD_LIMITS.get(path) or (
@@ -318,13 +322,16 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
                 # smaller per-path one (the 64 KB webhook) still applies.
                 limit = min(_PATH_UPLOAD_LIMITS.get(path, MAX_BODY_SIZE), MAX_BODY_SIZE)
             try:
-                if int(content_length) > limit:
-                    return JSONResponse(
-                        {"error": f"Request body too large (max {limit} bytes)"},
-                        status_code=413,
-                    )
+                too_large = int(content_length) > limit
             except ValueError:
+                REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="bad_length").inc()
                 return JSONResponse({"error": "Invalid Content-Length"}, status_code=400)
+            if too_large:
+                REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="too_large").inc()
+                return JSONResponse(
+                    {"error": f"Request body too large (max {limit} bytes)"},
+                    status_code=413,
+                )
         return await call_next(request)
 
 

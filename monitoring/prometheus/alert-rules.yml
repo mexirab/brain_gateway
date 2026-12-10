@@ -1144,17 +1144,36 @@ groups:
           summary: "Bad Light Phone tokens are hammering /light/v1"
           description: "More than 20 requests with a wrong or missing LIGHT_TOKEN arrived in a minute through Tailscale Funnel. The phone's valid token still works. If it persists, turn Funnel off (`sudo tailscale funnel --https=10000 off`) or rotate LIGHT_TOKEN; if a phone was re-paired recently, it may hold the old token. docs/LIGHT_PHONE.md → Rotating the token."
       - alert: LightPhoneSilent
-        # A paired phone that stops calling /light/v1 (Funnel off, light-edge
-        # down, token rotated without re-pairing, phone dead). Push wakes can
-        # still return ok from Light's gateway, so LightPushFailing can't see
-        # this. The gauge is seeded from the table at startup.
-        expr: bgw_light_devices > 0 and (time() - bgw_light_last_seen_timestamp_seconds) > 3 * 3600
+        # An approved phone that stops calling /light/v1 (Funnel off,
+        # light-edge down, token rotated without re-pairing, phone dead or
+        # lost). Push wakes can still return ok from Light's gateway, so
+        # LightPushFailing can't see this.
+        # Gated on approved phones, push or not (bgw_light_devices_approved).
+        # Until 2026-12-09 it was gated on bgw_light_devices, which counts only
+        # phones with a working push endpoint; the live phone has none (LightOS
+        # hasn't offered one), so that gauge read 0 and this could never fire.
+        # 12h: the tool polls /status + /sync about every 15 min in the
+        # background, so a phone that is on and healthy is rarely quiet for
+        # long. But Android's Doze can space background work on a phone lying
+        # still hours apart (up to ~6h), and the phone may be switched off
+        # overnight (8-10h). 12h + for: 30m stays quiet through a night off and
+        # still catches a broken Funnel / edge / token within ~12.5h. Both
+        # gauges are set from the table at startup and on every approve /
+        # remove, so a restart or an approval doesn't read as "never seen".
+        # One last-seen for all phones: a second approved phone that keeps
+        # calling masks a silent one. Value = seconds since the last call.
+        # keep_firing_for: an orchestrator restart drops both series for a
+        # scrape or two (30 restarts in the week to 2026-12-09); without it a
+        # firing alert would send a false "resolved", then fire again 30m later.
+        # A phone left off for days repeats once a day (own route, 24h).
+        expr: (time() - bgw_light_last_seen_timestamp_seconds) > 12 * 3600 and bgw_light_devices_approved > 0
         for: 30m
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "The Light Phone hasn't reached Jess in 3h+"
-          description: "A Light Phone with push set up hasn't called /light/v1 for over 3 hours, so reminders stop counting as delivered to it. Check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
+          summary: "The Light Phone hasn't reached Jess in {{ $value | humanizeDuration }}"
+          description: "No approved Light Phone has called /light/v1 for {{ $value | humanizeDuration }} (fires past 12h), so the phone's chat, voice and Today screen can't reach Jess (and with push set up, reminders stop counting as delivered to it). Switched off longer than a night, or Funnel turned off on purpose (LightAuthLockout runbook)? Then silence this in Alertmanager. Otherwise check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
       - alert: AnnouncementSpeakerUnavailable
         # HA 200s play_media on an `unavailable` Cast entity, so before
         # 2026-10-02 a dead speaker logged as a delivered announcement and the
