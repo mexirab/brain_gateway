@@ -2038,6 +2038,183 @@ def build() -> dict:
     row, y = grid_row(telegram_row, y, heights=[8, 8, 8])
     panels.extend(row)
 
+    # -------------------------------------------------------- Light Phone
+    # The other away-from-home surface: the Light Phone III bridge (/light/v1,
+    # published off the tailnet through Funnel; docs/LIGHT_PHONE.md, default-off
+    # LIGHT_ENABLED). Alerts: LightPhoneSilent (the age stat's 12h red),
+    # LightPushFailing, LightAuthLockout. Usage is tens of turns a day at most,
+    # so the turn/push panels use 6h windows; refusals are bursty, so 1h. Every
+    # Light series is pre-created at 0, so the count panels drop zero series
+    # (`> 0`, like the make_media / Paperless rows): 20 flat voice lines would
+    # bury the one that moved. No data on a count panel = nothing in the window.
+    # With the bridge off the device stats read 0 and the age stat shows No
+    # data. That includes the bridge switching ITSELF off at startup (edge
+    # network check or init failure), which LightPhoneSilent can't see either:
+    # the stat descriptions give the log check.
+    # span_nulls=False everywhere here: a quiet night must show as a gap, not a
+    # line drawn across it.
+    r, y = row_divider("Light Phone", y)
+    panels.append(r)
+
+    light_stats = [
+        stat(
+            "Since the Light Phone Last Called",
+            "(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0",
+            unit="dtdurations",
+            decimals=1,
+            graph_mode="none",
+            thresholds=[(None, "green"), (6 * 3600, "orange"), (12 * 3600, "red")],
+            description="How long since an approved Light Phone last called /light/v1 (any call: "
+            "status, sync, chat, voice). The tool polls about every 15 min while the phone is on, "
+            "but Android's Doze can space that hours apart on a phone lying still, and the phone "
+            "may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it "
+            "fires 30 min later). One timestamp for all phones: a second phone that keeps calling "
+            "hides a silent one. 'No data' = no approved phone, or the bridge is off. No data "
+            "while Jupiter .env has LIGHT_ENABLED=true = the bridge switched itself off at startup "
+            "and LightPhoneSilent can't fire: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'.",
+        ),
+        stat(
+            "Approved Light Phones",
+            "bgw_light_devices_approved",
+            graph_mode="none",
+            thresholds=[(None, "yellow"), (1, "green")],
+            description="Approved phones, push or not (LightPhoneSilent's gate). 0 with "
+            "LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the "
+            "phone was removed or never approved (python3 scripts/light_pair.py --list), or the "
+            "bridge switched itself off at startup (docker logs brain-orchestrator 2>&1 | grep "
+            "'bridge OFF').",
+        ),
+        stat(
+            "Push-Capable Light Phones",
+            "bgw_light_devices",
+            graph_mode="none",
+            thresholds=[(None, "blue")],
+            description="Approved phones with a working push endpoint. 0 is normal while LightOS "
+            "gives the phone no push endpoint (it still polls). A drop after a push came back "
+            "'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
+        ),
+    ]
+    row, y = grid_row(light_stats, y, heights=[5, 5, 5])
+    panels.extend(row)
+
+    light_turns = [
+        timeseries(
+            "Light Chat Turns (6h)",
+            [("sum by (result) (increase(bgw_light_chat_turns_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="done = answered while the phone waited; late = answered after it stopped "
+            "waiting (a push wake when the phone has push, else the reply arrives at the next "
+            "/sync, ~15 min); asleep = brain asleep and no wake (off, or it couldn't be sent); "
+            "asleep_timeout = a woken brain never came up; busy = 2 turns already running; "
+            "rate_limited / duplicate / error. A voice turn's think stage counts here too. "
+            "No data = no turns in 6h.",
+        ),
+        timeseries(
+            "Light Voice Turns (6h)",
+            [
+                (
+                    "sum by (kind, result) (increase(bgw_light_voice_turns_total[6h])) > 0",
+                    "{{kind}} / {{result}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="kind: turn = the phone spoke; speak = 'Hear it' on a typed reply. "
+            "empty = nothing heard. stt_down, by the WARNING's reason: wake_off = speech-to-text "
+            "unreachable and wake off; wake_failed = the wake call failed; wake_timeout = woken "
+            "but not ready in time; stt_error = reachable but the transcription failed. "
+            "brain_error = the chat turn was refused, timed out (chat_timeout), or ended asleep / "
+            "asleep_timeout / error (the apology is still spoken). tts_down = the voice failed, "
+            "the text reply still stands. bad_audio / busy / rate_limited / duplicate / error. "
+            "Each failed job logs one WARNING '[LIGHT] Voice job … ended <result> (<reason>)'. "
+            "No data = no voice turns in 6h.",
+        ),
+        timeseries(
+            "Light Shortcuts Run (6h)",
+            [("sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="Home Assistant shortcuts from the phone. refused = ha_guard said no; "
+            "unknown = no such shortcut; unknown_entity = HA doesn't know a device in it; "
+            "ha_error = the HA call failed; config_error = HA not configured. No data = none run "
+            "in 6h.",
+        ),
+        timeseries(
+            "Light Turn Time p95 (6h)",
+            [
+                (
+                    "histogram_quantile(0.95, sum by (le) (rate(bgw_light_chat_duration_seconds_bucket[6h])))",
+                    "chat turn",
+                ),
+                (
+                    "histogram_quantile(0.95, sum by (le, stage) (rate(bgw_light_voice_stage_seconds_bucket[6h])))",
+                    "voice {{stage}}",
+                ),
+            ],
+            unit="s",
+            span_nulls=False,
+            description="Chat turn = message in to reply ready; it includes voice turns' think "
+            "stage. Voice stages: transcribe (includes a Helios wake, so 1-3 min after a sleep is "
+            "normal), think (the chat turn), speak (all TTS segments together). Gaps = no turns "
+            "in the window.",
+        ),
+    ]
+    row, y = grid_row(light_turns, y, heights=[8, 8, 8, 8])
+    panels.extend(row)
+
+    light_edge = [
+        timeseries(
+            "Light Push Wake-ups (6h)",
+            [("sum by (result) (increase(bgw_light_push_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="One per device per wake. Sent: ok; gone = the endpoint was dropped "
+            "(404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: "
+            "debounced; no_devices (no phone has push: the live phone today); stale = during the "
+            "debounce the phone was removed, unapproved or lost its push endpoint. "
+            "LightPushFailing fires on failures with no ok in 6h.",
+        ),
+        timeseries(
+            "Light Auth Refusals (1h)",
+            [
+                ("sum by (reason) (increase(bgw_light_auth_failures_total[1h])) > 0", "{{reason}}"),
+                ("sum(increase(bgw_light_lockouts_total[1h])) > 0", "lockouts"),
+                ("sum(increase(bgw_light_edge_blocked_total[1h])) > 0", "edge: path outside /light/v1"),
+            ],
+            unit="none",
+            span_nulls=False,
+            description="Refused /light/v1 requests. missing / bad_token = no or wrong LIGHT_TOKEN: "
+            "Funnel is public, so some of this is the internet; locked_out = a bad token during a "
+            "lockout; lockouts = more than 20 bad tokens in a minute (LightAuthLockout). "
+            "bad_device (a bad X-Light-Device header) and rate_limited (a phone over its "
+            "per-minute budget) need the real token, so they are never internet noise. A steady "
+            "bad_token at the poll rate (~4/h) while the age stat grows = the phone holds a "
+            "rotated token: re-pair it. The edge line should never appear: light-edge forwarded "
+            "a path outside /light/v1. No data = nothing refused in the hour.",
+        ),
+        timeseries(
+            "Request Bodies Refused Before Auth, All Routes (1h)",
+            [
+                (
+                    "sum by (surface, reason) (increase(bgw_request_body_refused_total[1h])) > 0",
+                    "{{surface}} / {{reason}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="RequestSizeLimitMiddleware refusals, before any auth. surface: light = "
+            "any /light/ path (from Funnel, the LAN or the tailnet), api = every other route. "
+            "reason: length_required (411: no length where one is needed, or any "
+            "Transfer-Encoding on /light/), too_large (413), bad_length (400). No alert on "
+            "purpose: anyone on the internet can drive surface=light. A steady light / "
+            "length_required line right after a phone update = the app started sending chunked "
+            "bodies. No data = nothing refused in the hour.",
+        ),
+    ]
+    row, y = grid_row(light_edge, y, heights=[8, 8, 8])
+    panels.extend(row)
+
     # -------------------------------------------------------- Sleep Wind-Down
     # The wind-down ladder (PR #56): T-60 lights rung + T-30 nudge rung ahead
     # of bedtime. The T-30 nudge is watched by the WindDownNudgeStale alert

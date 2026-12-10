@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Grafana "Light Phone" row (2026-12-09)
+
+Branch `feat/light-grafana-row`, built on `fix/light-silent-alert` (merge that first: two panels read its new series). Dashboard and docs only: no `orchestrator/` file, so the deploy doesn't recreate the orchestrator.
+
+### Why
+The Light Phone metrics had no Grafana panels, so "is the phone still calling?" or "are voice turns failing?" needed hand-written PromQL.
+
+### Added
+- **"Light Phone" row** on the "Brain Gateway" dashboard (`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, after Telegram Bot):
+  - Stats: Since the Light Phone Last Called (`(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0`, unit duration, orange at 6h, red at 12h = `LightPhoneSilent`'s threshold), Approved Light Phones, Push-Capable Light Phones.
+  - Turns (6h): chat turns by result, voice turns by kind/result, shortcuts run by result, turn time p95 (chat turn + each voice stage).
+  - Edge (6h / 1h): push wake-ups by result, auth refusals by reason plus lockouts and edge-blocked, request bodies refused before auth by surface/reason (all routes).
+- Every Light series now has a panel. Each panel's description says what its labels mean, checked against the code.
+- The count panels drop zero series (`> 0`): every Light series is pre-created at 0, and 20 flat voice lines would bury the one that moved. No data there = nothing in the window. Lines don't bridge quiet hours (`span_nulls=False`).
+- The stat descriptions name the one blind spot: the bridge can switch itself off at startup, and then `LightPhoneSilent` can't fire either (`docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'`).
+
+### Upgrade actions
+None. Grafana reads `grafana/provisioning/` as a directory mount and rescans it every 30 s, so the deploy's fast-forward is enough. Until `fix/light-silent-alert` is deployed, Approved Light Phones, Since the Light Phone Last Called and Request Bodies Refused show No data.
+
+### Files
+`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `CHANGELOG.md`
+
+---
+
 ## [Unreleased] — LightPhoneSilent covers a phone without push (2026-12-09)
 
 Branch `fix/light-silent-alert`. Monitoring and metrics only.

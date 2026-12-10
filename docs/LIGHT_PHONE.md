@@ -201,7 +201,7 @@ Alerts:
 - `LightAuthLockout`: bad tokens hammering `/light/v1`.
 - `LightPhoneSilent`: no approved phone (push or not) has called in 12 h+, so Funnel or the edge may be down, or the token was rotated without re-pairing. 12 h leaves room for a phone switched off overnight; once a day while it lasts.
 
-Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
+Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge; Grafana: the "Light Phone" row of the "Brain Gateway" dashboard. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
 
 Caddy logs only to `docker logs light-edge`.
 
@@ -211,5 +211,4 @@ Caddy logs only to `docker logs light-edge`.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
-- **No Grafana row yet.**
 - **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.
