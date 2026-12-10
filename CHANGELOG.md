@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Routines with no days stay off; one bad routine no longer unschedules the rest (2026-12-03)
+
+Branch `claude/nifty-greider-47283b`. Two code paths built a routine's cron job and disagreed about `trigger.days: []`, which the Settings panel saves when every day is deselected. Startup turned it into `day_of_week=""`; APScheduler raised, and one try/except around the whole loop left **every** routine unscheduled with only a WARNING. The Settings save read the same `[]` as every day.
+
+### What changed
+
+- **One rule:** `routines_config.routine_cron_fields()` decides. No `days` key = every day (the documented YAML default). `days: []` = off, never scheduled (INFO, routine id only). Days that aren't a list of day names, or a bad/missing `time` = not scheduled, WARNING; never guessed as every day. Full day names (`Monday`), 3+ letter abbreviations (`Tues`, `Thurs`) and any case still work; `mon-fri` (which used to schedule Monday only) is refused. If the whole startup reload fails, it now logs at ERROR.
+- **Startup calls the save path's function:** the lifespan awaits `reload_routines_and_reschedule()` instead of its own loop, so the two can't drift again. Each routine is scheduled in its own try/except (logs the exception type only).
+- Turning a routine off in Settings now removes its job right away (before, the save re-armed it every day until the next restart).
+- **Settings → Routines:** with no day selected, the panel says the routine is off and will never start on its own ("turns off when you save" before Save), and the routine's tab reads "(off)". The GET view now shows the days the scheduler uses (`trigger_days()`, shared with `routine_cron_fields()`): invalid YAML days show as off instead of crashing the panel (`days:` left empty in YAML is null), and `Monday` lights up Mon.
+- Logs: the startup line with each routine's time and days and the save path's `bad trigger.time=<value>` are gone; `routines_config`'s scheduling logs carry ids only. The reload summary (log line and the PUT's `_reload`) adds `not_scheduled` (routine ids that are off or invalid); the Settings save message says how many are off.
+- `routine_manager.load_routines` treats a `routines:` value that isn't a mapping as no routines (WARNING) instead of breaking the reload; mixed YAML key types (`1:` next to `morning:`) no longer abort it either.
+- From security review: PUT `/api/config/routines` now checks routine ids like step ids (`^[a-z0-9_]{1,64}$`, at most 32 routines, never `nudge_*`). An id ends up in WARNING lines the self-audit reads, so free text there let a logged-in caller plant text; `nudge_*` ids collided with the live step-nudge jobs, which the prune never removes. The scheduler also refuses `nudge_*` ids from hand-edited YAML. The panel never creates ids; a hand-edited id outside that pattern (`Wind-Down`) makes every Settings save return 400 until it is renamed in the YAML (the live ids are lowercase).
+
+### Files
+
+`orchestrator/routines_config.py`, `orchestrator/orchestrator.py`, `orchestrator/routine_manager.py`, `orchestrator/routes_config.py`, `frontend/src/components/settings/RoutinesPanel.tsx`, `frontend/src/lib/settings-api.ts`, tests `orchestrator/tests/test_routines_config.py`, `orchestrator/tests/test_routine_manager.py`, new `frontend/src/components/settings/RoutinesPanel.test.tsx`; docs `jess-features/F-006-routine-scaffolding.md`, `docs/FRONTEND.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`.
+
+### Upgrade
+
+None: deploys with the orchestrator and frontend. Routines saved with `days: []` stay off (they were only off before because of the startup crash); every other valid scheduled routine starts being scheduled again at startup.
+
+---
+
 ## [Unreleased] — HA call_service: full-match id / service check (2026-11-25)
 
 ### Security
