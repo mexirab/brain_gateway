@@ -22,6 +22,11 @@ const DAY_LABELS: Array<{ key: Weekday; label: string }> = [
   { key: 'sun', label: 'Sun' },
 ];
 
+// No days selected = off: the backend never schedules the routine
+// (routines_config.routine_cron_fields). The GET view already maps invalid
+// YAML days to [] and a missing key to all seven, so this is the whole rule.
+const isRoutineOff = (r: Routine) => r.trigger.days.length === 0;
+
 import type { DirtyRegister } from '@/app/(private)/settings/page';
 import { friendlyError } from '@/lib/errors';
 
@@ -111,9 +116,10 @@ export default function RoutinesPanel({ registerDirty }: PanelProps = {}) {
       if (reload?.reload_error) {
         setStatusMsg(`Saved, but rescheduling failed: ${reload.reload_error}`);
       } else {
+        const off = reload?.not_scheduled?.length ?? 0;
         setStatusMsg(
           reload
-            ? `Saved. Rescheduled ${reload.rescheduled.length} routine(s).`
+            ? `Saved. Rescheduled ${reload.rescheduled.length} routine(s)${off ? `; ${off} off` : ''}.`
             : 'Saved.',
         );
       }
@@ -147,7 +153,7 @@ export default function RoutinesPanel({ registerDirty }: PanelProps = {}) {
       <div>
         <h2 className="text-lg font-semibold text-content-primary">Routines</h2>
         <p className="text-sm text-content-secondary mt-1">
-          Step-by-step routines Jess walks you through. Time + day changes take effect immediately —
+          Step-by-step routines Jess walks you through. Time + day changes take effect as soon as you save —
           power-user fields like Home Assistant actions are preserved.
         </p>
       </div>
@@ -170,6 +176,12 @@ export default function RoutinesPanel({ registerDirty }: PanelProps = {}) {
                 }`}
               >
                 {draft.routines[rid].display_name || rid}
+                {isRoutineOff(draft.routines[rid]) && (
+                  <>
+                    {' '}
+                    <span className="text-xs text-warning">(off)</span>
+                  </>
+                )}
               </button>
             );
           })}
@@ -180,6 +192,7 @@ export default function RoutinesPanel({ registerDirty }: PanelProps = {}) {
         <RoutineEditor
           routineId={activeId}
           routine={activeRoutine}
+          savedOff={original?.routines[activeId] ? isRoutineOff(original.routines[activeId]) : false}
           onChange={(updater) => patchRoutine(activeId, updater)}
         />
       )}
@@ -199,10 +212,14 @@ export default function RoutinesPanel({ registerDirty }: PanelProps = {}) {
 function RoutineEditor({
   routineId,
   routine,
+  savedOff,
   onChange,
 }: {
   routineId: string;
   routine: Routine;
+  // Whether the SAVED routine is off, so a just-cleared draft doesn't claim
+  // to be off before Save.
+  savedOff: boolean;
   onChange: (updater: (r: Routine) => Routine) => void;
 }) {
   function toggleDay(day: Weekday) {
@@ -357,6 +374,16 @@ function RoutineEditor({
             );
           })}
         </div>
+        <p
+          aria-live="polite"
+          className={`text-xs mt-2 ${isRoutineOff(routine) ? 'text-warning' : 'text-content-muted'}`}
+        >
+          {!isRoutineOff(routine)
+            ? 'Starts at the trigger time on the selected days. Unselect every day to turn it off.'
+            : savedOff
+              ? 'No days selected: this routine is off and will never start on its own. Pick a day to turn it back on.'
+              : 'No days selected: this routine turns off when you save, and then never starts on its own. Pick a day to keep it on.'}
+        </p>
       </fieldset>
 
       <div>
