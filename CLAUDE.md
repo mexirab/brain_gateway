@@ -2,7 +2,7 @@
 
 > **For AI assistants (Claude Code, Cursor, etc.):** This file is the developer briefing for AI coding tools working in this repo. End users installing Brain Gateway should read `README.md` instead. Maintainer reference docs (Helios cluster details, historical migration plans) live in `docs/internal/`.
 
-Personal AI assistant for ADHD support. One model (Qwen4-35B-A3B uncensored on llama.cpp, `llama-server-primary.service` on Helios) handles conversation and tools in one unified agentic loop.
+Personal AI assistant for ADHD support. One model (Qwen4-35B-A3B-Unbound on llama.cpp, `llama-server-primary.service` on Helios) handles conversation and tools in one unified agentic loop.
 
 ## Post-change review workflow (MANDATORY)
 
@@ -14,9 +14,9 @@ Helpers: agents (`.claude/agents/`) are the independent reviewers and noisy inve
 
 | Node | IP (LAN) | IP (Tailscale) | GPU | Role |
 |------|----------|----------------|-----|------|
-| Helios | 10.0.0.195 | — (off Tailscale by design; `ssh -J` through Jupiter or Saturn) | RTX 5090 + RTX PRO 5000 | **GPU model layer, power-tiered**: asleep most of the time, woken through an HA smart plug. Brain + vision (`llama-server-primary`, :8080), STT on CPU (:8003). No TTS. |
+| Helios | 10.0.0.195 | — (off Tailscale by design; `ssh -J` through Jupiter or Saturn) | RTX 5090 + RTX PRO 5000 | **GPU model layer, power-tiered**: asleep most of the time, woken through an HA smart plug. Brain + vision on the 5090 alone (`llama-server-primary`, :8080), ComfyUI for `make_media` on the PRO 5000 (:8188), STT on CPU (:8003). No TTS. |
 | Jupiter | 10.0.0.248 | jupiter-amds.tail74fc4a.ts.net | 2x RTX 5080 (16GB each) | **Always-on hub**: orchestrator, frontend, HA, monitoring, Actual, Radicale, Grist, live TTS (VoxCPM2). The voice card is `cuda:0`: pin experiments to the other 5080 by UUID, never by index. |
-| Saturn | 10.0.0.58 | saturn-3090.tail74fc4a.ts.net | RTX 3090 (24GB) + RTX 3080 (10GB) | **Backup box**, no Jess runtime services: off-box backup target, planned home of the dead-man's switch, spare GPUs. |
+| Saturn | 10.0.0.58 | saturn-3090.tail74fc4a.ts.net | RTX 3090 (24GB) + RTX 3080 (10GB) | **Backup box**: off-box backup target, ACE-Step for `make_music` (3090; rollback ComfyUI stops it), planned home of the dead-man's switch. |
 | Uranus, Pi, Callisto (retired) | 10.0.0.173, 10.0.0.106, 10.0.0.136 | - | - | Decommissioned (old test box — its two RTX 5080s are now Jupiter's; old HA Pi; old kiosk Pi). Don't use. |
 
 Per-node detail (what runs where, access, GPUs): `docs/internal/HELIOS_INFRASTRUCTURE.md` → Cluster nodes.
@@ -28,7 +28,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Service | Port | URL |
 |---------|------|-----|
 | Orchestrator (Jupiter) | 8888 | http://10.0.0.248:8888 |
-| Primary LLM + vision (Helios; alias `qwen4-35b-a3b-uncensored-q8`; every path but `/health` needs `Bearer $MODEL_API_KEY`) | 8080 | http://10.0.0.195:8080/v1 |
+| Primary LLM + vision (Helios; alias `qwen4-35b-a3b-unbound-q4km`; every path but `/health` needs `Bearer $MODEL_API_KEY`) | 8080 | http://10.0.0.195:8080/v1 |
 | TTS (VoxCPM2, Jupiter host unit `voxcpm-tts`, socket-activated, Docker networks only; every path but `/health` needs `Bearer $TTS_API_KEY`) | 8004 (172.17.0.1 only) | http://host.docker.internal:8004 from containers (a host-side curl times out) |
 | STT (Parakeet TDT 0.6b v2, int8 ONNX on CPU, Helios) | 8003 | http://10.0.0.195:8003 |
 | Wyoming Whisper STT / Jessica TTS bridges (HA Assist, Helios; the TTS bridge gets no audio now) | 10300 / 10301 | tcp://10.0.0.195:10300, :10301 |
@@ -43,13 +43,16 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Grist (own compose `grist/`; `spreadsheet` tool) | 8484 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:8485; orchestrator: `http://grist:8484` over `grist-net`. See `docs/SPREADSHEETS.md` |
 | Voice satellites (ATOM Echo, ESPHome API; default off) | 6053 | `VOICE_SATELLITE_DEVICES`. See `docs/VOICE_AND_TTS.md` → Voice satellite |
 | jupiter-deadman (Saturn, systemd; **not installed yet**) | 9466 | See `monitoring/deadman/README.md` |
+| ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188. Rollback: Saturn (Tailscale Serve only). See `docs/PICTURES_AND_VIDEOS.md` |
+| ACE-Step (Saturn, `make_music`; UI has no login, API needs `MUSIC_API_KEY`) | 7860 | https://saturn-3090.tail74fc4a.ts.net:7860 (Tailscale Serve). See `docs/MUSIC.md` |
 | Pi-hole (Jupiter + Saturn; no clients, LAN DNS is on the router) | 53/8053 | http://jupiter-amds.tail74fc4a.ts.net:8053/admin. See `docs/FOCUS_AND_PIHOLE.md` |
+| light-edge (profile `light`) | 8099 (127.0.0.1) | Funnel :10000, `/light/v1/*` only. See `docs/LIGHT_PHONE.md` |
 | Retired / disabled: code agent :8082 + Qwen3-TTS :8002 (Helios), expert model :8084 + vision :8010 (Saturn) | — | Nothing uses them; don't point anything at them. See `docs/internal/HISTORY.md` |
 
 ## Architecture (v7 Unified)
 
 ```
-User -> Dashboard / HA Assist / Telegram -> Orchestrator -> Unified Loop -> Model (Qwen4-35B-A3B uncensored Q8_0 via llama.cpp)
+User -> Dashboard / HA Assist / Telegram -> Orchestrator -> Unified Loop -> Model (Qwen4-35B-A3B-Unbound Q4_K_M via llama.cpp)
                                                          |
                                           conversation + tool calls in one loop
                                                          |
@@ -104,6 +107,8 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | pantry / meal_plan | Kitchen inventory (`out` also adds to the grocery list) and the weekly meal-prep plan (accept only on the user's say-so). Hidden unless `PANTRY_ENABLED`. |
 | query_budget | Budget history from the synced Actual dataset or old imports; `analyze` mode for synthesis. **[advanced]** |
 | helios_power | Wake, sleep or check the Helios GPU box via its HA smart plug. Hidden unless `HELIOS_WAKE_ENABLED`. |
+| make_media | Picture or 1-5 s video from fixed ComfyUI graphs; arrives later as a chat inbox card. A picture from a photo: no people (brain check, fails closed). Hidden unless `COMFYUI_ENABLED`. |
+| make_music | Song on ACE-Step from lyrics Jess writes; arrives later as a chat inbox card. Hidden unless `MUSIC_ENABLED`. |
 
 ## Key Files (load-bearing)
 
@@ -139,7 +144,7 @@ The files you'll touch most often, with the rule to know before editing each. Ev
 | `orchestrator/routes_setup.py` + `welcome.py` | First-boot setup backend for `scripts/setup.sh` (`setup_state.json`) + the one-time first-chat welcome. `docs/INSTALL.md` |
 | `orchestrator/metrics.py` | All `bgw_*` Prometheus metrics. Source of truth for dashboards |
 | `docker-compose.yml` | Service stack (env-var driven, no hardcoded IPs) |
-| `tts/llama-server-primary.service` | Repo copy of the LIVE Helios brain unit (install to `/etc/systemd/system/` on Helios). Header comments are authoritative: flags, VRAM, rollbacks, `VOICE_THINKING_ENABLED=true`, API key. Rollback units: `tts/llama-server-primary-flash-next.service`, `-27b-q6k.service`, older `tts/vllm-primary.service` |
+| `tts/llama-server-primary.service` | Repo copy of the LIVE Helios brain unit (install to `/etc/systemd/system/` on Helios). Header comments are authoritative: flags, VRAM, rollbacks, `VOICE_THINKING_ENABLED=true`, API key. Rollback units: `tts/llama-server-primary-qwen4-q8.service`, `-flash-next.service`, `-27b-q6k.service`, older `tts/vllm-primary.service` |
 | `tts/voxcpm_server.py` + `tts/voxcpm-tts-jupiter.service` | The live TTS server on a Jupiter RTX 5080. Unit header = install, card pinning, sandbox |
 | `theme/` | Suite theme: edit only `tokens.json`, then `python3 theme/build.py`. Never hand-edit outputs (CI `check-theme` fails the deploy on drift) |
 | `scripts/container-firewall/jess_docker_input.py` | Jupiter Docker → host INPUT allow-list; allow-lists networks, not containers. Touching a compose network of the orchestrator / prometheus / blackbox-exporter → read its docstring first |
@@ -241,7 +246,8 @@ This is a **load-on-demand router**. Read the specific doc when the task touches
 | `docs/internal/HELIOS_INFRASTRUCTURE.md` | Cluster nodes (what runs where, access, GPUs), Helios GPU layout, temperature monitoring, egress audit (maintainer reference) |
 | `docs/internal/HISTORY.md` | How we got here: every brain era, migrations between boxes, removed and retired services |
 | `docs/internal/POWER_TIERING_SPEC.md` | Helios wake-on-demand (PT-C): design + as built |
-| `docs/internal/QWEN4_TRIAL.md` | The live brain (Qwen4-35B-A3B uncensored Q8_0, 2026-12-04): fit tests, Jess A/B vs Flash-Next, weights provenance, cutover, known limits |
+| `docs/internal/QWEN4_UNBOUND.md` | The live brain (Unbound Q4_K_M, 5090 alone, 64K, 2026-12-08): why this build, provenance, tests, why 64K, known gaps |
+| `docs/internal/QWEN4_TRIAL.md` | Rollback brain (Qwen4 uncensored Q8_0, 2026-12-04 → 12-08): fit tests, Jess A/B harness, provenance |
 | `docs/internal/FLASH_NEXT_TRIAL.md` | Rollback brain (Qwen3.8-Flash-Next, 2026-10-24 → 12-04): fit, A/B vs the 27B, the voice-thinking requirement |
 | `docs/internal/LLAMA_SERVER_REMOTE_MEDIA.md` | llama-server fetches http(s) image URLs (blind SSRF from Helios): the finding + brain-side options. `--api-key-file` enforced on Helios since 2026-10-29; narrow `IPAddressAllow` + Loki detection alert still open |
 | `docs/internal/CONTAINER_HOST_REACHABILITY.md` | Which Jupiter host services each Docker network can reach (measured 2026-11-21), what containers need from the host, options compared, the `jess-docker-input` design + install record, what it doesn't cover. Runbook: `monitoring/README.md` → Container → host firewall |
@@ -289,11 +295,11 @@ ADHD-informed feature specs live in `jess-features/`. Each file is a self-contai
 ### Cluster, brain and host services
 
 - **Helios SSH:** `labadmin@10.0.0.195`, LAN only. Helios stays off Tailscale by design (`tailscaled` is logged out — don't re-join it). From off the LAN: `ssh -J labadmin@jupiter-amds labadmin@10.0.0.195`. Its ports (:8080, :8003) can't be reached from the tailnet.
-- **Brain: Qwen4-35B-A3B uncensored Q8_0 (since 2026-12-04).** `llama-server-primary.service` on Helios, GPU0 + GPU1, 262K context, also serves vision. Uncensored: prompt rules are soft, code gates are the controls. Needs `llm_backend.thinking_off_kwargs()` (a bare `enable_thinking=false` is an HTTP 500) and **Jupiter `.env` `VOICE_THINKING_ENABLED=true`** (thinking-off voice untested; Flash-Next acted unasked without it; a mitigation, not a control: `ha_intent` is the gate. The flag defaults `false`: never restore a pre-2026-10-24 `.env`). **Never start `voxcpm-tts` on Helios with the 262K unit installed** (its `ExecStartPre` guard refuses). Authoritative: the header of `tts/llama-server-primary.service`; detail `docs/internal/HELIOS_INFRASTRUCTURE.md`, known limits `docs/internal/QWEN4_TRIAL.md`, rollback `tts/llama-server-primary-flash-next.service`.
+- **Brain: Qwen4-35B-A3B-Unbound Q4_K_M (since 2026-12-08).** `llama-server-primary.service` on Helios, RTX 5090 only (can't open GPU1), 64K, also serves vision. Uncensoring finetune, no Jess A/B: prompt rules are soft, code gates are the controls. `CODER_CONTEXT_WINDOW` ≤ 65536. Needs `llm_backend.thinking_off_kwargs()` (a bare `enable_thinking=false` is an HTTP 500) and **Jupiter `.env` `VOICE_THINKING_ENABLED=true`** (thinking-off voice untested; Flash-Next acted unasked without it; a mitigation, not a control: `ha_intent` is the gate. The flag defaults `false`: never restore a pre-2026-10-24 `.env`). Keep `voxcpm-tts` disabled on Helios (the voice lives on Jupiter; its 262K guard no longer fires). Authoritative: the header of `tts/llama-server-primary.service`; detail `docs/internal/HELIOS_INFRASTRUCTURE.md`, known gaps `docs/internal/QWEN4_UNBOUND.md`, rollback `tts/llama-server-primary-qwen4-q8.service` (takes GPU1 back: stop ComfyUI first).
 - **Brain API key:** the llama-server units run with `--api-key-file`: every :8080 path but `/health` needs `Bearer $MODEL_API_KEY`, which `model_auth.py` sends to the model origin only. A wrong key looks like "Helios asleep" (`BrainAuthRejected`). Rolling back to `vllm-primary` drops enforcement. Enable/rotate: unit header; egress audit: `docs/internal/HELIOS_INFRASTRUCTURE.md` → Egress audit.
-- **llama-server rules (live and rollback units):** single slot `--parallel 1` (background LLM callers queue behind chat; watch `llamacpp:requests_deferred`). Temperature ≤ 1.0 and `repeat_penalty` 1.0, or MTP acceptance collapses. If output garbles, the first lever is `--spec-type none`. Never add `--verbose` or `--slot-save-path` (they put prompt text in the journal / on disk). Don't add `MemoryDenyWriteExecute` or `PrivateDevices` (both break CUDA). Rollbacks (Flash-Next, 64K, 27B, vLLM): unit headers in `tts/`.
+- **llama-server rules (live and rollback units):** single slot `--parallel 1` (background LLM callers queue behind chat; watch `llamacpp:requests_deferred`). Temperature ≤ 1.0 and `repeat_penalty` 1.0, or MTP acceptance collapses. If output garbles, the first lever is `--spec-type none`. Never add `--verbose`/`--slot-save-path` (prompt text to journal/disk) or `--context-shift` (cuts the system prompt). Don't add `MemoryDenyWriteExecute` or `PrivateDevices` (both break CUDA). Rollbacks (Qwen4 Q8, Flash-Next, 27B, vLLM): unit headers in `tts/`.
 - **Helios power-tiering (PT-C):** Helios is asleep most of the time; the orchestrator powers it through its HA smart plug (`helios_power.py`, tool `helios_power`, `/api/helios/*`). Wake is automatic from the brain-asleep chat path; sleep is manual only (a hard power cut, safe because Helios is stateless). Default-off: `HELIOS_WAKE_ENABLED`. Detail: `docs/internal/POWER_TIERING_SPEC.md` → As built.
-- **Model history:** earlier brains (v6 hybrid → Qwen3.5-27B → Qwen3.6 and Qwen3.8 NVFP4 on vLLM → Qwen3.8-27B Q6_K → Flash-Next → Qwen4 uncensored), past migrations and removed services (ollama, Helios Pi-hole, model-server, code agent, expert model): `docs/internal/HISTORY.md`.
+- **Model history:** earlier brains (v6 hybrid → Qwen3.5-27B → Qwen3.6 and Qwen3.8 NVFP4 on vLLM → Qwen3.8-27B Q6_K → Flash-Next → Qwen4 uncensored → Qwen4 Unbound), past migrations and removed services (ollama, Helios Pi-hole, model-server, code agent, expert model): `docs/internal/HISTORY.md`.
 - **TTS (VoxCPM2 on Jupiter):** `voxcpm-tts.service` on one Jupiter RTX 5080, `TTS_URL=http://host.docker.internal:8004`, style notes from `voice_style.py`. The socket admits Docker networks only (a host curl times out) and every path but `/health` needs the bearer key (`TTS_API_KEY`). Wire IDs `jessica-tts` / `jessica` stay for HA back-compat. Detail: `docs/VOICE_AND_TTS.md` → VoxCPM2 TTS server, Voice style.
 - **NVIDIA module check (Jupiter):** an hourly host timer (`scripts/check_nvidia_modules.py`) fires `NvidiaModuleMissing` when the running or next-boot kernel has no NVIDIA module (unattended-upgrades holds the module packages back). Fix **before** rebooting: `sudo apt full-upgrade`. Host units are owner-installed; CI never deploys them. Detail: `monitoring/README.md` → TTS on Jupiter.
 - **Home Assistant** runs on Jupiter from its own compose project in `homeassistant/` (host network, :8123, pinned image), not the main `docker-compose.yml`; the orchestrator's deploy never touches it. Runbook (upgrade, backup, restore, Saturn failover): `docs/HA.md`.
@@ -313,6 +319,7 @@ ADHD-informed feature specs live in `jess-features/`. Each file is a self-contai
 ### Deploy, runtime and storage
 
 - **CI + auto-deploy:** deploy = merge to `main`: the Jupiter runner fast-forwards the live checkout to the commit whose CI passed and rebuilds only what changed. Never `git pull` or edit the live checkout by hand; hold deploys by stopping the runner service; every new CI job goes in the deploy job's `needs:`. Test node ids over 300 chars fail collection (`pytest.param(..., id=...)`). Detail: `docs/DEV.md` → CI and auto-deploy.
+- **`.env` edits** take effect only after `docker compose up -d --force-recreate orchestrator`: it reads `/app/.env` (single-file mount) once at start, and plain `up -d` is a no-op. Detail: `docs/ENV_VARS.md`.
 - **Orchestrator runs non-root** (`jess`, uid/gid `ORCHESTRATOR_UID`/`ORCHESTRATOR_GID`, default 1000, HOME `/home/jess`). A host that ran the root container: `bash scripts/orchestrator_state_perms.sh --apply` right before the rebuild and again after. `docker exec brain-orchestrator …` runs as `jess` (pip → user site). Detail: `docs/UPGRADE.md` → Non-root orchestrator.
 - **Embedding pin:** `transformers>=5.0,<5.12` in `orchestrator/requirements.txt` and the model + remote-code revisions in `orchestrator/embedding_pin.py` move together; unpinned, a rebuild broke every embedding (memory search, RAG, palace writes, auto_learn) with no alert. Detail + upgrade procedure: `docs/MEMPALACE.md` → Embedding model.
 - **Memory (MemPalace + auto_learn):** fact docs (`shared.MEMORY_FACT_SOURCES`) have their own cos floors (`MEMORY_FACT_MIN_COS`, `MEMORY_SEARCH_MIN_COS`, never above `MIN_COS`); auto_learn runs one job per conversation, not per turn (single llama slot). Chroma isn't safe for two writers: run one-off Chroma writes with the orchestrator stopped. Detail: `docs/MEMPALACE.md`.
@@ -342,6 +349,7 @@ ADHD-informed feature specs live in `jess-features/`. Each file is a self-contai
 - **Closet monitors kiosk (Jupiter, hand-installed):** `jupiter-kiosk.service` (kiosk.py + Chrome) pulls in `jupiter-kiosk-x.service` (Xorg in its own network namespace). Enable/stop/restart `jupiter-kiosk` only; never point the kiosk at the voice card; a new dashboard card's GET must be added to `frontend/src/lib/kiosk-session.ts`. Detail: `scripts/jupiter-kiosk/README.md`.
 - **Voice satellite (ATOM Echo, default-off `VOICE_SATELLITE_ENABLED`):** `voice_satellite.py` talks to each ESPHome device directly, not through HA. Rules: keep the devices out of HA's ESPHome integration; end a run with `RUN_END` alone (`STT_VAD_END` first wedges ESPHome); mic and speaker share one I2S bus, so the firmware stops the wake word before any sound and bounds every wait; `VOICE_SATELLITE_DEVICES` has no spaces and names rooms, never a person; `aioesphomeapi`'s exact pin moves together with `cryptography`. Anyone in the room has full access (D8); voice match (`VOICE_MATCH_DEVICES`, D14) is a TV filter, not security. Detail: `docs/VOICE_AND_TTS.md` → Voice satellite.
 - **Reminder push channels (ntfy F-011 `NTFY_ENABLED`, Pushover F-013 `PUSHOVER_ENABLED`, both default off):** Done/Snooze buttons call the HMAC-signed, bearer-exempt `/api/reminder/{ack,snooze}/{id}` routes. Change ack/snooze semantics only in `reminder_actions.py` (shared by every channel). Each channel auto-disables on a missing secret; lock-screen titles stay generic. Both on = a double push. Pushover HTML-escapes the reminder text, so an injected `<a href>` can't ride the trusted notification. Detail: `jess-features/F-011-ntfy-feedback-loop.md`, `F-013-pushover-bridge.md`.
+- **Light Phone bridge (`LIGHT_ENABLED`):** the only Funnel surface. Keep its rules (`light_auth.py`): LIGHT_TOKEN-only, edge → `/light/v1` only, new phones need approval, bodies ≤ 16 KB except the exact voice-clip route (only a rebuilt WAV reaches STT). Each phone tool (Jess, Shopping, …) pairs as its own device; a tool's routes live in `routes_light_<tool>.py`, start with `_paired` and use no LLM. Detail: `docs/LIGHT_PHONE.md`.
 - **Telegram bot (optional, default-off `TELEGRAM_ENABLED`):** `telegram_bot.py` runs as a forever asyncio task, never a scheduler job (its 50 s long-poll would pin a worker). The allow-listed chat ID is the auth boundary for its Done/Snooze buttons; replies stay plain text (no `parse_mode`). Detail: `TECHNICAL_REFERENCE.md` → Telegram Bot; env `docs/ENV_VARS.md` → Telegram Bot.
 
 ### Features

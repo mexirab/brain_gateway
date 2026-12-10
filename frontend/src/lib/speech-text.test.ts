@@ -92,13 +92,13 @@ describe('cleanForSpeech emoji', () => {
 
 
 describe('speech budget and long sentences', () => {
-  it('speaks up to 1200 characters by default (same as Telegram)', () => {
-    expect(SPEECH_MAX_CHARS).toBe(1200);
+  it('speaks up to 2000 characters by default (~2.3 min)', () => {
+    expect(SPEECH_MAX_CHARS).toBe(2000);
     const sentence = 'This is a fairly ordinary sentence of moderate length. ';
-    const out = segmentForSpeech(sentence.repeat(40));
+    const out = segmentForSpeech(sentence.repeat(50));
     const spoken = out.slice(0, -1).reduce((n, s) => n + s.length, 0);
-    expect(spoken).toBeGreaterThan(1000);
-    expect(spoken).toBeLessThanOrEqual(1201);
+    expect(spoken).toBeGreaterThan(1800);
+    expect(spoken).toBeLessThanOrEqual(2001);
     expect(out.at(-1)).toBe(SPEECH_TRUNCATED_TAIL);
   });
 

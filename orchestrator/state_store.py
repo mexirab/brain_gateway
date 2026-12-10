@@ -467,6 +467,38 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_open ON inbox_items(resolved_at, created_at);
 
+-- make_media jobs (orchestrator/media_maker.py): one row per picture/video sent
+-- to ComfyUI. status = queued | done | failed; file = basename in
+-- COMFYUI_MEDIA_DIR once done; error = a short reason code. No prompt text.
+CREATE TABLE IF NOT EXISTS media_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    prompt_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_jobs_status ON media_jobs(status, created_at);
+
+-- make_music jobs (orchestrator/music_maker.py): one row per song sent to
+-- ACE-Step. status = queued | done | failed; seconds = the length asked for;
+-- file = basename in MUSIC_DIR once done; error = a short reason code. Never
+-- the style or the lyrics.
+CREATE TABLE IF NOT EXISTS music_jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    seconds INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_jobs_status ON music_jobs(status, created_at);
+
 -- Web Push subscriptions (orchestrator/webpush_manager.py), one per device.
 CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     endpoint TEXT PRIMARY KEY,
@@ -474,6 +506,22 @@ CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     auth TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_ok_at TEXT
+);
+
+-- Light Phone bridge (light_push.py): one row per paired phone. approved: 0 until
+-- the owner approves it (pairing window or POST /api/light/devices/{id}/approve).
+-- push_state: none (no endpoint) | ok | gone (the push service answered 404/410).
+CREATE TABLE IF NOT EXISTS light_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    push_endpoint TEXT,
+    push_state TEXT NOT NULL DEFAULT 'none',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_push_at TEXT,
+    last_push_result TEXT
 );
 
 CREATE TABLE IF NOT EXISTS barcode_cache (
@@ -1306,6 +1354,16 @@ def clear_checked_items(list_name: Optional[str] = None) -> int:
         else:
             cursor = conn.execute("DELETE FROM shopping_list WHERE checked = 1")
         return cursor.rowcount
+
+
+def shopping_counts() -> Dict[str, Any]:
+    """Rows in the whole table (open + ticked) and each list's open count, for growth caps."""
+    with get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM shopping_list").fetchone()[0]
+        rows = conn.execute(
+            "SELECT list_name, SUM(CASE WHEN checked = 0 THEN 1 ELSE 0 END) FROM shopping_list GROUP BY list_name"
+        ).fetchall()
+    return {"total": total, "open_by_list": {r[0]: r[1] or 0 for r in rows}}
 
 
 # ---------------------------------------------------------------------------

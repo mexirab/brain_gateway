@@ -222,9 +222,8 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
     if result.success:
         logger.info(f"[HA] Success: {result.message}")
         return result.message
-    else:
-        logger.warning(f"[HA] Failed: {result.message}")
-        return f"Failed: {result.message}"
+    logger.warning("[HA] %s.%s failed: %s", domain, service, result.reason)
+    return result.message if result.message.startswith("Failed:") else f"Failed: {result.message}"
 
 
 def _is_known_wing(wing: str) -> bool:
@@ -960,8 +959,20 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
                 exc_info=True,
             )
+        # A Light Phone fetches the card after the wake inbox.notify sent; it
+        # counts only while it is approved, pushable and recently seen.
+        light_ok = False
+        try:
+            from orchestrator import light_push
 
-        # ntfy/pushover/telegram/web push are detached fire-and-forget tasks, so their
+            light_ok = await asyncio.to_thread(light_push.has_reachable_device)
+        except Exception as light_err:
+            logger.error(
+                f"[REMINDER] Light Phone reachability check failed for {reminder_id}: {type(light_err).__name__}",
+                extra={"component": "reminder"},
+            )
+
+        # ntfy/pushover/telegram/web push/Light wakes are detached fire-and-forget tasks, so their
         # outcome is unknowable here; count the phone channel as delivered if
         # the HA Companion push succeeded or at least one push channel is
         # enabled and was dispatched. Before this, the HA result was discarded
@@ -972,6 +983,7 @@ async def deliver_reminder_job(
         phone_ok = (
             ha_push_ok
             or webpush_ok
+            or light_ok
             or _settings.ntfy_enabled
             or _settings.pushover_enabled
             or _settings.telegram_enabled
@@ -1111,7 +1123,8 @@ async def tool_set_reminder(reminder_text: str, time_str: str, target: str = "bo
     if target not in ["voice", "phone", "both"]:
         target = "both"
 
-    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) at '{time_str}' via {target}")
+    # Not time_str: free text from a model or a phone can carry more than a time.
+    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) via {target}")
 
     trigger_time, error = parse_time_expression(time_str)
     if error:
@@ -2056,6 +2069,12 @@ async def _reg_helios_power(arguments: dict) -> str:
                 "A coding session is using Helios right now, so I won't cut its power. "
                 "End the session first, or ask again once it has been idle for 15 minutes."
             )
+        if result.get("skipped") == "media_active":
+            return (
+                "A picture or video is still being made on Helios, so I won't cut its power yet "
+                "(that would lose it). Ask again once it has shown up in the chat inbox, or switch "
+                "Helios's plug off in the Home Assistant app if it can't wait."
+            )
         return f"I couldn't put Helios to sleep: {result.get('error', 'unknown error')}"
 
     # status (default)
@@ -2084,6 +2103,29 @@ async def _reg_document_vault(arguments: dict) -> str:
     import asyncio
 
     return await asyncio.to_thread(_handle_document_vault, arguments)
+
+
+_NOT_APPLIED_WHY = {
+    "unknown": "Paperless doesn't have them, or Jess's Paperless user can't see them",
+    "lookup_failed": "couldn't check them in Paperless",
+    "too_many": "over the tag limit",
+}
+_NOT_APPLIED_FIELD = {"tag": "tag", "correspondent": "correspondent", "document_type": "document type"}
+
+
+def _paperless_not_applied_note(not_applied: object) -> str:
+    """' Not applied (why): tag 'x', ….' per reason, or '' when everything was applied."""
+    if not isinstance(not_applied, list):
+        return ""
+    by_reason: dict[str, list[str]] = {}
+    for item in not_applied:
+        if isinstance(item, dict) and item.get("reason") in _NOT_APPLIED_WHY:
+            label = _NOT_APPLIED_FIELD.get(str(item.get("field")), "field")
+            entry = f"{label} '{str(item.get('name', ''))[:100]}'"
+            if str(item.get("more", "")).isdigit():
+                entry += f" and {item['more']} more"
+            by_reason.setdefault(item["reason"], []).append(entry)
+    return "".join(f" Not applied ({_NOT_APPLIED_WHY[r]}): {', '.join(names)}." for r, names in by_reason.items())
 
 
 @register_tool("paperless_save")
@@ -2181,7 +2223,7 @@ async def _reg_paperless_save(arguments: dict) -> str:
         return (
             f"Queued '{filename}' to Paperless. Task id: "
             f"{str(result.get('task_id'))[:60]}. OCR and tagging will finish "
-            "in a moment; find it in the Paperless web UI."
+            "in a moment; find it in the Paperless web UI." + _paperless_not_applied_note(result.get("not_applied"))
         )
 
     if result.get("skipped"):
@@ -2407,6 +2449,24 @@ async def _reg_look_it_up(arguments: dict) -> str:
     from orchestrator import research_helper
 
     return await research_helper.look_it_up(arguments.get("question"), arguments.get("topic"))
+
+
+@register_tool("make_media")
+async def _reg_make_media(arguments: dict) -> str:
+    """Picture / short video on ComfyUI (media_maker.py): queues a fixed graph
+    and returns at once; the result arrives as an inbox card. Self-gates."""
+    from orchestrator import media_maker
+
+    return await media_maker.tool_make_media(arguments)
+
+
+@register_tool("make_music")
+async def _reg_make_music(arguments: dict) -> str:
+    """Song on ACE-Step (music_maker.py): Jess's style + lyrics, made in the
+    background; the result arrives as an inbox card."""
+    from orchestrator import music_maker
+
+    return await music_maker.tool_make_music(arguments)
 
 
 @register_tool("spreadsheet")
@@ -2908,8 +2968,8 @@ async def _reg_modify_workout(arguments: dict) -> str:
     raw_id = arguments.get("workout_id")
     if isinstance(raw_id, float) and math.isfinite(raw_id) and raw_id.is_integer():
         raw_id = int(raw_id)
-    # Checked here with a fixed reply: a bad value must never reach int(), whose
-    # error text (the model's words) execute_tool would log.
+    # Checked here with a fixed, actionable reply instead of int()'s error text
+    # (which would quote the model's words back to it).
     text_id = str(raw_id).strip() if isinstance(raw_id, (int, str)) and not isinstance(raw_id, bool) else ""
     if not (text_id.isascii() and text_id.isdecimal() and len(text_id) < 19 and int(text_id) > 0):
         return "workout_id is required (a number: today's workout id from workout_status or generate_workout)."

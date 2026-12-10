@@ -5,7 +5,10 @@ delivered reminder and every selfcare nudge becomes one row in
 ``inbox_items``, and so do the informational system messages that used to be
 Telegram-only (kind ``message``: morning/evening briefing digests and the
 missed-reminder recap — Dismiss only, no Done/Snooze); the dashboard chat tray lists the unresolved ones and
-resolves them through ``routes_inbox``.
+resolves them through ``routes_inbox``. A finished ``make_media`` picture or
+video is a card too (kind ``media``, ref = the media id the dashboard loads
+from ``/api/media/{id}``; Dismiss only), and so is a finished ``make_music``
+song (kind ``music``, ref = the song id behind ``/api/music/{id}``).
 
 Resolution is shared across channels: an ack from ntfy/Pushover/Telegram
 (``reminder_actions``) or a selfcare log from any path (voice, routine,
@@ -29,12 +32,20 @@ from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("reminder", "selfcare", "message")
+KINDS = ("reminder", "selfcare", "message", "media", "music")
 SELFCARE_KINDS = ("medication", "meal", "water", "movement")
 # Informational cards (kind "message"); the ref names which one. Each ref also
 # picks the generic lock-screen text in webpush_manager — briefings carry med
 # and calendar text, so a message body is never shown on a lock screen.
-MESSAGE_REFS = ("morning_briefing", "evening_briefing", "missed_recap", "self_audit")
+MESSAGE_REFS = (
+    "morning_briefing",
+    "evening_briefing",
+    "missed_recap",
+    "self_audit",
+    "media_failed",
+    "music_failed",
+    "light_pairing",  # a new Light Phone asked to pair outside a pairing window
+)
 RESOLUTIONS = ("done", "snoozed", "dismissed", "superseded")
 
 # Cards older than this drop out of the tray: a day-old "drink water" isn't
@@ -71,8 +82,9 @@ def _add(kind: str, ref: str, text: str) -> Dict[str, Any]:
 
 
 def notify(item: Optional[Dict[str, Any]]) -> None:
-    """Web Push a new card to subscribed devices. Fire-and-forget; call from
-    the event loop (the add_* helpers run in a worker thread). Never raises."""
+    """Web Push a new card to subscribed devices and wake paired Light Phones
+    (they fetch the card over /light/v1). Fire-and-forget; call from the event
+    loop (the add_* helpers run in a worker thread). Never raises."""
     if not item:
         return
     try:
@@ -81,6 +93,12 @@ def notify(item: Optional[Dict[str, Any]]) -> None:
         webpush_manager.fire_inbox_push(item)
     except Exception as e:
         logger.warning("[INBOX] Web Push dispatch failed: %s", type(e).__name__)
+    try:
+        from orchestrator import light_push
+
+        light_push.fire_wake("inbox")
+    except Exception as e:
+        logger.warning("[INBOX] Light Phone wake failed: %s", type(e).__name__)
 
 
 def _resolve_where(where: str, params: tuple, kind: str, resolution: str, via: str) -> int:
@@ -114,11 +132,26 @@ def add_selfcare_item(kind: str, text: str) -> Optional[Dict[str, Any]]:
 
 def add_message_item(ref: str, text: str) -> Optional[Dict[str, Any]]:
     """An informational message (briefing digest, missed-reminder recap).
-    Today's briefing supersedes yesterday's unread one of the same ref."""
+    Today's briefing supersedes yesterday's unread one of the same ref; a
+    ``media_failed`` / ``music_failed`` card doesn't (each names its own failed job)."""
     if ref not in MESSAGE_REFS or not (text or "").strip():
         return None
-    _resolve_where("kind = 'message' AND ref = ?", (ref,), "message", "superseded", "renewed")
+    if ref not in ("media_failed", "music_failed"):
+        _resolve_where("kind = 'message' AND ref = ?", (ref,), "message", "superseded", "renewed")
     return _add("message", ref, text)
+
+
+def add_media_item(media_id: str, media_kind: str) -> Dict[str, Any]:
+    """A make_media picture/video is ready. The text is fixed (never the
+    prompt): it is also the lock-screen push text."""
+    text = "Your video is ready" if media_kind == "video" else "Your picture is ready"
+    return _add("media", media_id, text)
+
+
+def add_music_item(music_id: str) -> Dict[str, Any]:
+    """A make_music song is ready. Fixed text (never the style or the lyrics):
+    it is also the lock-screen push text."""
+    return _add("music", music_id, "Your song is ready")
 
 
 async def post_message(ref: str, text: str, push: bool = True) -> Optional[Dict[str, Any]]:

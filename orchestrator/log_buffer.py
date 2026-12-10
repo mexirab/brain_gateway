@@ -10,6 +10,8 @@ import logging
 from datetime import datetime
 from typing import Dict, List
 
+from orchestrator.redaction import RedactSecretsFilter
+
 
 class LogRingBuffer(logging.Handler):
     """Logging handler that stores recent log entries in a ring buffer."""
@@ -17,6 +19,9 @@ class LogRingBuffer(logging.Handler):
     def __init__(self, capacity: int = 1000):
         super().__init__()
         self.buffer: collections.deque = collections.deque(maxlen=capacity)
+        # check_system reads these lines back to the model: scrub configured
+        # secrets and URL credentials (message and traceback) on the way in.
+        self.addFilter(RedactSecretsFilter())
 
     def emit(self, record: logging.LogRecord) -> None:
         self.buffer.append(

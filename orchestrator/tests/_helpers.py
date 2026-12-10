@@ -10,10 +10,12 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import logging
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Iterator
 
 import pytest
 
@@ -97,3 +99,44 @@ def spy_json_loads(monkeypatch: pytest.MonkeyPatch) -> JsonLoadsSpy:
 
     monkeypatch.setattr(json, "loads", loads)
     return spy
+
+
+class LogCapture(logging.Handler):
+    """Records from one module logger; see ``capture_logs``."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+        self.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    @property
+    def text(self) -> str:
+        """Every line as a handler would write it, tracebacks included."""
+        return "\n".join(self.format(r) for r in self.records)
+
+    def assert_no_traceback(self) -> None:
+        assert all(r.exc_info is None and r.exc_text is None for r in self.records)
+
+
+@contextmanager
+def capture_logs(logger_name: str) -> Iterator[LogCapture]:
+    """Capture one module logger at DEBUG with a handler on that logger itself.
+
+    Use it instead of caplog for "X is never logged" checks: importing
+    ``orchestrator.orchestrator`` (``fixtures_loop.run_loop`` patches it)
+    reconfigures root logging and drops caplog's handler mid-test, so a
+    negative check through caplog can pass vacuously. Pair every negative
+    assertion with a positive one (the line you expect was captured).
+    """
+    log = logging.getLogger(logger_name)
+    handler, old_level = LogCapture(), log.level
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    try:
+        yield handler
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(old_level)

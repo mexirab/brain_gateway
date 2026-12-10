@@ -82,8 +82,10 @@ SENSITIVE = {
 }
 SENSITIVE_SUFFIXES = ("_text", "_query", "_title", "_message", "_content", "_desc")
 
-# `<result>.message` is a service/integration status string (HA, Pi-hole),
-# not user content; `self.<attr>` is the object's own config (instance names).
+# `<result>.message` is a Pi-hole status string, not user content; `self.<attr>`
+# is the object's own config (instance names). An HA ExecutionResult's .message
+# can carry HA's error body: HA failures log `.reason`, never `.message` (this
+# guard can't tell the two result types apart).
 ATTR_EXEMPT = {"message"}
 
 # Attribute reads that are identifiers/numbers no matter which object they are on.
@@ -201,6 +203,80 @@ def test_guard_allows_lengths_and_keys():
     assert _first_call_violations('logger.info("keys %s", sorted(data.keys()))') == []
     assert _first_call_violations('logger.info("id %s", reminder_id)') == []
     assert _first_call_violations('logger.info("msg %s", msg.id)') == []
+
+
+_LEAK_TOOL = "zz_test_log_leak_tool"
+_SECRET = "secret words"
+
+
+@pytest.fixture
+def leak_tool():
+    """A scratch tool name, out of the registry and all three tool metrics
+    before and after the test (the real handlers stay registered for every
+    other test file)."""
+    import contextlib
+
+    from orchestrator import tool_registry
+    from orchestrator.metrics import TOOL_CALL_COUNT, TOOL_CALL_ERRORS, TOOL_CALL_LATENCY
+
+    def clean():
+        tool_registry._registry.pop(_LEAK_TOOL, None)
+        for metric in (TOOL_CALL_COUNT, TOOL_CALL_ERRORS, TOOL_CALL_LATENCY):
+            with contextlib.suppress(KeyError):
+                metric.remove(_LEAK_TOOL)
+
+    clean()
+    yield _LEAK_TOOL
+    clean()
+
+
+def _value_error():
+    return ["one", "two"].index(_SECRET)  # "'secret words' is not in list"
+
+
+def _transient():
+    from orchestrator.exceptions import TransientError
+
+    raise TransientError(f"backend said: {_SECRET}")
+
+
+def _external():
+    from orchestrator.exceptions import ExternalServiceError
+
+    raise ExternalServiceError("calendar", f"no event called {_SECRET}")
+
+
+@pytest.mark.parametrize(
+    "raise_it, error_type, level",
+    [
+        pytest.param(_value_error, "ValueError", "ERROR", id="handler-crash"),
+        pytest.param(_transient, "TransientError", "WARNING", id="transient"),
+        pytest.param(_external, "ExternalServiceError", "WARNING", id="external-service"),
+    ],
+)
+async def test_execute_tool_logs_error_type_not_error_text(leak_tool, caplog, raise_it, error_type, level):
+    """A handler's exception text can quote the user's words (a
+    list.index(<user word>) ValueError, say): execute_tool logs the tool,
+    the service and the exception type, never str(e). The model still gets
+    the text, as a tool result."""
+    import logging
+
+    from orchestrator.tool_registry import execute_tool, register_tool
+
+    @register_tool(leak_tool)
+    async def handle(arguments):
+        raise_it()
+
+    with caplog.at_level(logging.DEBUG, logger="orchestrator.tool_registry"):
+        out = await execute_tool(leak_tool, {"query": _SECRET})
+
+    assert _SECRET in out  # the model still sees what went wrong
+    records = [r for r in caplog.records if r.name == "orchestrator.tool_registry"]
+    failure = [r for r in records if r.levelname == level and leak_tool in r.getMessage()]
+    assert len(failure) == 1 and error_type in failure[0].getMessage()
+    for r in records:
+        assert _SECRET not in r.getMessage()
+        assert _SECRET not in repr(vars(r))  # extras and raw args too
 
 
 def test_access_log_query_string_stripped():

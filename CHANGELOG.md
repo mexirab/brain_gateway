@@ -41,6 +41,559 @@ Nothing required. Expected: `update_data` refusals followed by an "allowed after
 
 ---
 
+## [Unreleased] — Light Phone "Shopping" tool routes (2026-12-09)
+
+Branch `feat/light-shopping`.
+
+### Why
+The Light Phone's Jess tool reaches the shopping list only through chat, which needs Helios (usually asleep, ~2 min to wake). A single-purpose Shopping tool (jess-light, its own Toolbox entry) ticks items off in the shop instantly, with no LLM in the path. Workout and Pantry tools follow the same pattern.
+
+### Added
+- **`/light/v1/shopping/*`** (`orchestrator/routes_light_shopping.py`): list (open items newest first, then items ticked in the last 12 h, `truncated` past 200), add (deduped against an open same-name item, `client_msg_id` replay), check / uncheck, delete, clear ticked items of one list. Every route needs an approved device. Caps for phone adds: 150 open items a list, 20 lists, 2000 rows; adds are serialized. A database error answers 503 `server_error`. Shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
+- **`orchestrator/light_replay.py`**: bounded RAM replay cache for non-idempotent Light writes, keyed (scope, device, client_msg_id).
+- **`state_store.shopping_counts()`**: table total and open items per list.
+- **`features.shopping: true`** in `POST /light/v1/device`.
+- **`bgw_light_tool_actions_total{tool,action,result}`**, pre-seeded (`monitoring/README.md` → Light Phone bridge).
+
+### Changed
+- **`light_push.MAX_DEVICES` 5 → 8**: each Light tool pairs as its own device.
+- **`scripts/light_pair.py`** says "the tool", not "the Jess tool": run it once per tool.
+- **`docs/LIGHT_PHONE.md`**: Tools section, one pairing run per tool, rotation and lost-phone steps cover every tool device, known limit: tool devices mask `LightPhoneSilent` and get the whole `/light/v1` surface.
+
+### Upgrade actions
+None on Jupiter: merging rebuilds the orchestrator, and Caddy already forwards `/light/v1/*`. Then pair the Shopping tool: `docs/LIGHT_PHONE.md` → Setup on Jupiter, step 7 (one run per tool).
+
+### Files
+`orchestrator/routes_light_shopping.py` (new), `orchestrator/light_replay.py` (new), `orchestrator/tests/test_routes_light_shopping.py` (new), `orchestrator/routes_light.py`, `orchestrator/orchestrator.py`, `orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/state_store.py`, `scripts/light_pair.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
+## [Unreleased] — Alert when the Light Phone bridge turns itself off (2026-12-09)
+
+Branch `fix/light-bridge-off-alert` (PR #236), built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).
+
+### Why
+With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at config load (`validate_light_config` refuses a Light setting), at startup when the orchestrator isn't on light-edge-net (`light_auth.startup_check`), or when push init raises. Then every `/light/` call 404s with no counter, `bgw_light_devices_approved` stays 0, and `LightPhoneSilent` (gated on it) can't fire. Only an ERROR log line said so.
+
+### Added
+- **`bgw_light_enabled{state="configured|effective"}`** gauge (`orchestrator/metrics.py`, pre-created at 0): `configured` = `LIGHT_ENABLED` as `.env` had it, `effective` = whether the bridge serves. Set together, once, at startup.
+- **`LightBridgeOff`** alert (`monitoring/prometheus/alert-rules.yml`): configured 1, effective 0. Warning, `for: 5m`, `keep_firing_for: 15m` (a restart drops the series for a scrape). Routed quiet (`pushover-quiet`) with `LightPhoneSilent`, 24h repeat. Runbook: `monitoring/README.md` → Light Phone bridge.
+- **Light Bridge** stat, first on the "Light Phone" row: OFF IN .ENV / ON / red TURNED ITSELF OFF.
+- `settings.light_requested` (`orchestrator/config.py`): what `LIGHT_ENABLED` said before the validator could turn it off. A private attribute, so no env var sets it.
+
+### Changed
+- `light_auth.start_bridge()` now holds the bridge's startup block (edge check, push init, fail closed on any exception) that sat inline in `orchestrator.py`, so the startup paths have tests.
+- The config validator's ERROR line ends `Light Phone bridge OFF.` (was `disabling the Light Phone bridge.`), so `grep 'bridge OFF'` finds all three causes.
+- That validator line is written while the settings load, before JSON logging exists, so it reaches `docker logs` as bare text with no level: Loki's level filters and the self-audit miss it. `start_bridge()` now repeats it as `[LIGHT] LIGHT_ENABLED=true but <reason>; Light Phone bridge OFF.` through the JSON handler (`settings.light_off_reason` keeps the validator's fixed reason string).
+- Runbook: `grep 'bridge OFF' | tail -1`, with Loki `{container="brain-orchestrator"} |= "bridge OFF"` once `docker logs` has rotated. A state-DB failure at startup is not a bridge-off cause: `light_push.init()` catches it, and the bridge stays on with WARNING `Device gauge refresh failed`.
+- `.claude/agents/prod-support.md`: Light Phone metric table + a "The Light Phone gets nothing" diagnosis entry.
+- `orchestrator/metrics.py` comments: the request-body counter has a Grafana panel now; `bgw_light_push_total{result="stale"}` is not a send (the phone was removed, unapproved or lost push during the debounce), so it moved to the not-a-send list (HELP text too).
+
+### Upgrade actions
+None beyond the deploy (CI recreates the orchestrator and reloads the rules). Check the rule loaded: `curl -s localhost:9090/api/v1/rules | grep -c LightBridgeOff` should print 1.
+
+### Files
+`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `TECHNICAL_REFERENCE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
+
+---
+
+## [Unreleased] — Grafana "Light Phone" row (2026-12-09)
+
+Branch `feat/light-grafana-row`, built on `fix/light-silent-alert` (merge that first: two panels read its new series). Dashboard and docs only: no `orchestrator/` file, so the deploy doesn't recreate the orchestrator.
+
+### Why
+The Light Phone metrics had no Grafana panels, so "is the phone still calling?" or "are voice turns failing?" needed hand-written PromQL.
+
+### Added
+- **"Light Phone" row** on the "Brain Gateway" dashboard (`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, after Telegram Bot):
+  - Stats: Since the Light Phone Last Called (`(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0`, unit duration, orange at 6h, red at 12h = `LightPhoneSilent`'s threshold), Approved Light Phones, Push-Capable Light Phones.
+  - Turns (6h): chat turns by result, voice turns by kind/result, shortcuts run by result, turn time p95 (chat turn + each voice stage).
+  - Edge (6h / 1h): push wake-ups by result, auth refusals by reason plus lockouts and edge-blocked, request bodies refused before auth by surface/reason (all routes).
+- Every Light series now has a panel. Each panel's description says what its labels mean, checked against the code.
+- The count panels drop zero series (`> 0`): every Light series is pre-created at 0, and 20 flat voice lines would bury the one that moved. No data there = nothing in the window. Lines don't bridge quiet hours (`span_nulls=False`).
+- The stat descriptions name the one blind spot: the bridge can switch itself off at startup, and then `LightPhoneSilent` can't fire either (`docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'`).
+
+### Upgrade actions
+None. Grafana reads `grafana/provisioning/` as a directory mount and rescans it every 30 s, so the deploy's fast-forward is enough. Until `fix/light-silent-alert` is deployed, Approved Light Phones, Since the Light Phone Last Called and Request Bodies Refused show No data.
+
+### Files
+`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `CHANGELOG.md`
+
+---
+
+## [Unreleased] — LightPhoneSilent covers a phone without push (2026-12-09)
+
+Branch `fix/light-silent-alert`. Monitoring and metrics only.
+
+### Why
+`LightPhoneSilent` was gated on `bgw_light_devices`, which counts only approved phones with a working push endpoint. The real phone is approved, but LightOS never gave it a push endpoint (`push_state none`), so that gauge read 0 and the alert could never fire. `LightPushFailing` can't fire either, since nothing is pushed. So no alert covered the phone.
+
+### Changed
+- **`bgw_light_devices_approved`:** a new gauge of approved phones, push or not. `light_push._refresh_gauges()` (renamed from `_refresh_gauge`) sets it, `bgw_light_devices` and `bgw_light_last_seen_timestamp_seconds`:
+  - When: at startup, on every approved phone's call, and after every register, approve, clear-push, remove or `gone` wake.
+  - How: from one query on the table, under one lock, and all three together or none. A call no longer sets last-seen to "now" itself, so a phone removed while its call is in flight can't leave a fresh value behind.
+  - So: approving a phone counts its earlier calls as seen, and removing the newest phone falls back to the next one. A failed refresh logs a WARNING (it was debug), and the next paired call retries it.
+  - `bgw_light_devices` is unchanged and kept.
+- **`LightPhoneSilent`:** fires when `bgw_light_devices_approved > 0` and nothing has called `/light/v1` for **12h** (was 3h); `for: 30m` is unchanged.
+  - Why 12h: the phone polls about every 15 min, but Android's Doze can space background work hours apart, and the phone may be off overnight.
+  - New `keep_firing_for: 15m`: an orchestrator restart no longer sends a false "resolved".
+  - The summary now shows how long the phone has been silent.
+  - Own Alertmanager route: still `pushover-quiet`, but it repeats every 24h instead of 4h.
+- **`bgw_request_body_refused_total{surface="light|api", reason="length_required|too_large|bad_length"}`:** counts every `RequestSizeLimitMiddleware` refusal. The six series are pre-seeded. Never alerted on: the refusals happen before auth.
+
+### Upgrade actions
+None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'` prints 1.
+
+### Files
+`orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
+## [Unreleased] — Light bridge refuses bodies without Content-Length on every route (2026-12-09)
+
+Branch `fix/light-chunked-body`. Found by the live pentest after the voice release.
+
+### Fixed
+- `RequestSizeLimitMiddleware` answered 411 to a length-less (chunked) body only on `POST /light/v1/voice/turn`. On every other `/light/` route a chunked body skipped the 16 KB cap, and a handler (`request.json()`) read all of it. Reaching that needed LIGHT_TOKEN, tailnet access to :8888 and an approved phone; the public edge was already capped by Caddy. Now any `/light/` request that carries `Transfer-Encoding` gets 411, whatever the method and even beside a Content-Length (h11, uvicorn's fallback parser, reads the chunked body and ignores the length; the httptools parser in the image already rejects that pair). The phone always sends Content-Length.
+
+### Upgrade actions
+None (the orchestrator rebuild on merge picks it up).
+
+### Files
+`orchestrator/orchestrator.py`, `orchestrator/tests/test_light_bridge.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
+## [Unreleased] — Light Phone: Today, meeting alerts, tap-to-talk and spoken replies (2026-12-09)
+
+Branch `feat/light-voice-today`. Needs the matching Jess tool 1.1.0 (`mexirab/jess-light`).
+
+### Why
+The owner moved to the Light Phone, whose keyboard is tiny, and needs to see work meetings during the day. Light's own Calendar app would sync work events through Light's cloud, so the phone reads Jupiter's merged calendar instead.
+
+### Added
+- **`GET /light/v1/today?days=1|2`:** the merged calendar (home CalDAV + the iPhone's work push) with `unavailable` sources and the work push's age; 60 s cache. The phone schedules its own alarm-style alerts 10 minutes before timed events.
+- **Voice (`light_voice.py`):**
+  - `POST /light/v1/voice/turn` takes a WAV clip (≤ 30 s). STT runs on Helios, waking it if needed, then a voice chat turn, then TTS on Jupiter, sentence by sentence.
+  - The phone polls `GET /voice/jobs/{id}` and plays `/audio/{n}` with a loudness envelope for its KITT bars.
+  - `POST /voice/speak` speaks a typed reply the phone already has.
+- **`stt_client.py`:** the STT probe, wait and transcribe, shared with Telegram (`_stt_reachable` delegates). **`request_body.py`:** `read_capped`, shared with the coder gate.
+- **`light_chat.start_turn`:** validate, dedupe, limits and start, without waiting. Voice turns carry `X-Jess-Voice-Relay` (a per-process token), which the chat route treats as `is_voice` without marking voice in the house, so announcements keep playing.
+- **Config:** `LIGHT_TODAY_ENABLED`, `LIGHT_VOICE_ENABLED`, `LIGHT_VOICE_MAX_SECONDS`, `LIGHT_VOICE_STT_WAIT_SECONDS`.
+- **Metrics:** `bgw_light_voice_turns_total{kind,result}`, `bgw_light_voice_stage_seconds{stage}`.
+- **Device answer:** `features.today` / `voice` / `show_text` in `POST /light/v1/device`.
+
+### Security
+- **Body cap:** a 1 MB exception for exactly `POST /light/v1/voice/turn`, in both Caddy and the orchestrator. Content-Length is required, the read is capped, and a running turn or another upload in flight is refused before the body is read. Everything else stays at 16 KB. Caddy's `read_body` timeout is now 30 s.
+- **What reaches STT:** only a rebuilt canonical PCM WAV, never the upload, because ffmpeg on Helios probes its input.
+
+### Upgrade actions
+After the deploy, on Jupiter: `docker compose --profile light up -d --no-deps --force-recreate light-edge` (CI never recreates it). Until then, clips over 16 KB get Caddy's 413.
+
+### Files
+`orchestrator/light_voice.py`, `stt_client.py`, `request_body.py` (new); `routes_light.py`, `light_chat.py`, `orchestrator.py`, `config.py`, `metrics.py`, `telegram_bot.py`, `routes_coder.py`, `tests/test_light_bridge.py`; `deploy/light-edge/Caddyfile`; `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `docs/PRIVACY.md`, `docs/VOICE_AND_TTS.md`, `docs/DEV.md`, `CLAUDE.md`.
+
+---
+
+## [Unreleased] — Light pairing QR draws right away; runbook recreates after `.env` edits (2026-12-09)
+
+Branch `fix/light-pair-qr-eof`. Found while pairing the real phone on Jupiter.
+
+### Fixed
+- **`scripts/light_pair.py` showed the QR only after the pairing window closed.** It called `sys.stdout.close()` to hand the payload to `qrencode`, but Python opens fd 1 with `closefd=False`, so the pipe stayed open until the script exited. The new `_end_stdout()` points fd 1 at /dev/null, which closes the pipe while the script waits for the phone.
+- **`docs/LIGHT_PHONE.md` told you to edit `.env` without a recreate.** That covered setup steps 2 and 4, the lost-phone token and `LIGHT_ENABLED=false`. Each was a silent no-op: the orchestrator reads `/app/.env` once at start, and plain `up -d` sees no compose change. Each step now ends in `docker compose up -d --force-recreate orchestrator`.
+  - "Cut everything off" now starts with `tailscale funnel --https=10000 off`.
+  - The push-host step says what `--list` and the registration log can and can't show.
+  - Step 7 says the rendered QR is the token: keep it out of captured output, with a PNG recipe under `umask 077`.
+
+### Docs
+- `docs/ENV_VARS.md` preamble and a CLAUDE.md line: after any `.env` edit, force-recreate the service.
+
+### Upgrade actions
+None. The deploy recreates nothing: the change is a host script, tests and docs.
+
+### Files
+`scripts/light_pair.py`, `orchestrator/tests/test_light_pair_script.py` (new), `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
+## [Unreleased] — Light Phone bridge: `/light/v1` for the Light Phone III "Jess" tool (2026-12-08)
+
+Branch `feat/light-phone-bridge`. Default off (`LIGHT_ENABLED`, compose profile `light`).
+
+### Why
+
+The owner is moving to a Light Phone III (Light's new SDK: sandboxed Kotlin tools, no VPN, UnifiedPush with empty payloads). The phone needs Jess, reminders and a few Home Assistant controls away from home, without joining the tailnet. Phase 1 of a plan whose Phase 2 adds triaged WhatsApp + Signal messages.
+
+### What
+
+- **`/light/v1/*` API** (`routes_light.py`, new): device registration, `/sync` (open inbox cards + chat replies + the banner), card Done/Snooze/Dismiss through `routes_inbox.card_*` (`via="light"`), reminders (list / create with a strict `when` grammar, idempotent / cancel), chat jobs, Helios wake, HA shortcuts. Owner routes `/api/light/*` (pairing window, list / approve / remove devices), driven by `scripts/light_pair.py` (new).
+- **Auth + exposure** (`light_auth.py`, new):
+  - Published through Tailscale Funnel :10000 → `light-edge` Caddy (new compose service, `deploy/light-edge/Caddyfile`, loopback-only, `/light/v1/*` only) → orchestrator over the new internal `light-edge-net`.
+  - `/light/*` takes `LIGHT_TOKEN` only. Requests from light-edge-net reach `/light/v1/*` only, checked first in `BearerAuthMiddleware` and confirmed at startup by binding `LIGHT_EDGE_ADDRESS`.
+  - The token is checked first (a valid token is never locked out); per-device limit; edge traffic skips the per-IP limiter.
+  - New phones need owner approval: a pairing window, or an inbox `light_pairing` card + `--approve`. `light_pair.py` prints the approved id to compare with the phone. Churn limits: 3 new ids an hour, 2 pending, 5 phones; pending phones can't unpair themselves. A second phone right after a used window gets a warning card. No window while `LIGHT_PREVIOUS_TOKEN` is set (`--no-window` re-pairs).
+- **Push wake-ups** (`light_push.py`, new): empty POST, no Content-Type, to the phone's allow-listed UnifiedPush endpoint on every new inbox card (`inbox.notify`) and for late chat replies. The endpoint is checked by `webpush_manager.endpoint_error` (now takes an allow-list). Debounced, with the stale-endpoint race closed.
+- **Chat** (`light_chat.py`, new): same self-relay as Telegram. Jobs answer 200 or 202, wait for a Helios wake the chat route dispatched, and repeat replies in `/sync` until the phone acks them.
+- **HA shortcuts** (`light_shortcuts.py`, new): operator YAML, every entity through `ha_guard` + known to HA before any call.
+- **Reminder delivery:** a reachable phone (approved, pushable, seen ≤ 2 h, last wake OK) counts as phone delivery. `tool_set_reminder` no longer logs the raw time string.
+- **Shared code:** `webpush_manager.lock_screen_text` (one lock-screen privacy rule for Web Push and the phone banner); `routes_inbox` card actions take `via`.
+- **Monitoring:** `bgw_light_*` metrics; alerts `LightPushFailing`, `LightAuthLockout`, `LightPhoneSilent` (quiet).
+- **Docs:** `docs/LIGHT_PHONE.md` (new), ENV_VARS, TECHNICAL_REFERENCE, monitoring README.
+
+### Upgrade
+
+Nothing changes while `LIGHT_ENABLED` is off, except that the orchestrator joins the new, empty `light-edge-net` on its next recreate. To turn it on, follow `docs/LIGHT_PHONE.md` → Setup on Jupiter. CI never starts or recreates `light-edge`.
+
+### Files
+
+`orchestrator/light_auth.py`, `light_push.py`, `light_chat.py`, `light_shortcuts.py`, `routes_light.py`, `tests/test_light_bridge.py` (new); `orchestrator.py`, `config.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `tool_handlers.py`, `state_store.py`, `metrics.py`; `docker-compose.yml`, `deploy/light-edge/Caddyfile`, `scripts/light_pair.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/README.md`; docs.
+
+---
+
+## [Unreleased] — Paperless uploads send tag / correspondent / type IDs (2026-12-08)
+
+Branch `fix/paperless-tag-ids`. Orchestrator + monitoring. Step 1 of the Paperless-as-file-store plan.
+
+### Why
+
+Paperless-ngx 2.x's `post_document` takes tags, correspondent and document type as IDs (`PrimaryKeyRelatedField`). Jess sent names, so every `paperless_save` / `POST /api/paperless/upload` carrying any of them failed with a 400 ("Incorrect type. Expected pk value, received str.", confirmed against the live 2.20.14). No live calls hit it in the last 30 days.
+
+### What
+
+- `paperless_manager.upload_file` resolves each name with `GET /api/{tags|correspondents|document_types}/?name__iexact=` on the same token and sends IDs. A row counts only when its name matches (exact case preferred). Unknown names and failed lookups are dropped, never created, and the upload still goes ahead; the whole lookup phase is capped at 12 s.
+- At most 10 tags: `PAPERLESS_DEFAULT_TAGS` first, then the tool's, deduped case-insensitively.
+- A successful result carries `not_applied: [{field, name, reason}]` (`unknown` | `lookup_failed` | `too_many`, at most 5 over-limit names named). The `paperless_save` reply and the route JSON surface it.
+- Non-string title / correspondent / type / tags from the model are looked up as text instead of raising.
+- The WARNING on failed lookups carries counts and failure kinds with the exact status (`http_403=1`), never names.
+- `paperless_save` schema text: names must already exist in Paperless, up to 10 tags.
+- Monitoring: new `bgw_paperless_upload_names_total{field,result}` (applied / unknown / lookup_failed / too_many, per name) and `bgw_paperless_uploads_with_names_total{result}` (applied / none_known / lookup_failed, per upload); `bgw_paperless_upload_total` is now pre-seeded so the first failure after a restart counts. Three quiet alerts: `PaperlessUploadFailing` (a failed upload in 6h) and `PaperlessNameLookupFailing` (a failed name lookup in 6h), daily repeat; `PaperlessNamesNeverResolve` (2+ uploads with names in 7 days, none matched), about one notice every 5 days — expected until Paperless has tags. New Grafana row "Paperless (documents)". Runbooks: `monitoring/README.md` → Paperless uploads.
+
+### Upgrade
+
+None for the code; CI's monitoring step renders and reloads the new rules and route. For tags to apply, they must exist in Paperless and be visible to Jess's Paperless user (no owner, or shared with it): see `jess-features/F-012-paperless-bridge.md` → Operator setup. Today the live archive has no tags, correspondents or types, so every name comes back "not applied" until they're created.
+
+### Files
+
+`orchestrator/paperless_manager.py`, `orchestrator/routes_paperless.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_paperless_upload_ids.py` (new), `orchestrator/tests/test_paperless_bridge.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated `brain-gateway.json`), `monitoring/README.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `jess-features/F-012-paperless-bridge.md`.
+
+---
+
+## [Unreleased] — Jess makes songs: `make_music` on ACE-Step 1.5 (2026-12-08)
+
+Branch `feat/make-music`. Default off (`MUSIC_ENABLED`).
+
+### Why
+
+With ComfyUI moved to Helios's PRO 5000, Saturn's RTX 3090 runs ACE-Step 1.5 (XL turbo DiT + the 4B songwriter LM). The owner asked for Jess to be wired into it the way she is into ComfyUI: ask for a song, get a card in chat.
+
+### What
+
+- **`make_music` tool** (`orchestrator/music_maker.py`, new; the docstring is the spec): Jess writes a style line and the lyrics (or `instrumental`), 30–240 s. `start()` checks the request and runs a content screen (media_maker's word lists over style + lyrics; adult love-song words like "baby" / "girl" count as young only next to a youth word, a stated age or a lullaby), probes the box with the key, writes a `music_jobs` row and returns at once. A task holds one `POST /release_task` open, reads `/query_result`, downloads the MP3 from `/v1/audio` under a size cap (no compressed answers), checks the magic bytes, strips ID3 / APE / Lyrics3 tags and posts a `music` inbox card + Web Push; a failure posts a `music_failed` card. A restart loses an in-flight song (ACE-Step hands out the task id only at the end): `resume_pending()` closes it with an "ask me again" card. Orphan rows are swept by the next start.
+- **`GET /api/music/{id}`** (`routes_music.py`, new): the stored MP3 for a done row only, `no-store`, symlinks refused.
+- **Dashboard:** `SongCard.tsx` (new) plays the song inline, pauses when Jess speaks or another song plays, Save via share sheet / download.
+- **Write gate:** `tool_intent` family `music` (phrases only: "make me a song about…", "sing me a…", "turn this poem into a song"; not "play a song", "a song review", "tune-up"). In `VOICE_TOOL_NAMES` and `ha_intent.TRUSTED_RESULT_TOOLS`.
+- **Config:** `MUSIC_*` (`docs/ENV_VARS.md` → Songs); a bad value turns the feature off with an ERROR line, never a crash. `service_registry` probes `acestep` at startup.
+- **Metrics:** `bgw_music_jobs_total{outcome}`, `bgw_music_job_duration_seconds`; Grafana row "Songs (make_music)". No alert.
+- **Box files:** `music/acestep.service` + `music/launch.py` (repo copies of the live Saturn unit; the launcher passes the key inside the process so it never shows in `ps`). The box runs with `LOGURU_LEVEL=WARNING` (ACE-Step logs style and lyrics at INFO).
+- Songs are left out of the nightly backup (`scripts/backup_state.py`).
+
+### Upgrade
+
+Box side is done on Saturn (`docs/MUSIC.md` → Install). To turn it on, Jupiter `.env`: `MUSIC_ENABLED=true`, `MUSIC_URL=https://<box>.<tailnet>.ts.net:7860`, `MUSIC_CONNECT_IP=<box's 100.x>`, `MUSIC_API_KEY=<same as /etc/acestep.env>`, then `docker compose up -d --force-recreate orchestrator`. Adds ~1.2 KB to every voice turn's tool schema while on.
+
+### Files
+
+`orchestrator/music_maker.py`, `routes_music.py`, `tests/test_music_maker.py` (new); `config.py`, `shared.py`, `metrics.py`, `state_store.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `api_routes.py`, `tool_definitions.py`, `tool_handlers.py`, `tool_intent.py`, `ha_intent.py`, `orchestrator.py`, `service_registry.py`; `scripts/backup_state.py`; `frontend/src/components/chat/SongCard.tsx` + `.test.tsx` (new), `InboxTray.tsx`, `lib/api.ts`, `lib/types.ts`, `lib/speech-clip-bus.ts`; `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + rendered JSON; `music/` (new); `.env.example`; docs: `docs/MUSIC.md` (new), `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `monitoring/README.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `docs/PRIVACY.md`, `docs/FRONTEND.md`, `docs/BACKUP.md`, `CLAUDE.md`.
+
+## [Unreleased] — Tool errors log the exception class, never its text (2026-12-08)
+
+Branch `fix/tool-error-log-no-exception-text`.
+
+### Why
+
+A red-team test of `make_music` showed a handler crash putting the user's words into Loki: `tool_registry.execute_tool` logged `str(e)`, and an exception's text can quote the user or the model's arguments (`list.index(<word>)` → `'<word>' is not in list`). Loki keeps 30 days and the self-audit investigator reads it, on Anthropic's API when the Claude investigator is on.
+
+### What
+
+- `execute_tool`'s two failure lines (`[TOOL] Transient error in <tool> (<service>): …`, `[TOOL] Error executing <tool>: …`) now end with the exception class. `extra=` is unchanged. The text returned to the model still carries the error, so it can correct its call.
+- New test `test_execute_tool_logs_error_type_not_error_text` (`test_no_user_content_in_logs.py`): a handler raising with "secret words" (ValueError, TransientError, ExternalServiceError) leaves no trace of them in any `tool_registry` record. A repo-wide AST rule was not added: 387 existing logger calls log a caught exception.
+- `HighToolErrorRate` runbook text and `monitoring/README.md` say the line names only the class. The observability rules list exception text as never-log.
+
+### Upgrade
+
+None.
+
+### Files
+
+`orchestrator/tool_registry.py`, `orchestrator/tool_handlers.py` (a comment), `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
+## [Unreleased] — Error-text follow-ups: HA failure reasons, class-only Telegram errors, withheld-line counter (2026-12-08)
+
+Branch `fix/error-text-followups`. Follows the entry below (PR #224).
+
+### Why
+
+The small items left after the entry below. A failed `home_assistant` call replied `Failed: Failed: <Class>` and logged `call_service`'s message, which can carry 100 chars of HA's error body; Telegram's error lines were redacted but still carried exception text; the investigator's and prod-support's LogQL examples matched almost nothing (`|= "Traceback"`, `level="ERROR"`); profile-YAML backend api_keys were outside `redact_secrets()`.
+
+### What
+
+- `ha_integration.ExecutionResult.reason`: `call_service` failures put a content-free reason in `details["error"]` (`HA returned <status>`, the exception class, or `invalid entity_id` / `invalid service` / `missing entity_id or service`). `tool_home_assistant`, `focus_manager` (3), `routine_manager`, `jobs_winddown` and `ambient_manager` log it instead of `.message`. New line shape: `[HA] light.turn_on failed: HA returned 400`; the routine line names the step and service.
+- `tool_home_assistant` says `Failed:` once. HA's error text still goes back to the model (it names the bad data key), now through `redact_secrets()` (an integration can echo a media URL with `user:pass@`).
+- `telegram_bot`: request, download, STT, TTS, sendVoice, photo-vision and poll-loop failures log `exc_brief` + `exc_where`; `_tg_call` returns the class. `telegram_bot._redact` is removed (no callers left; the bot token is still a `*_token` setting, so `RedactSecretsFilter` covers it).
+- `redaction`: `redact_secrets()` also covers `shared.primary_backend` / `fallback_backend` / `tts_backend` `.config.api_key` (a raw YAML key or a resolved `${ENV}` no setting holds), read through `sys.modules` so `redaction` never imports `shared`. New counter `bgw_log_lines_withheld_total` in the filter's fail-closed branch; Grafana stat "Log Lines Withheld (7d)" in the Background Jobs row. No alert: the withheld line lands in Loki at its own level.
+- LogQL examples: the investigator's `loki_query` description uses `{service="orchestrator", level="error"}` and says uvicorn's plain-text tracebacks carry only `level_fallback="ERROR"`; `prod-support.md` and `monitoring/README.md` use `| level=~"error|critical" or level_fallback="ERROR"`, and the LLM-error-rate example asks Prometheus.
+- Tests: `test_telegram_bot.py` (each Telegram site, poll loop, photo vision), `test_ha_entity_listing.py` (real `call_service` against the fake HA: the body reaches the reply, not the log; `Failed:` once), `test_error_text_class_only.py` (`reason`, the scrubbed body, the four internal callers), `test_redaction.py` (backend keys, `shared` not loaded, the counter); `FakeHAServer.body`.
+
+### Upgrade
+
+None. Loki searches for the old `[HA] Failed: …` / `[TELEGRAM] … failed: <Class>: <text>` shapes find nothing from the deploy on (no alert or panel used them).
+
+### Files
+
+`orchestrator/ha_integration.py`, `orchestrator/tool_handlers.py`, `orchestrator/focus_manager.py`, `orchestrator/routine_manager.py`, `orchestrator/jobs_winddown.py`, `orchestrator/ambient_manager.py`, `orchestrator/telegram_bot.py`, `orchestrator/redaction.py`, `orchestrator/metrics.py`, `orchestrator/self_investigator.py`, `orchestrator/tests/test_telegram_bot.py`, `orchestrator/tests/test_ha_entity_listing.py`, `orchestrator/tests/test_error_text_class_only.py`, `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_no_user_content_in_logs.py` (a comment), `orchestrator/tests/fixtures_ha_voice.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + `brain-gateway.json`, `monitoring/README.md`, `.claude/agents/prod-support.md`, `.claude/skills/observability-rules/SKILL.md`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `CHANGELOG.md`.
+
+## [Unreleased] — No exception text in logs or replies after a secret-carrying request; redacting log filter (2026-12-08)
+
+Branch `fix/error-text-class-only`. Follows the 2026-12-08 entry below (PR #223); PR #221 (class-only `execute_tool` log lines) may land before or after it and also adds an entry here.
+
+### Why
+
+PR #223's reviewers listed the sites that still logged or returned `str(e)` (or a traceback) after a request carrying `HA_TOKEN`, `MODEL_API_KEY`, `TTS_API_KEY` or `API_TOKEN`. httpx quotes a malformed token whole (`Illegal header value b'Bearer <token> '`), and those lines reach Loki (30 days), `check_system` (read back to the model) and the self-audit investigator (Anthropic's API when configured). Two of them also stored the text in announcement history and returned it to `/api/announce`, and `ha_integration` returned it to the model and `/api/ha/command`.
+
+### What
+
+- Class-only errors (new `log_config.exc_brief(e)`: the class, plus `(HTTP <status>)` when the exception carries a response; logs add `at <file:line in func>`): `reminder_manager` (`_announce_voice` — no more `logger.exception`, the line names the announcement type; announcement history and the returned `error` hold the class; speaker connection errors, the volume floor, phone notifications), `presence_tracker`, `jobs_monitoring` closet temperature, `api_routes` announce + temperatures, `ha_integration` (`Failed: <Class>` / `HA returned <status>` to the model; `get_entity_state`'s `print()` is now a WARNING naming the domain, not the entity id), `unified_loop` (5 sites), `cloud_brain` (tool loop, both fallbacks, the fast path, the stream's error payload), `vision_handler.analyze_image` (the catch site every photo caller reaches; no traceback), `meal_manager` photo estimate (`Vision call failed (<Class>)`), ntfy push + confirm (headers carry the token and signed Done/Snooze URLs), the fallback-model health probe, the typed-error handler in `orchestrator.py`, `telegram_bot` relay + update handler (no traceback).
+- `log_config.exc_where`: when a library raised, it names our innermost frame first (`reminder_manager.py:441 in _announce_voice via default.py:118 in map_httpcore_exceptions`). Every httpx error is raised from that one httpx line, so the old output named no call site.
+- `bgw_tts_errors_total{error_type}`: with class-only error text, `ConnectError` / `ConnectTimeout` still count as `connection`, so they stay out of `tts_error` (which `TTSSynthesisFailing` counts). A `ReadError` whose old message said "Connection reset" now counts as `tts_error`. Gap (documented in `monitoring/README.md`): the orchestrator failing to reach a TTS the probe can reach fires no alert.
+- New `redaction.RedactSecretsFilter`: a handler filter that runs `redact_secrets()` on every record's message, traceback and stack info, and fails closed (`[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)`, which also replaces logging's own dump of a bad format-args call). `log_config.configure_logging` adds it to the root handler and uvicorn's own handlers (ASGI exception tracebacks bypass the root); every `LogRingBuffer` carries one. `JSONFormatter` prints the scrubbed `exc_text`. A backstop: call sites stay class-only.
+- `telegram_bot._redact` keeps its `<bot-token>` marker, then delegates to `redact_secrets()`.
+- Tests: `test_error_text_class_only.py` (each site raises a token-quoting error: the class reaches the log line and the returned text, the token never does; plus the TTS error-type buckets), filter cases in `test_redaction.py`, and `exc_where` library-frame + `exc_brief` cases in `test_log_config.py`.
+
+### Upgrade
+
+None. Lines that used to carry exception text now say `<Class> at <file:line in func>`; announcement history rows written from now on hold the class only. Older rows and Loki lines may still hold raw error text; to check: `SELECT count(*) FROM announcement_history WHERE error LIKE '%Bearer%' OR error LIKE '%Illegal header%'` and a Loki search for `Illegal header value`. Rotate any token that shows up.
+
+### Files
+
+`orchestrator/redaction.py`, `orchestrator/log_config.py`, `orchestrator/log_buffer.py`, `orchestrator/reminder_manager.py`, `orchestrator/presence_tracker.py`, `orchestrator/jobs_monitoring.py`, `orchestrator/api_routes.py`, `orchestrator/ha_integration.py`, `orchestrator/unified_loop.py`, `orchestrator/cloud_brain.py`, `orchestrator/vision_handler.py`, `orchestrator/meal_manager.py`, `orchestrator/selfcare_manager.py` (a docstring), `orchestrator/orchestrator.py`, `orchestrator/telegram_bot.py`, `orchestrator/tests/test_error_text_class_only.py` (new), `orchestrator/tests/test_redaction.py`, `orchestrator/tests/test_log_config.py`, `TECHNICAL_REFERENCE.md`, `docs/DEV.md`, `monitoring/README.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
+## [Unreleased] — Pictures from a shared photo + better picture prompts (2026-12-08)
+
+Branch `feat/picture-from-photo`.
+
+### Why
+
+The owner wanted to share a photo of their pets and have Jess make more pictures of them, and asked that the prompt Jess sends the picture model be much better than her short descriptions.
+
+### What
+
+- `make_media` picture with `from_photo`: the last photo shared in chat (seen in the last 30 min) is Qwen-Image 2.1's reference image (`LoadImage` → `TextEncodeQwenImage21` `images.image_1` + `vae`), so pets, animals or things keep their looks in a new scene. With no shape asked, the photo's shape is kept. The old `photo_picture` refusal is gone.
+- No people: the picture model is an uncensored fine-tune, so the brain is asked first whether the photo shows a person or any part of one (`media_prompt.photo_shows_person`, after the box-ready check); anything but a plain no refuses (`photo_person` / `photo_unchecked`). A description naming a person is refused too (`photo_people`). Bath and bare-skin scenes refuse anything from a photo with their own text (`photo_risky`). Photos older than 30 min, or with no time recorded, count as no photo (`shared._vision_image_times`, set in `cloud_brain`). A near-square portrait photo keeps a portrait video.
+- Picture prompt rewrite (`media_prompt.rewrite`, `COMFYUI_PROMPT_REWRITE`, default on): the brain expands the tool's prompt into the long paragraph Qwen-Image wants, seeing the photo when there is one; the original and the rewrite are screened together (security review: a rewrite can spell out a refused picture the original only hinted at), and a refuse verdict refuses the job; a prompt about someone young is never rewritten, and from a photo a rewrite naming a person or a bare-skin scene is dropped; any failure keeps the original. Prompt cap 2000 → 4000 chars.
+- Write gate: a photo in an earlier user turn the model reads now makes the turn strict too (`trigger=earlier_photo`, no ack). Found by the pentest: two turns after a resent photo of a note, "go ahead" ran `make_media` unjudged. The HA gate keeps judging the current turn only.
+- Content screen words added: unclad, disrobed, in the buff, au naturel, negligee, monokini; "top" counts as clothing only after a possessive ("light drops across the top of the frame" refused rewrites); a misspelled age word (dotless ı) counts as young instead of raising.
+- Metrics: `bgw_media_prompt_rewrite_total{mode,outcome}` (new); `bgw_media_jobs_total` outcomes `person`, `unchecked`; `bgw_media_job_duration_seconds` buckets now 10 s–1 h.
+
+### Upgrade
+
+Nothing required. `COMFYUI_PROMPT_REWRITE=false` turns the rewrite off (force-recreate the orchestrator).
+
+### Files
+
+`orchestrator/media_prompt.py` + `tests/test_media_prompt.py` (new), `orchestrator/media_maker.py`, `unified_loop.py`, `tool_intent.py` (docstring), `tool_definitions.py`, `cloud_brain.py`, `shared.py`, `config.py`, `metrics.py`, tests (`test_media_maker.py`, `test_tool_intent_gate.py`, `test_vision_path_hardening.py`, `fixtures_loop.py`), `docs/PICTURES_AND_VIDEOS.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `.env.example`, `docs/PRIVACY.md`, `monitoring/README.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `CLAUDE.md`.
+
+## [Unreleased] — No secrets in error text: class-only errors, stripped header tokens, redacted tool errors (2026-12-08)
+
+Branch `fix/error-text-secret-leaks`. Follows PR #221 (which makes `execute_tool`'s log lines class-only); the two touch neighbouring lines of `tool_registry.py` and both add a CHANGELOG entry here.
+
+### Why
+
+With httpx, a token with a stray space or newline in `.env` raises `LocalProtocolError: Illegal header value b'Bearer <the whole token> '`. `helios_power` and the Paperless upload logged that text at ERROR and returned it as tool text, and the unified loop's tool backstop logged exception text with a traceback. Loki keeps 30 days, `check_system` reads recent errors back to the model, and the self-audit investigator can send log lines to Anthropic's API. The security review rated these LOW (they need a malformed `.env` value or a near-unreachable path); a repo-wide AST guard was rejected as too noisy (387 calls), so the fixes are targeted.
+
+### What
+
+- `config.py`: `API_TOKEN`, `HA_TOKEN`, `MODEL_API_KEY`, `FALLBACK_MODEL_API_KEY`, `TTS_API_KEY`, `PAPERLESS_API_TOKEN`, `GRIST_API_KEY`, `RESEARCH_CONTEXT7_API_KEY` lose surrounding whitespace at load. A value with a control character inside is dropped with an ERROR naming the variable (httpx would reject it on every request, and its escaped error text can't be redacted). `shared._resolve_api_key` strips YAML `${VAR}` keys the same way. Passwords are untouched.
+- `helios_power.py`: wake/sleep/status errors, log lines and the `/api/helios/*` + tool `error` field carry the class only (`HTTPStatusError (HTTP 401 Unauthorized)` keeps the status and a fixed phrase).
+- `paperless_manager.upload_file`: timeout / connect / other failures log and return the class only.
+- `unified_loop.py`: the per-tool backstop and the auto `selfcare_log` failure log `<Class> at <file:line in func>` (new `log_config.exc_where`), no `exc_info`.
+- New `redaction.py`: `redact_secrets()` replaces configured `*_token` / `*_key` / `*_password` / `*_secret` values (8+ chars) and URL `user:pass@` (bounded, linear regex) in the error text `tool_registry.execute_tool` returns to the model.
+- Tests: `test_redaction.py` (incl. a guard that pins which settings count as secrets), `test_log_config.py`, and new cases in `test_config.py`, `test_helios_power.py`, `test_paperless_bridge.py`, `test_unified_loop.py`. `_helpers.capture_logs()` captures a module logger directly: caplog loses its handler when `orchestrator.orchestrator` is imported mid-test, which makes a "not logged" check pass vacuously.
+
+### Upgrade
+
+None. A header secret with a control character inside is now ignored at startup (ERROR names it); such a value already failed every request.
+
+### Files
+
+`orchestrator/config.py`, `orchestrator/shared.py`, `orchestrator/helios_power.py`, `orchestrator/paperless_manager.py`, `orchestrator/unified_loop.py`, `orchestrator/log_config.py`, `orchestrator/redaction.py` (new), `orchestrator/tool_registry.py`, `orchestrator/tests/_helpers.py`, `orchestrator/tests/test_redaction.py` (new), `orchestrator/tests/test_log_config.py` (new), `orchestrator/tests/test_config.py`, `orchestrator/tests/test_helios_power.py`, `orchestrator/tests/test_paperless_bridge.py`, `orchestrator/tests/test_unified_loop.py`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `.claude/skills/observability-rules/SKILL.md`, `CHANGELOG.md`.
+
+## [Unreleased] — Play highlighted chat text aloud (2026-12-08)
+
+Branch `feat/speak-selection`. Frontend only.
+
+### Why
+
+When a long spoken reply stops at "The rest is on screen." (2000-char budget) or gets paused, the owner wanted to highlight where it left off and have Jess read from there, and to replay any highlighted part.
+
+### What
+
+- Highlighting text in a finished Jess reply in `/chat` shows a bar above the message box: **Play selection** (the highlight, widened to whole words) and **Play from here** (to the end of that reply). Same TTS path and 2000-char budget as the replay button; buttons disabled while that reply's speech is still starting, or when the text has nothing speakable.
+- A start inside a code block or a markdown link no longer silences the rest of the reply.
+- A bubble's "tap to retry / replay" now repeats what was asked for (the selection), not always the whole reply.
+- The bar survives the iOS habit of clearing the highlight on a tap on the bar; closes on a tap elsewhere, Escape, ✕, send, call or chat switch; appears after a mouse drag ends; keeps the highlighted words in view.
+- Runbook: `TTSSynthesisFailing` row notes that a full voxcpm queue (503 busy) also counts as `upstream_error`.
+- **Pending an iPhone check** (no WebKit on Jupiter): first tap on the bar plays (vs. only clearing the highlight), bar closes on a tap elsewhere after playing, smooth handle drags in a long chat.
+
+### Files
+
+`frontend/src/lib/speech-selection.ts`, `frontend/src/hooks/useSpeakableSelection.ts`, `frontend/src/components/chat/SelectionSpeakBar.tsx` (+ tests, new), `frontend/src/components/chat/MessageBubble.tsx`, `frontend/src/app/(private)/chat/page.tsx`, `docs/VOICE_AND_TTS.md`, `docs/FRONTEND.md`, `docs/JESS_QUICK_START.md`, `monitoring/README.md`.
+
+### Upgrade
+
+None: the deploy rebuilds the frontend.
+
+## [Unreleased] — Zoom into a picture in chat (2026-12-08)
+
+Branch `feat/chat-photo-zoom`. Frontend only.
+
+### Why
+
+The owner asked for a magnifying glass to look at different parts of a picture Jess made, once it is open full size.
+
+### What
+
+- `frontend/src/components/ui/ZoomableImage.tsx` (new): a picture you can zoom up to 5×: magnifier buttons, a % readout and **Fit**; tap a spot to zoom in there (2.5×), tap again to fit; drag to look around (never past the picture's edge); pinch on a phone or a trackpad; ctrl + wheel zooms and a plain wheel pans once zoomed; keys `+ - 0` and arrows. `touch-action: none` and no long-press callout, so iOS zooms the picture instead of the page; 44 px buttons; no easing while moving or with reduced motion.
+- `MediaCard.tsx`: the full-size picture uses it (video unchanged).
+
+### Files
+
+`frontend/src/components/ui/ZoomableImage.tsx` + `.test.tsx` (new), `frontend/src/components/chat/MediaCard.tsx` + `.test.tsx`, `docs/FRONTEND.md`, `docs/JESS_QUICK_START.md`.
+
+## [Unreleased] — Dashboard chat speaks up to ~2.3 min before "The rest is on screen." (2026-12-08)
+
+Branch `feat/longer-spoken-replies`.
+
+### Why
+
+The owner wanted dashboard chat to speak more of a reply before cutting to the screen; 1200 chars is ~85 s of sentence-by-sentence playback.
+
+### What
+
+`SPEECH_MAX_CHARS` 1200 → 2000 (about 85 s → about 2.3 min; dashboard playback runs ~14 chars/s). Segments stay ≤ 400 chars and are synthesized while earlier ones play, so the first word comes no later. Telegram voice replies and the voice satellite keep their 1200-char caps.
+- `hooks/useScreenAwakeWhile.ts` (new): the dashboard holds a screen wake lock from the first spoken sentence to the end of the reply (5 min cap), so a 1-minute auto-lock should no longer cut a long reply (iOS pauses the audio on lock). Re-taken when the page is visible again; a refusal is logged as `[wake]` in the browser console. **Pending an iPhone check** (home-screen app, Auto-Lock 1 min): if iOS refuses the lock outside a tap, the next step is to request it inside the send/mic tap.
+
+### Upgrade
+
+None: the deploy rebuilds the frontend.
+
+### Files
+
+`frontend/src/lib/speech-text.ts`, `speech-text.test.ts`, `frontend/src/hooks/useScreenAwakeWhile.ts` + test (new), `useTTSPlayback.ts`; docs `docs/FRONTEND.md`, `docs/VOICE_AND_TTS.md`, `TECHNICAL_REFERENCE.md`.
+
+## [Unreleased] — make_media: a yes to "redo it?" works after a shared picture (2026-12-08)
+
+Branch `fix/media-gate-redo-offer`.
+
+### Why
+
+The owner shared a picture Jess made back into chat (a photo makes the turn strict), Jess offered "Want me to redo it with …?", and every "yes" was refused: the write gate only took an offer naming a picture ("make another picture?"). The refusal note then had Jess say "send any message and I'll fire it", so "go" and "try now" were refused too, in a loop.
+
+### What
+
+- `tool_intent.py` `_media_redo_offer`: Jess's own do-over offer counts as a make_media offer (MEDIA only, so it opens no other write):
+  - one whose object is a picture or video and ends there ("Want me to redo the picture with …?", "another version of the video?"), at any time; "redo the receipt photo?", "redo the image search?", "redo that from the photo" aren't one;
+  - a do-over of "it" ("redo it with …", "redo that one", "regenerate it", "make it again", "another version", "redo that picture of the cat"), or "try again" / "give it another go" / "want another one" next to a picture or video word, only within an hour of a job ComfyUI took (`media_maker.made_recently()`, new: reads `media_jobs`, False when unreadable or future-dated) and when neither the offer (up to its "with …") nor the sentence before names another kind of thing;
+  - a photo word nearby never counts on its own: a shared photo is what usually makes the turn strict, so "I couldn't read the photo. Want me to try again?" (no picture in the last hour), "Should I redo the calculation?" or "I logged the meal from your photo. Want me to redo it?" open nothing;
+  - the user's own "try again" or "redo it" on a strict turn is still not a request.
+- make_media's refusal note names what works (Jess's "Want me to make another picture with …?" / "Want me to redo the picture with …?", the user's "make a picture of …", "animate this photo"), asks Jess to say where an idea came from when text she read suggested it, and tells the model never to claim another message will run it.
+- Known limit (module docstring): within an hour of a picture or video (any channel), a yes to a do-over of "it" (about a draft or a recipe too) or to "try again?" next to a photo word (re-reading the user's photo too) lets make_media run that turn.
+
+### Files
+
+`orchestrator/tool_intent.py`, `orchestrator/media_maker.py`, `orchestrator/tests/test_media_maker.py`, `docs/PICTURES_AND_VIDEOS.md`, `TECHNICAL_REFERENCE.md`, `CHANGELOG.md`.
+
+## [Unreleased] — make_media: ComfyUI moves to Helios's RTX PRO 5000 (2026-12-08)
+
+Branch `feat/comfyui-helios`, stacked on `feat/qwen4-unbound-5090`. Helios installs are owner steps (CI never deploys to Helios); the unit header lists them.
+
+### Why
+
+The brain left the RTX PRO 5000 (GPU1) to free it for pictures and videos. It has 48 GB and is faster than Saturn's RTX 3090, and Helios already holds the brain, so one box wakes for both.
+
+### What
+
+- `tts/comfyui-helios.service` (new): ComfyUI v0.46.3 (pinned commit) as nologin `comfyui`, GPU1 only (`DevicePolicy=closed`, no `/dev/nvidia0`; the card is picked by UUID from `/etc/comfyui/gpu.env`, because with only `/dev/nvidia1` allowed CUDA renumbers it to device 0 and `CUDA_VISIBLE_DEVICES=1` finds nothing). Port 8188 answers Jupiter + 127.0.0.1 only (`IPAddressDeny=any`, `IPAddressAllow=127.0.0.1/32 10.0.0.248/32`), no direct internet (models staged by hand; the resolver socket and the D-Bus system bus hidden, so no lookups through systemd-resolved), no ComfyUI-Manager, custom nodes off, `--offline`, `--disable-metadata`, in-memory DB, uploads ≤ 16 MB. Inputs/outputs in RAM on their own 2 GiB `noswap` tmpfs (`tts/run-comfyui.mount`, new), the process `MemorySwapMax=0` + no core dumps, emptied at every start/stop, tmpfiles cleanup after 2 h. Logs in their own RAM-only journal namespace (`LogNamespace=comfyui`), never in Loki. `MemoryHigh`/`MemoryMax`, `OOMScoreAdjust=800`, `SystemCallFilter=@system-service`, `ProtectProc`, `PrivateIPC`; starts after the brain; skipped unless GPU1 is free (`ExecCondition` → `tts/comfyui-gpu1-free.sh`, new: brain unit loaded and locked off GPU1, no qwen-tts / voxcpm-tts / vllm-primary enabled or running; fails closed); start limit 5 in 30 min. A ready check fails the start when ComfyUI comes up without CUDA. `systemd-analyze security`: 1.6.
+- `tts/comfyui-helios-requirements.txt` (new): the venv lock with sha256 hashes (`--require-hashes --no-deps --only-binary=:all:`), Saturn's versions plus setuptools (torch needs it; `pip freeze` drops it).
+- `media_maker.py`: `on_brain_box()` (ComfyUI's host = `MODEL_URL`'s) + `HELIOS_WAKE_ENABLED` → probe ComfyUI before the upload; plug switch off → wake Helios, refuse `waking` (nothing queued); switch on → wait up to 20 s for ComfyUI (none when the plug reads next to no power), else `unreachable_helios`; plug read capped at 10 s. A job whose box is switched off mid-render fails as `box_off` with an inbox card (the switch decides, never a low power reading). Startup logs whether the Helios paths are on. Rollback to Saturn turns all of this off by itself.
+- `helios_power.sleep_helios()` refuses while a media job is starting, or queued with a live watcher, on Helios (`media_active`; `POST /api/helios/sleep` → 409; the tool says why and names the HA app as the override).
+- `config.py`: the plain-http `COMFYUI_URL` warning now spares the private LAN (and the tailnet + loopback).
+- Alerts: `HighVRAMUsage` and the `BrainOnCPU` suppression look only at the brain's RTX 5090 (matched by name through `nvidia_smi_gpu_info`, no UUID in the repo); new quiet `HeliosBrainGPUUnmatched` when no Helios card matches. Metrics: `bgw_media_jobs_total` outcomes `box_off`, `waking`.
+- Rollback brain units (Qwen4 Q8, Flash-Next, 27B) and `voxcpm-tts.service`: headers say to stop ComfyUI before taking GPU1 back.
+
+### Upgrade
+
+**Done live on 2026-12-08** (owner's "yes"): the Helios install below, `comfyui` enabled at boot, Jupiter `.env` switched (backup `.env.bak-pre-comfyui-helios-20261208`), orchestrator recreated, pictures and a 5 s video made through Jess. Measured on the PRO 5000: picture 15–25 s, 5 s video 2 min 50 s; GPU1 peak 15.8 GiB (picture) / 36.9 GiB (video), 90 °C at 302 W during the video; GPU0 unchanged; RAM peak 8.7 GB.
+
+Owner steps on Helios: unit header (user, `gpu.env`, ComfyUI checkout, venv from the lock, models copied from Saturn + sha256 check, tmpfiles, enable). Then Jupiter `.env`: `COMFYUI_URL=http://10.0.0.195:8188`, `COMFYUI_CONNECT_IP` empty, then `docker compose up -d --force-recreate orchestrator`. Rollback: `COMFYUI_URL` (+ `COMFYUI_CONNECT_IP`) back to Saturn's values and recreate; `docs/PICTURES_AND_VIDEOS.md` → Back to Saturn. Before rolling the brain back to a two-GPU unit: `sudo systemctl disable --now comfyui`.
+
+### Files
+
+`tts/comfyui-helios.service`, `tts/comfyui-helios-requirements.txt`, `tts/run-comfyui.mount`, `tts/comfyui-gpu1-free.sh` (new); `orchestrator/media_maker.py`, `helios_power.py`, `tool_handlers.py`, `api_routes.py`, `metrics.py`, `config.py`, `service_registry.py`; tests `test_media_maker.py`, `test_helios_power.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/README.md`; `tts/llama-server-primary*.service`, `tts/voxcpm-tts.service` (comments); docs: `CLAUDE.md`, `docs/PICTURES_AND_VIDEOS.md`, `docs/internal/HELIOS_INFRASTRUCTURE.md`, `docs/internal/QWEN4_UNBOUND.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `docs/PRIVACY.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `COMMANDS.md`, `ROADMAP.md`, `.claude/agents/prod-support.md`.
+
+---
+
+## [Unreleased] — Brain: Qwen4-35B-A3B-Unbound on the RTX 5090 alone, 64K (2026-12-08)
+
+Branch `feat/qwen4-unbound-5090`. The Helios unit and the Jupiter `.env` names were changed live on 2026-12-08 (owner's "just cut over"); this records them.
+
+### Why
+
+To free the RTX PRO 5000 (GPU1) for picture/video work (ComfyUI, today on Saturn's RTX 3090). The FP8 build of nokeep's Unbound doesn't fit one 5090 (~37 GiB of non-PLE weights vs 31.8 GiB); the Q4_K_M GGUF does, at 64K with ~7 GiB free. 64K because the brain journal (2026-10-02 → 12-08) shows chat turns at p99 ≤ 25K and only one real request ever above 64K.
+
+### What
+
+- `tts/llama-server-primary.service`: Qwen4-35B-A3B-Unbound by nokeep, Q4_K_M (+ the byte-identical Q8_0 n-gram shard and the stock `mmproj-F16`, both hard links), alias `qwen4-35b-a3b-unbound-q4km`, `-c 65536`, no `-sm/-ts`. GPU lock: `CUDA_DEVICE_ORDER=PCI_BUS_ID`, `CUDA_VISIBLE_DEVICES=0` and `DeviceAllow` without `/dev/nvidia1`. Same engine, MTP, key file and sandbox.
+- `tts/llama-server-primary-qwen4-q8.service`: the previous unit (uncensored Q8_0, both GPUs, 262K) as the rollback.
+- Measured on the 5090 alone: 24.4 GiB at load, 24.6 after a photo + a 60K prompt; decode 200–330 tok/s short; prefill 7,600 tok/s at 60K; planted fact found at 60K; tool call, photo and thinking-off kwargs OK. **No Jess-level A/B** (owner's call): Unbound is a heavier retrain than the abliterated Q8 build.
+- `CODER_CONTEXT_WINDOW` default 131072 → 65536 (compose, `coder/Dockerfile`, `scripts/jess-coder`, `.env.example`) so it stays at or below the brain's `-c`.
+- Text only: dashboard architecture labels, alert descriptions (`HighVRAMUsage`, `BrainOnCPU`, tool-call alert), Prometheus template comments, Grafana baseline note, `docs/JESS_SELF_KNOWLEDGE.md`.
+
+### Upgrade
+
+Done live on Helios and Jupiter. On merge the deploy rebuilds the frontend. Coder box: Jupiter has no `jess-coder` image yet and `.env` doesn't set `CODER_CONTEXT_WINDOW`, so the first `jess-coder build` picks up 65536. Rollback (~1 min): header of `tts/llama-server-primary-qwen4-q8.service`. Keep `voxcpm-tts` disabled on Helios: its guard only refuses next to a 262K unit.
+
+### Files
+
+`tts/llama-server-primary.service`, `tts/llama-server-primary-qwen4-q8.service` (new); `docker-compose.yml`, `coder/Dockerfile`, `scripts/jess-coder`, `.env.example`; `orchestrator/tests/test_coder_box.py`; `frontend/src/lib/constants.ts`, `frontend/src/components/architecture/SystemDiagram.tsx`; `monitoring/prometheus/alert-rules.yml`, `prometheus.yml.template`, `monitoring/loki/rules/fake/helios.yml`, `monitoring/README.md`, `tts/voxcpm-tts.service` (comments), `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` + regenerated `brain-gateway.json`; docs: `CLAUDE.md`, `docs/internal/QWEN4_UNBOUND.md` (new), `HELIOS_INFRASTRUCTURE.md`, `HISTORY.md`, `QWEN4_TRIAL.md`, `docs/internal/README.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/CODER.md`, `docs/VOICE_AND_TTS.md`, `docs/WORKOUTS_AND_MEALS.md`, `COMMANDS.md`, `ROADMAP.md`, `.claude/agents/{hacker,model-scout,prod-support}.md`.
+
+---
+
+## [Unreleased] — Pictures and short videos: `make_media` (2026-12-04)
+
+Branch `feat/make-media`. New default-off tool (`COMFYUI_ENABLED`); nothing changes until it is turned on.
+
+### Why
+
+The owner has ComfyUI on Saturn's RTX 3090 (Qwen-Image 2.1 pictures, Wan 2.2 5B videos) and asked for Jess to use it: "make me a picture of…", "animate this photo".
+
+### What
+
+- `orchestrator/media_maker.py`: fixed ComfyUI graphs (the model writes only the prompt, shape, length and "from the shared photo"), async jobs (`media_jobs` table, one watcher task per job, resumed after a restart), files kept on Jupiter under Jess's own ids for `COMFYUI_KEEP_DAYS` (7). Reaches the box over Tailscale Serve with an IP pin + SNI (`COMFYUI_CONNECT_IP`), no proxy/CA from the environment.
+- Delivery: inbox card kind `media` + Web Push; failures post a `media_failed` message card. `GET /api/media/{id}` (`routes_media.py`, `no-store`). Dashboard `MediaCard`: thumbnail, full-size modal, Save via the share sheet on a phone.
+- Safety: write gate family `media` (phrases only, so read verbs + "photo" don't open it after untrusted content); content screen on the Unicode-normalized prompt (young + sexual or clothes coming off → refused, young or from a photo → no LoRA + nudity negatives; a backstop word list, English plus a few CJK terms); PNG text chunks dropped and MP4 metadata boxes blanked so the kept file carries no prompt; jobs deleted from ComfyUI's `/history` once collected; start photos re-encoded (EXIF/GPS dropped, ≤1280 px); the prune works from the job rows, so it never deletes a file Jess didn't write; start photos over 50 Mpx aren't decoded; a stalled download is retried until the deadline.
+- Metrics `bgw_media_jobs_total{kind,outcome}`, `bgw_media_job_duration_seconds{kind}`; Grafana row "Pictures + Videos (make_media)"; no alert. `generated_media/` excluded from backups.
+
+### Upgrade
+
+Nothing unless you turn it on: model files on the box, `COMFYUI_*` in `.env`, `docker compose up -d --force-recreate orchestrator`. Recommended on the box: `--disable-metadata` and a prune timer for `output/jess` + `input/jess`. Steps: `docs/PICTURES_AND_VIDEOS.md`.
+
+### Files
+
+`orchestrator/media_maker.py`, `routes_media.py`, `api_routes.py`, `config.py`, `shared.py`, `metrics.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `state_store.py`, `tool_definitions.py`, `tool_handlers.py`, `tool_intent.py`, `ha_intent.py`, `service_registry.py`, `orchestrator.py`, `tests/test_media_maker.py`; `scripts/backup_state.py`; `frontend/src/components/chat/MediaCard.tsx` (+ test), `InboxTray.tsx`, `components/ui/Modal.tsx`, `lib/api.ts`, `lib/types.ts`, `lib/constants.ts`; `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ JSON); `.env.example`; docs: `docs/PICTURES_AND_VIDEOS.md` (new), `CLAUDE.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/FRONTEND.md`, `docs/BACKUP.md`, `docs/PRIVACY.md`, `docs/JESS_QUICK_START.md`, `docs/JESS_SELF_KNOWLEDGE.md`, `monitoring/README.md`.
+
+---
+
 ## [Unreleased] — Write-tool gate: earlier outside text keeps a turn strict (2026-12-04)
 
 Branch `claude/tool-gate-earlier-outside-content` (#210), on top of #204 (merged; it carries the routine entry below and the one under it). Closes the paths the security review of that branch found, which need one or two extra user turns.

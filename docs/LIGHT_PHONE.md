@@ -1,0 +1,232 @@
+# Light Phone bridge
+
+The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light's SDK. It talks to one API, `/light/v1/*`. From the phone you can:
+- chat with Jess, by typing or by voice (tap to talk; Jess answers out loud);
+- see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
+- see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
+- set and cancel reminders;
+- run a few Home Assistant shortcuts.
+
+Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
+- **Shopping**: the shopping lists, as a big-tick checklist.
+
+Default off (`LIGHT_ENABLED=false`).
+
+Not built yet: WhatsApp / Signal messages. That's a later phase; the API reports `features.messaging: false`.
+
+## How it is exposed
+
+```
+Light Phone ──HTTPS──▶ Tailscale Funnel (Jupiter :10000)
+                         └▶ 127.0.0.1:8099 ─▶ light-edge (Caddy, profile "light")
+                                               └▶ orchestrator:8888 over light-edge-net
+                                                    /light/v1/* only, LIGHT_TOKEN only
+orchestrator ──empty POST──▶ Light's UnifiedPush gateway ──▶ phone wakes, GET /light/v1/sync
+```
+
+This is the only part of Brain Gateway meant to be reachable from the internet. Everything else stays tailnet-only. Five layers keep it narrow:
+
+1. **Funnel** publishes one port (10000). Funnel only allows 443, 8443 and 10000, and on Jupiter the other two are tailnet-only Tailscale Serve ports: 443 is the dashboard, 8443 is the whole orchestrator API. **Never funnel 443 or 8443.**
+2. **Caddy** (`deploy/light-edge/Caddyfile`):
+   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The one exception to 16 KB is `POST /light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip). The orchestrator holds that path to `light_voice.max_body()`, gives every other path, method or spelling 16 KB, and refuses any `/light/` request that carries `Transfer-Encoding` (411), so every body has a checked length;
+   - has header/body/idle timeouts and no access log;
+   - runs read-only with `cap_drop: ALL` and pids/memory/CPU limits.
+3. **Edge confinement** (`orchestrator/light_auth.py`, checked first in `BearerAuthMiddleware`):
+   - A request "came through the proxy" if it arrived on the orchestrator's own light-edge-net address (`LIGHT_EDGE_ADDRESS`) or its peer is in `LIGHT_EDGE_SUBNET`.
+   - Such a request reaches `/light/v1/*` and nothing else. Everything else is a 404: `/health`, `/api/*` (even with a valid API_TOKEN, including `/api/light/*`), speaker audio, reminder taps.
+   - `light-edge-net` is internal with `gateway_mode_ipv4: isolated`. Its only members are Caddy and the orchestrator.
+   - At startup the orchestrator checks that it holds `LIGHT_EDGE_ADDRESS`. If not, it turns the bridge off with an ERROR (alert `LightBridgeOff`).
+4. **Scoped token:**
+   - `/light/*` accepts `LIGHT_TOKEN` (and `LIGHT_PREVIOUS_TOKEN` during a rotation) and nothing else. API_TOKEN opens nothing under `/light/`; LIGHT_TOKEN opens nothing outside it.
+   - The token is checked first, so a valid token is never locked out.
+   - After more than 20 bad tokens in a minute, further bad tokens get 429 for 15 minutes without being counted again (alert `LightAuthLockout`).
+   - A valid token gets 120 requests a minute per phone. Edge traffic skips the per-IP limiter, which would otherwise put the phone and every internet caller in one bucket.
+5. **Owner approval:**
+   - A new phone (a new `X-Light-Device` id) is approved only inside a pairing window. `scripts/light_pair.py` opens the window just before it shows the QR, and the window closes after the first approval.
+   - The script then prints the approved phone's id: compare it with the id the tool shows.
+   - Outside a window the phone waits as pending (every route answers 409 `not_approved`) and can't unpair itself. The dashboard inbox gets a "A new Light Phone wants to pair" card, at most one an hour.
+   - A second new phone arriving right after a window was used gets a loud card: one of the two isn't yours.
+   - Limits against churn: at most 3 new device ids an hour, at most 2 pending, at most 8 devices. Each tool on the phone (Jess, Shopping, …) pairs as its own device.
+   - No window can be opened while `LIGHT_PREVIOUS_TOKEN` is set, so the old token can't race a re-pair.
+   - So a leaked LIGHT_TOKEN alone opens nothing.
+
+What an approved phone can do:
+- **Chat** goes through `/v1/chat/completions` (`light_chat.py`), the same relay as Telegram. So the phone has **full Jess**, behind the same `ha_intent` / `tool_intent` / `ha_guard` gates as every other channel.
+- **Shortcuts** can only run entries from `LIGHT_SHORTCUTS_PATH`, each checked by `ha_guard`.
+- **Tool devices** (Shopping, …) get the same whole `/light/v1` surface as Jess. Nothing confines a device to its own tool's routes yet.
+- **Inbox cards** resolve through `reminder_actions` (`via="light"`).
+- The self-audit digest (an ops report built from logs) stays off the phone.
+
+## Push
+
+LightOS gives each tool a UnifiedPush endpoint. When a new inbox card appears (`inbox.notify`), or a chat reply misses its request (that phone only), the orchestrator POSTs to that endpoint (`light_push.py`):
+- The POST has an **empty body and no Content-Type**. Light's gateway drops payloads and has refused Content-Type (light-sdk #243).
+- The phone wakes and fetches `GET /light/v1/sync`. So no reminder or reply text ever passes through Light's servers.
+- Endpoints must be https on a host in `LIGHT_PUSH_ALLOWED_HOSTS`, checked by the same guard as Web Push: no userinfo, no other port, both URL parsers agree on the host, redirects refused. Prefer exact hosts to `.suffix` entries.
+- An endpoint that isn't allowed doesn't stop pairing. The phone registers without push (`push_error` in the answer) and polls instead.
+- Wakes are debounced per phone: a burst sends one wake, plus one trailing wake. The trailing wake is re-checked against the phone's current endpoint before it is sent.
+- A 404/410 drops the endpoint (`push_state=gone`), but only if it's still the endpoint the wake went to.
+
+The phone's banner (LightOS shows one notification per tool) follows Web Push's lock-screen rule (`webpush_manager.lock_screen_text`):
+- briefings and medication nudges never show their text;
+- `LIGHT_SHOW_TEXT=false` makes every banner generic;
+- a chat reply's banner reads "Jess replied".
+
+Reminder delivery counts the phone as reached only when all of these hold (`light_push.has_reachable_device`):
+- the phone is approved;
+- it has a push endpoint;
+- it synced within the last 2 hours;
+- its last wake didn't fail.
+
+Otherwise the reminder retries like any undelivered one.
+
+## Setup on Jupiter
+
+1. **Token.** Generate one with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` and put it in `.env`:
+   ```
+   LIGHT_ENABLED=true
+   LIGHT_TOKEN=<token>
+   ```
+   The validator turns the bridge off (one ERROR line ending `Light Phone bridge OFF.`, alert `LightBridgeOff`) if the token is shorter than 32 characters, equals another secret (API_TOKEN, the webhook / ntfy / model keys…), or `LIGHT_EDGE_*` don't parse.
+2. **Push host.** Until push works, the phone polls every 15 minutes.
+   - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
+   - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
+3. **Shortcuts** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring.
+4. **Edge.** Add `light` to `COMPOSE_PROFILES` in `.env`, then:
+   ```
+   docker compose --profile light up -d light-edge
+   docker compose up -d --force-recreate orchestrator
+   ```
+   The recreate is what makes the orchestrator read the new `.env`. A plain `up -d orchestrator` does nothing here: `LIGHT_ENABLED`, `LIGHT_TOKEN` and the other app settings come from the mounted `/app/.env`, not the compose file, so compose sees no change. The deploy that shipped the bridge already joined the orchestrator to `light-edge-net`.
+
+   CI never starts or recreates `light-edge`. After a change to the Caddyfile or the image pin, run:
+   ```
+   docker compose --profile light up -d --no-deps --force-recreate light-edge
+   ```
+5. **Funnel.** The tailnet policy must give Jupiter the `funnel` node attribute. Then:
+   ```
+   sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8099
+   ```
+   Check with `tailscale funnel status`: only `:10000` may show "Funnel on". Never use 443 or 8443.
+6. **Check from outside the tailnet** (phone on cellular, or any non-tailnet machine):
+   ```
+   curl -s https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status \
+     -H "Authorization: Bearer $LIGHT_TOKEN" -H "X-Light-Device: 00000000-0000-4000-8000-000000000000"
+   ```
+   - That should answer `409 not_registered`, which proves the token worked.
+   - The same URL without the token: 401.
+   - `/health`, `/api/inbox`, `/api/light/devices`, `/v1/models`: 404.
+   - API_TOKEN on `/light/v1/status`: 401.
+7. **Pair the phone** (opens a 10-minute window, then prints the QR into the renderer):
+   ```
+   python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 | qrencode -t ansiutf8
+   ```
+   Scan it with the tool, then clear the terminal. The script refuses to print the token straight to a terminal.
+   - **One run per tool.** The window closes after the first approval, so pair Jess, then run the script again for Shopping, and so on. The script prints the approved device's id and name (`<model> - Shopping`): check the id against the one the tool shows.
+   - If a "Two Light Phones tried to pair at once" card names two of your own tools (a second tool scanned the same QR), `--approve` the second one rather than rotating the token.
+   - **The QR is the token.** Run this in your own terminal on Jupiter. Where output is captured (an AI agent's shell, `ssh host '…'` without `-t`, `> file`, `| tee`, tmux/`script` logging), a text QR would land in that transcript or log. There, render a PNG instead, never print or view it in the capture, open it in an image viewer, and delete it afterwards. Keep it private and out of synced folders: `(umask 077; python3 scripts/light_pair.py --url … | qrencode -t PNG -o qr.png)`. A plain `> qr.png` would be readable by everyone on the box.
+   - Keep the script directly on the left of the pipe, and don't merge stderr into it (`2>&1`). If the pipe to `qrencode` sits outside a subshell or a `{ }` group around the script, that wrapper keeps the pipe open until the script exits, so the QR only appears after the window has closed. If that happens, put `head -n 1 |` before `qrencode`.
+
+Manage phones with:
+```
+python3 scripts/light_pair.py --list
+python3 scripts/light_pair.py --approve <id8>
+python3 scripts/light_pair.py --remove <id8>
+```
+- `--approve` is for a phone that registered outside a window.
+- `--remove` frees a slot (8 devices, 2 pending max).
+- An approved tool can also unpair itself (`DELETE /light/v1/device`).
+
+Optional hardening, to keep Caddy from opening connections anywhere (it only needs to answer Funnel, and it reaches the orchestrator over `light-edge-net`):
+```
+sudo iptables -I DOCKER-USER -i br-jesslightin -j DROP
+sudo iptables -I DOCKER-USER -i br-jesslightin -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+```
+These rules don't survive a reboot unless you save them.
+
+## Rotating the token / losing the phone
+
+1. Set `LIGHT_PREVIOUS_TOKEN=<old>` and `LIGHT_TOKEN=<new>`.
+2. Run `docker compose up -d --force-recreate orchestrator`. A startup WARNING says the old token still works.
+3. Re-pair the phone with `python3 scripts/light_pair.py --url … --no-window | qrencode -t ansiutf8`. It's already approved, so it needs no window, and no window can be opened while the previous token is set. Re-pair **every tool** (Jess, Shopping, …): a tool left on the old token gets 401s once the previous token is cleared, and while Jess keeps calling no alert notices.
+4. Clear `LIGHT_PREVIOUS_TOKEN` and recreate again.
+
+For a lost phone:
+- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works. Remove **every row the phone owns**: `--list` shows one per tool (`<model> - Shopping`, …).
+- Set a new `LIGHT_TOKEN` with no previous token, then run `docker compose up -d --force-recreate orchestrator`, so a finder can't re-pair either. Until the recreate, the old token still works.
+
+To cut everything off at once:
+- **Right away:** `sudo tailscale funnel --https=10000 off`. Nothing from the internet reaches the bridge after that, though a tailnet or LAN caller with the token still can until the step below.
+- **To turn the bridge off:** set `LIGHT_ENABLED=false`, then run `docker compose up -d --force-recreate orchestrator`. Editing `.env` alone changes nothing: the orchestrator reads it once at start.
+
+## API
+
+Request and response shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
+
+## Today
+
+`GET /light/v1/today?days=1|2` is the same merged read as the dashboard and `check_calendar` (`calendar_sources`): home CalDAV plus the work calendar the iPhone pushes.
+- `unavailable` names a source that couldn't be read, so a missing work calendar is never shown as a clear day. `work_synced_minutes` is the age of the iPhone's last work push; the phone warns past 12 h.
+- Complete answers are cached 60 s (a Radicale read costs ~2 s). Titles and locations go to the approved phone as they are (`LIGHT_SHOW_TEXT` only shapes banners and the phone's own alerts).
+- The phone schedules its own LightOS alerts 10 minutes before every timed event in the next 36 h and re-plans them after every sync. They fire without push, turn the screen on and come back until DISMISS.
+- **Work freshness:** the work calendar reaches Jupiter only when the iPhone's Shortcut runs, which today means opening Calendar on the iPhone (iOS skipped the earlier time-of-day automation while the phone was locked: `docs/CALENDAR.md` → Work calendar: iPhone Shortcut). With the iPhone left at home, work events are as old as the last time someone opened Calendar there; the phone's "synced X ago" line says how old.
+
+## Voice
+
+Tap to talk on the phone; the phone detects silence, uploads the clip, and plays Jess's answer as it's synthesized (`light_voice.py`, its docstring is the spec):
+1. `POST /voice/turn`: a 16 kHz (or 8 kHz) mono 16-bit WAV, ≤ `LIGHT_VOICE_MAX_SECONDS`, with `X-Client-Msg-Id` → 202 + job id. A retry with the same id gets the same job, before the body is read; a second turn while one runs gets 429 `busy`, also before the read.
+2. **transcribing**: only a rebuilt PCM WAV (fresh header + the parsed samples) goes to STT on Helios, never the upload (ffmpeg probes its input). STT down and `HELIOS_WAKE_ENABLED` → wake (stage **waking**), wait up to `LIGHT_VOICE_STT_WAIT_SECONDS`.
+3. **thinking**: a normal Light chat turn (`light_chat.start_turn(voice=True)`): same history, limits and brain-wake retry. The relay marks it with `X-Jess-Voice-Relay` (a per-process token), so the chat route runs it as a spoken turn (`is_voice`: short replies, the voice tool set). It does **not** count as voice in the house: announcements keep playing.
+4. **speaking**: the reply is made speakable and synthesized sentence-chunk by chunk on Jupiter; each segment is served as soon as it's ready, with a 0-255 loudness envelope (50 fps) that drives the phone's KITT bars.
+- `POST /voice/speak {chat_job_id}` speaks a reply the phone already has ("Hear it"). The phone never sends text to the TTS.
+- Jobs are RAM only: 10 min, ≤ 20, ≤ 32 MB of speech, 1 running and 6 a minute per phone. If the phone stops polling, the reply still arrives as a chat reply in `/sync`.
+- Failures end the job with `stt_down`, `tts_down`, `brain_error`, `busy` or `rate_limited` and a short message for the phone. One `[LIGHT] Voice job <id8> … ended <result> (<reason>)` line per job.
+- A cold Helios wake makes the first voice turn take ~2-3 minutes (STT ~2 min after the plug, the brain ~30 s later).
+
+## Chat behaviour
+
+- A turn is a RAM job.
+  - Answered within `LIGHT_CHAT_SYNC_SECONDS` → 200 with the reply.
+  - Otherwise → 202 with a `job_id`. The reply then arrives with a wake + `/sync`, or by polling `/chat/jobs/{id}`.
+- `/sync` keeps returning a reply until the phone acks it (`?ack=<job ids>`), so a response lost on a flaky connection isn't a lost reply.
+- A retried request with the same `client_msg_id` never runs twice. If the retry gets a 202, the reply still wakes the phone.
+- When Helios is asleep and the chat route says it dispatched a wake, the job waits for the brain (up to `LIGHT_CHAT_WAKE_WAIT_SECONDS`) and re-sends once.
+  - With wake off, or if the wake wasn't dispatched, the asleep reply is the answer.
+  - A wake from the phone leaves Helios on, like every chat wake: sleep is manual.
+- History is a RAM-only rolling window per phone (`LIGHT_CHAT_HISTORY_TURNS`), like Telegram.
+  - `POST /chat/new` or a restart clears it.
+  - A restart drops unfinished jobs; the shutdown log says how many.
+- Limits per phone: 10 turns a minute, at most 2 turns queued or running, at most `LIGHT_CHAT_MAX_CHARS` per message.
+
+## Tools
+
+Each single-purpose tool is its own app in jess-light (its README has the build and sideload steps), with its own `routes_light_<tool>.py`. They answer instantly with no LLM, so they work while Helios sleeps. They have no push and no background sync: they call Jupiter only while on screen, and re-register when opened (after an update, every 6 h, and until approved), so `features` reach them.
+
+- **Shopping** (`routes_light_shopping.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same lists as the dashboard's `/shopping` and the `shopping_list` tool.
+  - Ticked items stay visible for 12 h, so a mis-tap in the shop can be undone.
+  - An add that's already on the list (open, same name) answers the existing row.
+  - A retried add with the same `client_msg_id` gets the first answer.
+  - Caps for adds from the phone only: 150 open items a list, 20 lists, 2000 rows in the table (ticked rows count until cleared: Clear on the phone or the dashboard). `list_full` means one of those was hit.
+
+## Monitoring
+
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`.
+
+Alerts:
+- `LightPushFailing`: no successful wake in 6 h while wakes fail.
+- `LightAuthLockout`: bad tokens hammering `/light/v1`.
+- `LightPhoneSilent`: no approved phone (push or not) has called in 12 h+, so Funnel or the edge may be down, or the token was rotated without re-pairing. 12 h leaves room for a phone switched off overnight; once a day while it lasts.
+- `LightBridgeOff`: `.env` has `LIGHT_ENABLED=true` but the orchestrator turned the bridge off at startup (a refused Light setting, not on light-edge-net, or an init failure), so the phone gets 404 everywhere and `LightPhoneSilent` can't fire. `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` names the cause (Loki keeps it longer: `{container="brain-orchestrator"} |= "bridge OFF"`); fix it, then recreate the orchestrator. Once a day while it lasts.
+
+Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge; Grafana: the "Light Phone" row of the "Brain Gateway" dashboard. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
+
+Caddy logs only to `docker logs light-edge`.
+
+## Known limits
+
+- **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
+- **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat. That includes every tool device.
+- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
+- **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
+- **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
+- **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.

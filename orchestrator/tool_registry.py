@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Dict, List
 
 from orchestrator.metrics import TOOL_CALL_COUNT, TOOL_CALL_ERRORS, TOOL_CALL_LATENCY
+from orchestrator.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,11 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
         else:
             result = handler(arguments)
         return result
+    # The log lines carry the exception's type only, never str(e): a handler's
+    # error text can quote the model's arguments or the user's words (e.g.
+    # list.index("<user word>") -> "'<user word>' is not in list"). The full
+    # text still goes back to the model, which needs it to correct its call;
+    # that is a tool result, not a log line.
     except TransientError as e:
         TOOL_CALL_ERRORS.labels(tool=tool_name).inc()
         svc = e.service if isinstance(e, ExternalServiceError) else "unknown"
@@ -97,19 +103,19 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> str:
             "[TOOL] Transient error in %s (%s): %s",
             tool_name,
             svc,
-            e,
+            type(e).__name__,
             extra={"component": "tool", "tool_name": tool_name, "error_type": "transient"},
         )
-        return f"Service temporarily unavailable: {e}"
+        return f"Service temporarily unavailable: {redact_secrets(str(e))}"
     except Exception as e:
         TOOL_CALL_ERRORS.labels(tool=tool_name).inc()
         logger.error(
             "[TOOL] Error executing %s: %s",
             tool_name,
-            e,
+            type(e).__name__,
             extra={"component": "tool", "tool_name": tool_name, "error_type": type(e).__name__},
         )
-        return f"Error executing {tool_name}: {e}"
+        return f"Error executing {tool_name}: {redact_secrets(str(e))}"
     finally:
         TOOL_CALL_LATENCY.labels(tool=tool_name).observe(time.time() - _t0)
 

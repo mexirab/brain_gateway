@@ -45,7 +45,7 @@ Structured JSON logging via `log_config.configure_logging()` — called in `orch
 
 Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to the LLM and a Pushover digest; its investigator can read any Loki line from the last 24 h and, with `SELF_AUDIT_CLAUDE_API_KEY` set, sends them to Anthropic's API — anything logged is effectively copied off the log store. At **any** level, DEBUG included:
 
-- Secrets: API keys, HA tokens, Google OAuth tokens, calendar `htmlLink`s
+- Secrets: API keys, HA tokens, Google OAuth tokens, calendar `htmlLink`s. An httpx error after a request that carried one can quote it (`Illegal header value b'Bearer <token> '`): log and return `log_config.exc_brief(e)` (the class, plus an HTTP status) and `log_config.exc_where(e)` for where it was raised, never `str(e)` or `exc_info`. `redaction.RedactSecretsFilter` (root handler, uvicorn's handler, `log_ring`) scrubs configured secrets and URL `user:pass@` from every line and traceback: a backstop, not a licence to log `str(e)`. A failed HA `call_service`: log `ExecutionResult.reason`, never `.message` (it can carry HA's error body)
 - User/personal content:
   - chat/voice message text, conversation history, raw model output
   - search/memory/RAG/web/Gmail queries, RAG document bodies, email subjects
@@ -60,6 +60,7 @@ Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to th
   - mode-router distress tags (mental-state data — log a count)
 - Query strings on HTTP access logs (`log_config.StripQueryStringFilter` on `uvicorn.access` drops them — they carried `?search=`/`?query=` text)
 - `/api/audio/` clip/stream names (tokenless route: the name is the only secret and the clip is a spoken reply; the same filter logs `/api/audio/…`)
+- Exception text (`str(e)`, or the traceback `exc_info=True` adds, whose last line repeats it) from code that handled user input or tool args: `list.index(<word>)` puts the word in the message. Log `type(e).__name__` (`tool_registry.execute_tool` does, and `test_execute_tool_logs_error_type_not_error_text` pins it; the AST guard doesn't check exception variables)
 
 **Log instead:** `len()`, ids (`reminder_id`, Google event id, Gmail message id, `quest_id`, task id), categories, counts, dict keys. For unparseable model output, log the parser error + `log_config.content_shape(text)` (content-free: code-fence / think-block / tool-call-block / json-like / text).
 

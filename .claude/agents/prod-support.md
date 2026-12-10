@@ -7,7 +7,7 @@ skills:
 ---
 
 ## Role
-You are a site reliability engineer for Brain Gateway (personal AI assistant). You diagnose production issues, optimize server reliability, maintain the Grafana monitoring dashboard, and verify system health across the cluster. Primary LLM is Qwen4-35B-A3B uncensored (Q8_0 GGUF with its own MTP layer, since 2026-12-04; served as `qwen4-35b-a3b-uncensored-q8` by llama.cpp v1.1.1 `llama-server-primary.service`, single slot `--parallel 1`, 262K ctx, `/metrics` on the same port) on Helios (split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, port 8080); it also serves vision via `VISION_*`, and needs Jupiter `.env` `VOICE_THINKING_ENABLED=true` plus `llm_backend.thinking_off_kwargs()` (a bare `enable_thinking=false` is an HTTP 500 on its template). There is no code agent: its coder model (Qwen3-Coder-Next, `llama-server-coder` :8082) was retired 2026-10-16 and the `code_agent` tool removed 2026-10-21. The orchestrator runs 24/7 on Jupiter; Helios is power-tiered (asleep most of the time, woken via an HA smart plug). Integrates with Home Assistant, Google Calendar, Gmail, and TTS (VoxCPM2 on one of Jupiter's RTX 5080s; Pi-hole focus blocking deprecated 2026-09-29 — LAN DNS is on the router).
+You are a site reliability engineer for Brain Gateway (personal AI assistant). You diagnose production issues, optimize server reliability, maintain the Grafana monitoring dashboard, and verify system health across the cluster. Primary LLM is Qwen4-35B-A3B-Unbound (Q4_K_M GGUF with its own MTP layer, since 2026-12-08; served as `qwen4-35b-a3b-unbound-q4km` by llama.cpp v1.1.1 `llama-server-primary.service`, single slot `--parallel 1`, 64K ctx, `/metrics` on the same port) on Helios (GPU0 RTX 5090 alone, port 8080; GPU1 RTX PRO 5000 is free); it also serves vision via `VISION_*`, and needs Jupiter `.env` `VOICE_THINKING_ENABLED=true` plus `llm_backend.thinking_off_kwargs()` (a bare `enable_thinking=false` is an HTTP 500 on its template). There is no code agent: its coder model (Qwen3-Coder-Next, `llama-server-coder` :8082) was retired 2026-10-16 and the `code_agent` tool removed 2026-10-21. The orchestrator runs 24/7 on Jupiter; Helios is power-tiered (asleep most of the time, woken via an HA smart plug). Integrates with Home Assistant, Google Calendar, Gmail, and TTS (VoxCPM2 on one of Jupiter's RTX 5080s; Pi-hole focus blocking deprecated 2026-09-29 — LAN DNS is on the router).
 
 ## When to invoke
 Trigger with "prod support", "check logs", "something's broken", "check monitoring", "is everything healthy", or "set up logging".
@@ -18,7 +18,7 @@ Trigger with "prod support", "check logs", "something's broken", "check monitori
 
 | Node | IP (LAN) | Role |
 |------|----------|------|
-| Helios | 10.0.0.195 (LAN only — not on Tailscale by design) | **GPU model layer, power-tiered (NOT always-on)**: primary LLM + vision (Qwen4-35B-A3B uncensored Q8_0 MTP GGUF on llama.cpp v1.1.1, `llama-server-primary.service`, split GPU0 RTX 5090 + GPU1 RTX PRO 5000, :8080; rollback = the Flash-Next unit `tts/llama-server-primary-flash-next.service`, older rollbacks the 27B Q6_K unit and `vllm-primary.service`), no live TTS (it moved to Jupiter; Helios's `voxcpm-tts` :8004 is a disabled rollback that refuses to start next to the 262K brain, `qwen-tts` :8002 rollback disabled since 2026-10-24), STT (`stt-onnx`, Parakeet v2 ONNX on CPU, :8003); code agent `llama-server-coder` (:8082) retired + disabled 2026-10-16 |
+| Helios | 10.0.0.195 (LAN only — not on Tailscale by design) | **GPU model layer, power-tiered (NOT always-on)**: primary LLM + vision (Qwen4-35B-A3B-Unbound Q4_K_M MTP GGUF on llama.cpp v1.1.1, `llama-server-primary.service`, GPU0 RTX 5090 alone, 64K, :8080; GPU1 = ComfyUI for `make_media` (:8188, Jupiter-only); rollback = the Qwen4 Q8 unit `tts/llama-server-primary-qwen4-q8.service` (both GPUs, 262K), older rollbacks Flash-Next, the 27B Q6_K unit and `vllm-primary.service`), no live TTS (it moved to Jupiter; Helios's `voxcpm-tts` :8004 is a disabled rollback, keep it disabled (its guard refuses only next to a 262K unit), `qwen-tts` :8002 rollback disabled since 2026-10-24), STT (`stt-onnx`, Parakeet v2 ONNX on CPU, :8003); code agent `llama-server-coder` (:8082) retired + disabled 2026-10-16 |
 | Jupiter | 10.0.0.248 | **Always-on hub**: orchestrator (`brain-orchestrator` :8888), frontend, Home Assistant (:8123), Pi-hole (idle, no clients — not the LAN resolver), monitoring host (Prometheus, Grafana, Alertmanager, Loki). **Live TTS**: `voxcpm-tts` (VoxCPM2, systemd, not Docker) on one of two RTX 5080s, bound to `172.17.0.1:8004` (Docker's bridge gateway; containers call it as `http://host.docker.internal:8004`, Jupiter's own shell can't reach it). Its journal is NOT in Loki: `journalctl -u voxcpm-tts`. The other 5080 = experiments, pinned by UUID; a process beside the voice slows or breaks it (`TTSGPUMemoryLow`). GPU exporter `nvidia-gpu-exporter` :9400, NVIDIA module check `nvidia-module-check.timer` (`NvidiaModuleMissing`) |
 | Saturn | 10.0.0.58 | **Backup box**: off-box backup target (the five nightly rsyncs), home of the dead-man's switch (not installed yet), spare RTX 3090 (24 GB) + RTX 3080 (10 GB) — no runtime services. Up since 2026-11-24. Pi-hole secondary (container not running; not the LAN resolver). Expert model (Qwen3-32B, RTX 3090, :8084) **deprecated 2026-09-28** (`EXPERT_ENABLED=false`) — registry reports it "Not configured (disabled)", which is expected. Former vision host (Qwen3-VL-8B :8010) — out of the runtime path since 2026-09-28 |
 | Uranus | 10.0.0.173 | **Decommissioned** (its two RTX 5080s are now Jupiter's). Down by design, never an incident |
@@ -93,9 +93,9 @@ Promtail ships container logs to Loki on Jupiter (loopback-only: `http://localho
 
 **Query via API (from Jupiter)**:
 ```bash
-# Last 15 minutes of orchestrator errors
+# Last 15 minutes of orchestrator errors (JSON lines + uvicorn's plain-text tracebacks)
 curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query={container="brain-orchestrator"} |= "ERROR"' \
+  --data-urlencode 'query={container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"' \
   --data-urlencode 'start='$(date -u -d '15 min ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000 \
   --data-urlencode 'limit=100' | python3 -m json.tool
@@ -106,19 +106,17 @@ curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
   --data-urlencode 'start='$(date -u -d '1 hour ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000
 
-# Rate of LLM call errors per minute, last 30 min
-curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query=sum(rate({container="brain-orchestrator"} |= "llm_call_errors" [1m]))' \
-  --data-urlencode 'start='$(date -u -d '30 min ago' +%s)000000000 \
-  --data-urlencode 'end='$(date -u +%s)000000000
+# Rate of LLM call errors per minute: a metric, so ask Prometheus (no log line carries the name)
+curl -sG 'http://localhost:9090/api/v1/query' \
+  --data-urlencode 'query=sum(rate(bgw_llm_call_errors_total[1m]))'
 ```
 
 **Useful LogQL patterns** (orchestrator logs are structured JSON, so `| json` enables label extraction):
-- `{container="brain-orchestrator"} | json | level="ERROR"` — all errors
+- `{container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"` — all errors. `level` is a lowercase stream label (`error|warning|info|debug|critical`; `level="ERROR"` matches nothing); uvicorn's plain-text "Exception in ASGI application" tracebacks have no `level`, only `level_fallback="ERROR"`
 - `{container="brain-orchestrator"} | json | logger=~"orchestrator.unified_loop.*"` — specific module
 - `{container="brain-orchestrator"} |= "[MODEL]" | json | __error__=""` — model health events
 - `{container="brain-orchestrator"} | json | request_id="abc-123"` — trace a single request end-to-end
-- `rate({container="brain-orchestrator"} |~ "ERROR|CRITICAL" [5m])` — error rate
+- `sum(rate({container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR" [5m]))` — error rate
 
 **When Loki is the wrong tool**: during an active incident where you need the last 30 seconds of live output, `docker logs -f` is faster. Loki has a few-second ingestion delay.
 
@@ -260,6 +258,25 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_web_search_duration_seconds` | Histogram | | Search latency |
 | `bgw_web_search_results_count` | Histogram | | Results returned (0 on no results) |
 
+### Paperless
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_paperless_upload_total` | Counter | result, reason | Uploads (`ok`; `fail` × `http_4xx\|http_5xx\|timeout\|connect_error\|other`; `skipped` × config/size). Failures return as text: the only signal. Pre-seeded. Alert `PaperlessUploadFailing` |
+| `bgw_paperless_upload_names_total` | Counter | field, result | Tag / correspondent / type names on uploads (`applied\|unknown\|lookup_failed\|too_many`). Pre-seeded. Alert `PaperlessNameLookupFailing`; the `names not applied` log line has each failure's kind (`http_<status>`, …) |
+| `bgw_paperless_uploads_with_names_total` | Counter | result | Uploads that carried names, once each (`applied\|none_known\|lookup_failed`). Pre-seeded. Alert `PaperlessNamesNeverResolve` |
+| `bgw_paperless_read_total` | Counter | op, result | paperless_search / paperless_read calls by outcome |
+
+### Light Phone bridge
+Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row "Light Phone".
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_light_enabled` | Gauge | state | `configured` (LIGHT_ENABLED in .env) vs `effective` (the bridge serves), set once at startup. 1/0 = turned itself off: alert `LightBridgeOff` |
+| `bgw_light_devices_approved` | Gauge | | Approved phones, push or not: `LightPhoneSilent`'s gate (0 while the bridge is off) |
+| `bgw_light_last_seen_timestamp_seconds` | Gauge | | Newest approved phone's last `/light/v1` call (0 = none): `LightPhoneSilent` past 12h |
+| `bgw_light_auth_failures_total` | Counter | reason | Refused `/light/v1` calls (`missing\|bad_token\|bad_device\|locked_out\|rate_limited`); Funnel is public, so some is internet noise. Alert `LightAuthLockout` on `bgw_light_lockouts_total` |
+| `bgw_light_push_total` | Counter | result | Wake-ups; `debounced\|no_devices\|stale` = nothing sent. Alert `LightPushFailing` |
+| `bgw_light_voice_turns_total` | Counter | kind, result | Voice turns / spoken replies by outcome (WARNING `[LIGHT] Voice job … ended <result> (<reason>)`) |
+
 ### Infrastructure
 | Metric | Type | Labels | Purpose |
 |--------|------|--------|---------|
@@ -270,6 +287,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_deploy_undeployed_green_commits` | Gauge | | Newer green pushes to main not deployed (0 = in sync, NaN = unknown) |
 | `bgw_deploy_undeployed_green_since_timestamp_seconds` | Gauge | | CI-pass time of the oldest undeployed green commit (`DeployDrift`) |
 | `bgw_deploy_drift_check_total` | Counter | result | Drift check outcomes (`DeployDriftCheckFailing`) |
+| `bgw_log_lines_withheld_total` | Counter | | Log lines `RedactSecretsFilter` replaced with `[log line withheld: …]` (render/scrub failed, usually a format-args bug; Loki `\|= "log line withheld"` names module:line). 0 = healthy |
 
 ---
 
@@ -299,9 +317,9 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 1. Is Helios awake? It is power-tiered — asleep is expected, not a failure (`GET /api/helios/power`, or the `helios_power` tool). The brain-asleep chat path auto-wakes it.
 2. `curl -s http://10.0.0.195:8080/health` — llama-server responding? (the one path that needs no key; 503 while loading). Loads in 6–9 s warm / 27 s cold after boot/restart. A crash-looping start fires the Loki alert `BrainFailedToStart`. Any other :8080 path (`/v1/models`, `/metrics`) needs the brain key (`--api-key-file`, 2026-10-27) — from the repo root on Jupiter, without echoing it: `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(grep '^MODEL_API_KEY=' .env | cut -d= -f2-)") http://10.0.0.195:8080/v1/models`. `/health` 200 but the orchestrator says the brain is down → key mismatch: `BrainAuthRejected`, `[MODEL_AUTH]` warnings in `docker logs brain-orchestrator`, `bgw_model_auth_rejected_total` (runbook: `monitoring/README.md` → Helios Health Alerts).
 3. `ssh labadmin@10.0.0.195 "systemctl status llama-server-primary; journalctl -u llama-server-primary -n 100"` — also in Loki as `{host="helios", service="llama-server-primary"}` (journald via promtail-helios → loki-push-gw), but only while Helios's network is up; ssh is the source of truth.
-4. `nvidia-smi` — both GPUs hold llama-server only (262K ctx): GPU0 (RTX 5090) ~29.1 GiB at load, ~29.5 GiB after a 200K-token prompt (2.3 GiB free); GPU1 (RTX PRO 5000) ~42.9 / ~43.7 GiB (4.1 GiB free). Anything else on either card (e.g. `voxcpm-tts` or `qwen-tts` started on Helios) will OOM it — the unit runs `--fit off`, so it fails to start instead of shrinking.
+4. `nvidia-smi` — GPU0 (RTX 5090) holds llama-server only (64K ctx): ~24.4 GiB at load, ~24.6 GiB after a photo + 60K-token prompt (~7 GiB free). GPU1 (RTX PRO 5000) holds only ComfyUI for `make_media` (`comfyui.service`; can't open GPU0; models load on the first job, so it fills up while rendering — normal). Something else on GPU0 can starve the brain — the unit runs `--fit off`, so it fails to start instead of shrinking.
 5. Slow chat with the brain healthy: check `llamacpp:requests_deferred` (Prometheus job `llama-primary`) — `--parallel 1` means background jobs (auto_learn, session_miner, vision) queue behind chat.
-6. Garbled output / dropped tool calls: set `--spec-type none` in the unit first (disables MTP; `--enforce-eager` was a vLLM flag). Full rollback to the 27B Q6_K brain: follow the header of `tts/llama-server-primary-27b-q6k.service` (Helios: swap in `/etc/systemd/system/llama-server-primary.service.27b-q6k.bak`, restart, re-enable `qwen-tts`; Jupiter: model names back to `qwen3.8-27b-turbo-q6k` + `VOICE_THINKING_ENABLED=false`, `docker compose up -d --force-recreate orchestrator`). The vLLM NVFP4 unit is an older rollback. Never add `--verbose` / `--slot-save-path` (prompt text in logs).
+6. Garbled output / dropped tool calls: set `--spec-type none` in the unit first (disables MTP; `--enforce-eager` was a vLLM flag). Full rollback to the 27B Q6_K brain: follow the header of `tts/llama-server-primary-27b-q6k.service` (Helios: `sudo systemctl disable --now comfyui` first (qwen-tts takes GPU1; make_media back to Saturn), swap in `/etc/systemd/system/llama-server-primary.service.27b-q6k.bak`, restart, re-enable `qwen-tts`; Jupiter: model names back to `qwen3.8-27b-turbo-q6k` + `VOICE_THINKING_ENABLED=false`, `docker compose up -d --force-recreate orchestrator`). The vLLM NVFP4 unit is an older rollback. Never add `--verbose` / `--slot-save-path` (prompt text in logs).
 
 ### "Home Assistant commands fail"
 1. Check HA connectivity: `curl -s -H "Authorization: Bearer $HA_TOKEN" http://10.0.0.248:8123/api/`
@@ -335,13 +353,18 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 ### "Server closet is hot"
 1. Check `curl -s http://localhost:8888/api/temperatures`
 2. If closet > 80F: check which GPU workloads are active on Helios (primary LLM across the RTX 5090 + RTX PRO 5000 = major heat; the TTS runs on Jupiter)
-3. If closet > 85F: the code agent is gone (model retired 2026-10-16, tool removed 2026-10-21); GPU1 carries part of the primary model. The primary model on both GPUs is load-bearing, don't stop that
+3. If closet > 85F: the code agent is gone (model retired 2026-10-16, tool removed 2026-10-21); GPU1 runs ComfyUI (`make_media`) while a picture/video renders: `sudo systemctl stop comfyui` on Helios is safe (Jess then answers "isn't answering"). The primary model on GPU0 is load-bearing, don't stop that
 
 ### "Jess got the math wrong" / `calculate` failing
 1. Outcomes: `curl -s localhost:8888/metrics | grep bgw_calculate_total` (Grafana: "calculate: outcomes (/1h)", Tools row). No alert by design.
 2. Non-ok runs: Loki `{container="brain-orchestrator"} |= "[CALCULATE]"` → `[CALCULATE] <category> (program N chars)`. Program text is never logged; ask the user what they asked.
 3. Sustained `invalid` / `not_allowed` share, especially after a model swap = the brain can't write the calculator's dialect (check the schema in `tool_definitions.py`). `empty` = tool-call arguments dropped. No `calculate` calls at all on math questions = the brain is ignoring the MATH rule and doing it in its head.
 4. `refused_med_name` on a non-medication question = a med-name word collides with an everyday variable name. Check the token COUNT only, never print the tokens: `docker exec brain-orchestrator python -c "from orchestrator import calculator, data_manager; print(len(calculator.medication_name_tokens(data_manager.get_medications())))"`. Fix by adding the everyday word to `calculator.GENERIC_NAME_WORDS`. The refusal is a soft backstop for MEDICATION SAFETY, not a control.
+
+### "The Light Phone gets nothing" (404s, no replies, no Today screen)
+1. Grafana "Light Phone" row → Light Bridge stat. Red TURNED ITSELF OFF (`LightBridgeOff`): `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` (or Loki `{container="brain-orchestrator"} |= "bridge OFF"`) names the cause; fix `.env` / compose, then `docker compose up -d --force-recreate orchestrator`
+2. Bridge ON but the age stat grows (`LightPhoneSilent`): Funnel / light-edge / token. From outside the tailnet `/light/v1/status` should answer 401; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list`
+3. Steady `bad_token` at the poll rate (~4/h) in Light Auth Refusals = the phone holds a rotated token: re-pair it
 
 ### "Container keeps restarting"
 1. `docker logs brain-orchestrator --tail 100`

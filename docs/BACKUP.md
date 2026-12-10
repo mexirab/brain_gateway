@@ -28,6 +28,12 @@ worth keeping in 30 rotated archives on two machines (see `docs/PANTRY.md`).
 Receipt photos follow the same rule, and committed/discarded receipt scans keep
 only store/date/total in `brain_state.db` — no line-level purchase history
 reaches the backups.
+`generated_media/` (`make_media` pictures and videos, `docs/PICTURES_AND_VIDEOS.md`)
+is excluded: Jess keeps them only `COMFYUI_KEEP_DAYS` (default 7) and the user
+saves the ones worth keeping from the chat card; possibly adult content has no
+place in rotated archives on two machines.
+`generated_music/` (`make_music` songs, `docs/MUSIC.md`) is excluded the same
+way: kept `MUSIC_KEEP_DAYS` (default 7), saved from the chat card.
 `voice_match/` (any directory of that name) is excluded too: the voice-satellite
 voiceprints are biometric and stay on this box, never in rotated archives on two
 machines, and the enrollment clips beside them are raw voice recordings. The
