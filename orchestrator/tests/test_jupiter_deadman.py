@@ -444,10 +444,77 @@ def test_missing_length_refused(server):
     assert app.heartbeats["bad_request"] == 1
 
 
-def test_deeply_nested_body_is_a_bad_request(server):
+def test_deeply_nested_body_is_a_bad_request(server, dm, monkeypatch):
+    # Refused before the parser runs. On Python 3.11 a garbage collection that
+    # starts deep inside json.loads runs finalizers with no recursion headroom,
+    # which pytest reports as unraisable-exception failures (a CI flake).
+    parsed = []
+    monkeypatch.setattr(dm, "_parse_json", lambda body: parsed.append(body) or json.loads(body))
     app, port = server()
     assert _post(port, b"[" * 60000) == 400
     assert app.heartbeats["bad_request"] == 1
+    assert parsed == []
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        pytest.param(json.dumps(WATCHDOG), True, id="watchdog"),
+        pytest.param("[" * 32 + "]" * 32, True, id="at-limit"),
+        pytest.param("[" * 33 + "]" * 33, False, id="over-limit"),
+        pytest.param('{"a":' * 33 + "1" + "}" * 33, False, id="objects-over-limit"),
+        pytest.param('{"a": "' + "[" * 100 + '"}', True, id="brackets-in-string"),
+        pytest.param('["\\"' + "{" * 100 + '"]', True, id="escaped-quote-stays-in-string"),
+        pytest.param('["\\\\",' + "[" * 40 + "]" * 41, False, id="escaped-backslash-ends-string"),
+        pytest.param('["\\n",' + "[" * 33 + "]" * 34, False, id="plain-escape-then-close"),
+        pytest.param("null", True, id="scalar"),
+        pytest.param("]" * 2000 + "[" * 2000, False, id="stray-closers"),
+    ],
+)
+def test_json_nesting_limit(dm, text, ok):
+    assert dm._json_nesting_ok(text) is ok
+    if ok:
+        json.loads(text)  # every accepted case is valid JSON the parser takes
+
+
+@pytest.mark.parametrize(("encoding", "depth"), [("utf-16-le", 30000), ("utf-32-le", 15000)])
+def test_non_utf8_body_never_parsed_deep(server, dm, monkeypatch, encoding, depth):
+    # json.loads on bytes would decode these and recurse 30000 deep; a stray
+    # 0x22 byte inside U+2241 hid the brackets from a byte-level check.
+    raised = []
+
+    def spy(text):
+        try:
+            return json.loads(text)
+        except BaseException as e:
+            raised.append(type(e).__name__)
+            raise
+
+    monkeypatch.setattr(dm, "_parse_json", spy)
+    app, port = server()
+    body = ('["≁",' + "[" * depth).encode(encoding)
+    assert len(body) <= dm.MAX_BODY_BYTES
+    assert _post(port, body) == 400
+    assert app.heartbeats["bad_request"] == 1
+    assert "RecursionError" not in raised
+
+
+def test_parser_recursion_error_is_a_bad_request(server, dm, monkeypatch):
+    def boom(text):
+        raise RecursionError
+
+    monkeypatch.setattr(dm, "_parse_json", boom)
+    app, port = server()
+    assert _post(port, WATCHDOG) == 400
+    assert app.heartbeats["bad_request"] == 1
+
+
+def test_brackets_in_alert_text_still_a_heartbeat(server):
+    body = json.loads(json.dumps(WATCHDOG))
+    body["alerts"][0]["annotations"] = {"description": "[" * 200 + '\\"{' * 50}
+    app, port = server()
+    assert _post(port, body) == 200
+    assert app.heartbeats["ok"] == 1
 
 
 def test_connection_deadline_frees_trickling_slots(server, dm, monkeypatch):

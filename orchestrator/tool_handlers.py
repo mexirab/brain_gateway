@@ -5,6 +5,7 @@ Tool execution handlers: dispatcher + all tool_* functions.
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -221,9 +222,8 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
     if result.success:
         logger.info(f"[HA] Success: {result.message}")
         return result.message
-    else:
-        logger.warning(f"[HA] Failed: {result.message}")
-        return f"Failed: {result.message}"
+    logger.warning("[HA] %s.%s failed: %s", domain, service, result.reason)
+    return result.message if result.message.startswith("Failed:") else f"Failed: {result.message}"
 
 
 def _is_known_wing(wing: str) -> bool:
@@ -705,7 +705,10 @@ MAX_REMINDER_DELIVERY_ATTEMPTS = 2
 # How long a suppressed delivery waits before trying again. DND lasts until
 # the user wakes (so poll slowly); a voice session window is 60s (so retry
 # quickly). Suppression does NOT consume an attempt — it isn't a failure.
-SUPPRESSED_RESCHEDULE_MINUTES = {"dnd_active": 30, "voice_session_active": 2}
+# vacation_mode: unreachable today (deliver_reminder_job checks it with no await
+# before the speaker call); guards a future await in between. The retry a minute
+# later goes phone-only.
+SUPPRESSED_RESCHEDULE_MINUTES = {"dnd_active": 30, "voice_session_active": 2, "vacation_mode": 1}
 
 # An active voice session (the user talking to Jess in the dashboard / HA
 # Assist) only holds back the SPEAKER part of a reminder — the phone push goes
@@ -795,6 +798,25 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
             )
             return False
+
+    from orchestrator import vacation_mode
+
+    if target in ("voice", "both") and vacation_mode.is_on():
+        if shared.DND_ACTIVE:
+            # Sleep mode still holds the whole delivery, as it does when the
+            # speakers are in play (no 3am buzz); the morning briefing lifts it.
+            _reschedule(
+                SUPPRESSED_RESCHEDULE_MINUTES["dnd_active"],
+                attempt,
+                voice_done,
+                phone_done,
+                "suppressed (dnd_active, vacation mode)",
+            )
+            return
+        # The owner is away: the phone carries it, and nothing waits to replay
+        # on the house speakers when they're back (vacation_mode.py).
+        logger.info(f"[REMINDER] {reminder_id} vacation mode — phone only, no speakers")
+        target = "phone"
 
     voice_needed = target in ["voice", "both"]
     phone_needed = target in ["phone", "both"]
@@ -937,8 +959,20 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
                 exc_info=True,
             )
+        # A Light Phone fetches the card after the wake inbox.notify sent; it
+        # counts only while it is approved, pushable and recently seen.
+        light_ok = False
+        try:
+            from orchestrator import light_push
 
-        # ntfy/pushover/telegram/web push are detached fire-and-forget tasks, so their
+            light_ok = await asyncio.to_thread(light_push.has_reachable_device)
+        except Exception as light_err:
+            logger.error(
+                f"[REMINDER] Light Phone reachability check failed for {reminder_id}: {type(light_err).__name__}",
+                extra={"component": "reminder"},
+            )
+
+        # ntfy/pushover/telegram/web push/Light wakes are detached fire-and-forget tasks, so their
         # outcome is unknowable here; count the phone channel as delivered if
         # the HA Companion push succeeded or at least one push channel is
         # enabled and was dispatched. Before this, the HA result was discarded
@@ -949,6 +983,7 @@ async def deliver_reminder_job(
         phone_ok = (
             ha_push_ok
             or webpush_ok
+            or light_ok
             or _settings.ntfy_enabled
             or _settings.pushover_enabled
             or _settings.telegram_enabled
@@ -1088,7 +1123,8 @@ async def tool_set_reminder(reminder_text: str, time_str: str, target: str = "bo
     if target not in ["voice", "phone", "both"]:
         target = "both"
 
-    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) at '{time_str}' via {target}")
+    # Not time_str: free text from a model or a phone can carry more than a time.
+    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) via {target}")
 
     trigger_time, error = parse_time_expression(time_str)
     if error:
@@ -1921,6 +1957,13 @@ async def _reg_sleep_mode(arguments: dict) -> str:
     else:
         state_store.clear_notification_flag("dnd_active")
         logger.info("[DND] Announcements resumed")
+        from orchestrator import vacation_mode
+
+        if vacation_mode.is_on():
+            return (
+                "Sleep mode is off, but vacation mode is still on, so the house speakers stay silent. "
+                "Turn it off in the dashboard: Settings, then Vacation Mode."
+            )
         return "Unmuted! Announcements are back on."
 
 
@@ -2026,6 +2069,12 @@ async def _reg_helios_power(arguments: dict) -> str:
                 "A coding session is using Helios right now, so I won't cut its power. "
                 "End the session first, or ask again once it has been idle for 15 minutes."
             )
+        if result.get("skipped") == "media_active":
+            return (
+                "A picture or video is still being made on Helios, so I won't cut its power yet "
+                "(that would lose it). Ask again once it has shown up in the chat inbox, or switch "
+                "Helios's plug off in the Home Assistant app if it can't wait."
+            )
         return f"I couldn't put Helios to sleep: {result.get('error', 'unknown error')}"
 
     # status (default)
@@ -2054,6 +2103,29 @@ async def _reg_document_vault(arguments: dict) -> str:
     import asyncio
 
     return await asyncio.to_thread(_handle_document_vault, arguments)
+
+
+_NOT_APPLIED_WHY = {
+    "unknown": "Paperless doesn't have them, or Jess's Paperless user can't see them",
+    "lookup_failed": "couldn't check them in Paperless",
+    "too_many": "over the tag limit",
+}
+_NOT_APPLIED_FIELD = {"tag": "tag", "correspondent": "correspondent", "document_type": "document type"}
+
+
+def _paperless_not_applied_note(not_applied: object) -> str:
+    """' Not applied (why): tag 'x', ….' per reason, or '' when everything was applied."""
+    if not isinstance(not_applied, list):
+        return ""
+    by_reason: dict[str, list[str]] = {}
+    for item in not_applied:
+        if isinstance(item, dict) and item.get("reason") in _NOT_APPLIED_WHY:
+            label = _NOT_APPLIED_FIELD.get(str(item.get("field")), "field")
+            entry = f"{label} '{str(item.get('name', ''))[:100]}'"
+            if str(item.get("more", "")).isdigit():
+                entry += f" and {item['more']} more"
+            by_reason.setdefault(item["reason"], []).append(entry)
+    return "".join(f" Not applied ({_NOT_APPLIED_WHY[r]}): {', '.join(names)}." for r, names in by_reason.items())
 
 
 @register_tool("paperless_save")
@@ -2151,7 +2223,7 @@ async def _reg_paperless_save(arguments: dict) -> str:
         return (
             f"Queued '{filename}' to Paperless. Task id: "
             f"{str(result.get('task_id'))[:60]}. OCR and tagging will finish "
-            "in a moment; find it in the Paperless web UI."
+            "in a moment; find it in the Paperless web UI." + _paperless_not_applied_note(result.get("not_applied"))
         )
 
     if result.get("skipped"):
@@ -2379,6 +2451,24 @@ async def _reg_look_it_up(arguments: dict) -> str:
     return await research_helper.look_it_up(arguments.get("question"), arguments.get("topic"))
 
 
+@register_tool("make_media")
+async def _reg_make_media(arguments: dict) -> str:
+    """Picture / short video on ComfyUI (media_maker.py): queues a fixed graph
+    and returns at once; the result arrives as an inbox card. Self-gates."""
+    from orchestrator import media_maker
+
+    return await media_maker.tool_make_media(arguments)
+
+
+@register_tool("make_music")
+async def _reg_make_music(arguments: dict) -> str:
+    """Song on ACE-Step (music_maker.py): Jess's style + lyrics, made in the
+    background; the result arrives as an inbox card."""
+    from orchestrator import music_maker
+
+    return await music_maker.tool_make_music(arguments)
+
+
 @register_tool("spreadsheet")
 async def _reg_spreadsheet(arguments: dict) -> str:
     """Read/append/edit rows in allow-listed Grist documents (grist_client).
@@ -2588,11 +2678,20 @@ async def _reg_generate_workout(arguments: dict) -> str:
     for ex in result.get("exercises", []):
         sets = ex["sets"]
         first = sets[0]
-        target_reps = first.get("target_reps")
         target_w = first.get("target_weight_lbs")
-        weight_txt = f"{target_w:g} lb" if target_w else "user weight"
+        if first.get("target_seconds"):
+            amount = f"{len(sets)}x{first['target_seconds']} s"
+        else:
+            amount = f"{len(sets)}x{first.get('target_reps')}"
+        if target_w:
+            weight_txt = f" @ {target_w:g} lb"
+        elif ex.get("equipment") == "bodyweight":
+            weight_txt = " (bodyweight)"
+        else:
+            weight_txt = " @ user weight"
+        rest = f", rest {ex['rest_seconds']} s" if ex.get("rest_seconds") else ""
         note = f" — {ex['note']}" if ex.get("note") else ""
-        lines.append(f"  - {ex['name']} ({ex['primary_muscle']}): {len(sets)}x{target_reps} @ {weight_txt}{note}")
+        lines.append(f"  - {ex['name']} ({ex['primary_muscle']}): {amount}{weight_txt}{rest}{note}")
     lines.append("(Saved to the dashboard. User asked at the gym — do not read this aloud.)")
     return "\n".join(lines)
 
@@ -2677,6 +2776,24 @@ async def _reg_workout_setup(arguments: dict) -> str:
         loc = result["location"]
         return f"Location added: {loc['name']} — equipment: {', '.join(loc['equipment']) or 'none (bodyweight only)'}."
 
+    if action == "add_exercise":
+        result = await asyncio.to_thread(
+            workout_setup.add_custom_exercise,
+            arguments.get("exercise"),
+            arguments.get("muscle"),
+            arguments.get("equipment"),
+            arguments.get("measure") or "reps",
+            None,
+            "jess",
+        )
+        if not result["ok"]:
+            return json.dumps(result)
+        ex = result["exercise"]
+        return (
+            f"Saved '{ex['name']}' to their exercises ({ex['equipment']}, {ex['primary_muscle']}, "
+            f"logged in {ex['measure']}). To put it in today's workout, call modify_workout with add_exercises."
+        )
+
     if action in ("update_location", "remove_location"):
         # Removal needs the exact name; a fuzzy match must never delete the wrong place.
         match, locations = await asyncio.to_thread(
@@ -2716,33 +2833,77 @@ async def _reg_log_set(arguments: dict) -> str:
         return "Workout tracking isn't enabled on this install."
     import asyncio
 
+    from orchestrator import state_store
     from orchestrator.workout_manager import log_set
+    from orchestrator.workout_setup import EXERCISE_NAME_RULE, valid_exercise_name
 
-    exercise = str(arguments.get("exercise") or "").strip()[:200]
-    if not exercise:
+    raw_name = arguments.get("exercise")
+    if not raw_name or not isinstance(raw_name, str) or not raw_name.strip():
         return "Exercise name is required."
-    try:
-        weight = float(arguments.get("weight_lbs"))
-        reps = int(arguments.get("reps"))
-    except (TypeError, ValueError):
-        return "weight_lbs and reps are required (numeric)."
-    if not (0 < weight <= 2000):
-        return "weight_lbs must be between 0 and 2000."
-    if not (0 < reps <= 1000):
-        return "reps must be between 1 and 1000."
+    exercise = valid_exercise_name(raw_name)
+    if not exercise:
+        return f"Exercise name not accepted ({EXERCISE_NAME_RULE})."
+
+    def _opt(key: str, lo: float, hi: float, integer: bool) -> tuple[float | None, bool]:
+        raw = arguments.get(key)
+        if raw in (None, "") or isinstance(raw, bool):
+            return None, raw in (None, "")
+        try:
+            f = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None, False
+        ok = math.isfinite(f) and lo <= f <= hi and (not integer or f.is_integer())
+        return (f if ok else None), ok
+
+    weight, ok_w = _opt("weight_lbs", 0, 2000, False)
+    reps_f, ok_r = _opt("reps", 1, 1000, True)
+    seconds_f, ok_s = _opt("seconds", 1, 3600, True)
+    if not ok_w:
+        return "weight_lbs must be between 0 and 2000 (omit it for bodyweight)."
+    if not ok_r:
+        return "reps must be a whole number from 1 to 1000."
+    if not ok_s:
+        return "seconds must be a whole number from 1 to 3600."
+    if reps_f is None and seconds_f is None:
+        return "reps (or seconds, for a timed exercise) is required."
+    reps = int(reps_f) if reps_f is not None else None
+    seconds = int(seconds_f) if seconds_f is not None else None
+    known = await asyncio.to_thread(state_store.get_exercise, exercise)
+    if known:
+        exercise = known["name"]
+        if known.get("measure") == "seconds" and seconds is None:
+            # A timed set logged as reps never counts toward its progression.
+            return (
+                f"{exercise} is tracked in seconds, not reps. If the user said how long, call log_set again "
+                "with seconds; if they only counted reps, ask roughly how many seconds it took."
+            )
+        if known.get("measure") != "seconds" and known.get("equipment") != "bodyweight" and not weight:
+            # Saved without a weight, a loaded set reads as a miss and can trigger a weight cut.
+            return (
+                f"weight_lbs is required for {exercise} ({known.get('equipment')}). "
+                "Use the weight from their last set if they said 'same weight', otherwise ask."
+            )
     rpe_raw = arguments.get("rpe")
     rpe: float | None = None
     if rpe_raw not in (None, ""):
         try:
             rpe = float(rpe_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             rpe = None
         if rpe is not None and not (0 < rpe <= 10):
             rpe = None
 
-    result = await asyncio.to_thread(log_set, exercise, weight, reps, rpe)
+    result = await asyncio.to_thread(log_set, exercise, weight or None, reps, rpe, seconds=seconds)
+    if not result.get("ok"):
+        return f"Set not logged: {result.get('error')}."
+    parts = [f"{weight:g} lb" if weight else "bodyweight"]
+    if reps is not None:
+        parts.append(f"× {reps}")
+    if seconds is not None:
+        parts.append(f"for {seconds} s")
     return (
-        f"Logged: {exercise} {weight:.0f} lb × {reps}"
+        f"Logged: {exercise} "
+        + " ".join(parts)
         + (f" @ RPE {rpe}" if rpe else "")
         + f" (workout {result['workout_id']})."
     )
@@ -2754,7 +2915,7 @@ async def _reg_workout_status(arguments: dict) -> str:
         return "Workout tracking isn't enabled on this install."
     import asyncio
 
-    from orchestrator.workout_manager import get_history, get_status
+    from orchestrator.workout_manager import compact_status, get_history, get_status
 
     action = arguments.get("action", "today")
     if action == "how_to":
@@ -2791,9 +2952,9 @@ async def _reg_workout_status(arguments: dict) -> str:
         days = int(arguments.get("days") or 7)
         history = await asyncio.to_thread(get_history, days)
         return json.dumps({"days": days, "sessions": history})
-    # default: today
+    # default: today. Compact: the full dashboard shape overflows the 8000-char tool-result cap.
     status = await asyncio.to_thread(get_status)
-    return json.dumps(status)
+    return json.dumps(compact_status(status))
 
 
 @register_tool("modify_workout")
@@ -2804,12 +2965,23 @@ async def _reg_modify_workout(arguments: dict) -> str:
 
     from orchestrator.workout_manager import modify_workout
 
-    workout_id = arguments.get("workout_id")
-    if not workout_id:
-        return "workout_id is required."
-    remove = arguments.get("remove_exercises") or []
-    add = arguments.get("add_exercises") or []
-    result = await asyncio.to_thread(modify_workout, int(workout_id), remove, add)
+    raw_id = arguments.get("workout_id")
+    if isinstance(raw_id, float) and math.isfinite(raw_id) and raw_id.is_integer():
+        raw_id = int(raw_id)
+    # Checked here with a fixed, actionable reply instead of int()'s error text
+    # (which would quote the model's words back to it).
+    text_id = str(raw_id).strip() if isinstance(raw_id, (int, str)) and not isinstance(raw_id, bool) else ""
+    if not (text_id.isascii() and text_id.isdecimal() and len(text_id) < 19 and int(text_id) > 0):
+        return "workout_id is required (a number: today's workout id from workout_status or generate_workout)."
+    workout_id = int(text_id)
+    remove = arguments.get("remove_exercises")
+    add = arguments.get("add_exercises")
+    result = await asyncio.to_thread(modify_workout, workout_id, remove, add)
+    if any(s.get("reason") == "not in the exercise catalog" for s in result.get("skipped_exercises") or []):
+        result["hint"] = (
+            "An exercise not in the list can be saved as the user's own: ask what main muscle it works and "
+            "what the load is, call workout_setup action=add_exercise, then add it here."
+        )
     return json.dumps(result)
 
 

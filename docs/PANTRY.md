@@ -35,7 +35,7 @@ Hidden from the schema unless `PANTRY_ENABLED` (`PANTRY_TOOL_NAMES` = `{pantry, 
 4. User edits the checklist and commits: matched lines **set** the item (a stock-take is the truth), unmatched lines add. A `not_seen` line (per the stored proposal, not the request) marks the item out only when sent with `include: true`; omitting it never does. Response adds `gone`. Commit / discard / retry use atomic status transitions, so a double tap can't apply twice.
 5. Photos are deleted on commit/discard. Startup `recover_interrupted_scans()` flips scans left `queued`/`processing` to `failed` (Retry offered). Scans stuck >10 min can be discarded.
 
-**Why `thinking=False`:** with reasoning on, the Qwen3.8 brain spent the whole 2048 `max_tokens` budget thinking on a busy shelf photo and returned empty content. `vision_handler.analyze_image` gained a `thinking: bool = True` param that sends `chat_template_kwargs: {enable_thinking: false}`; use it for structured (JSON) extraction.
+**Why `thinking=False`:** with reasoning on, the Qwen3.8 brain spent the whole 2048 `max_tokens` budget thinking on a busy shelf photo and returned empty content. `vision_handler.analyze_image` gained a `thinking: bool = True` param that sends `chat_template_kwargs` = `llm_backend.thinking_off_kwargs()` (`enable_thinking: false` + `reasoning_effort: off`); use it for structured (JSON) extraction.
 
 **Photo retention:** daily APScheduler job `pantry_sweep` (04:20, only when enabled) discards `failed`/`pending_review` scans older than 72 h and deletes unreferenced files in `PANTRY_PHOTOS_DIR` older than 24 h. `pantry_photos/` is excluded from `scripts/backup_state.py` (photos of the inside of the home, transient).
 

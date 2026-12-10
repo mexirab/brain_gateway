@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import httpx
 
-from orchestrator.google_auth import get_credentials
+from orchestrator.google_auth import GoogleAuth, GoogleTokenError, load_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -279,8 +279,10 @@ class GoogleGmailClient:
 
     def __init__(self, http_client: Optional[httpx.AsyncClient] = None):
         self._http = http_client
-        self._creds = get_credentials()
-        self.is_configured = self._creds is not None
+        # Reads the saved token only: an expired one is refreshed per request,
+        # off the event loop (google_auth.GoogleAuth.headers).
+        self._auth = GoogleAuth(load_credentials())
+        self.is_configured = self._auth.is_configured
         # Track announced email IDs to avoid duplicate TTS announcements
         self._announced_ids: Set[str] = set()
         if self.is_configured:
@@ -288,20 +290,10 @@ class GoogleGmailClient:
         else:
             logger.info("[GMAIL] Gmail not configured — tools disabled")
 
-    def _auth_headers(self) -> dict:
-        """Get authorization headers, refreshing token if needed."""
-        if not self._creds:
-            return {}
-        if self._creds.expired and self._creds.refresh_token:
-            from google.auth.transport.requests import Request
-
-            self._creds.refresh(Request())
-        return {"Authorization": f"Bearer {self._creds.token}"}
-
     async def _get(self, path: str, params: dict = None) -> dict:
         """Make authenticated GET request to Gmail API."""
         url = f"{GMAIL_API}{path}"
-        headers = self._auth_headers()
+        headers = await self._auth.headers()  # refresh: worker thread, bounded
         if self._http:
             resp = await self._http.get(url, headers=headers, params=params, timeout=15)
         else:
@@ -449,10 +441,17 @@ class GoogleGmailClient:
 
             messages = []
             failed = 0
-            for stub in message_stubs:
+            token_error: Optional[GoogleTokenError] = None
+            for i, stub in enumerate(message_stubs):
                 try:
                     msg_data = await self._get(f"/messages/{stub['id']}", params=detail_params)
                     messages.append(self._parse_message(msg_data))
+                except GoogleTokenError as e:
+                    # The token expired mid-list and can't be renewed right now:
+                    # every remaining fetch would wait on the same refresh again.
+                    token_error = e
+                    failed += len(message_stubs) - i
+                    break
                 except Exception as e:
                     failed += 1
                     logger.warning(f"[GMAIL] Failed to fetch message {stub['id']}: {type(e).__name__}")
@@ -460,6 +459,8 @@ class GoogleGmailClient:
             logger.info(
                 f"[GMAIL] Found {len(messages)} messages, {failed} failed to load (est. {total_estimate} total)"
             )
+            if failed and not messages and token_error is not None:
+                return GmailResponse(success=False, error=str(token_error), failed=failed)  # fixed text
             if failed and not messages:
                 # Every detail fetch failed: an error, never "your inbox is empty".
                 return GmailResponse(
@@ -495,6 +496,9 @@ class GoogleGmailClient:
                 return GmailResponse(success=False, error=f"Gmail API error: {code}", not_found=True)
             logger.error(f"[GMAIL] Get message API error: {code}")
             return GmailResponse(success=False, error=f"Gmail API error: {code}")
+        except GoogleTokenError as e:
+            # Fixed text by design (google_auth), and already logged there.
+            return GmailResponse(success=False, error=str(e))
         except Exception as e:
             logger.error(f"[GMAIL] Get message error: {type(e).__name__}")
             return GmailResponse(success=False, error=type(e).__name__)

@@ -96,9 +96,9 @@ Limits: Known limits below.
 | # | Decision | Why / consequence |
 |---|----------|-------------------|
 | D1 | Reply plays on the room's Google speaker via HA `play_media`, not on the device | The ATOM Echo speaker is tiny and shares the I2S bus with the mic; the device plays only short sounds |
-| D2 | Turn = in-process `cloud_brain.chat(..., is_voice=True)`, not HTTP to `/v1/chat/completions` | Same brain call the dashboard makes. The route only spots voice from HA's IP or the STT beacon, so a direct call is exact. No API token in the bridge |
+| D2 | Turn = in-process `cloud_brain.chat(..., is_voice=True)`, not HTTP to `/v1/chat/completions` | Same brain call the dashboard makes. The route spots voice only from HA's IP, the STT beacon, or the Light Phone's voice-relay header (`light_chat.is_voice_relay`), so a direct call is exact. No API token in the bridge |
 | D3 | One `play_media` per reply, synthesized in pieces (amended 2026-11-11; was "one TTS clip") | ≤ 200 chars: one clip, the first word waits for its whole synthesis. Longer (≤ 1200): one stream URL, playing once ~8 s of audio exists while the rest is synthesized (Progressive replies below) |
-| D4 | Answers even under sleep mode (`ignore_dnd`) | You asked out loud, so you want the answer. Announcements and reminders stay muted |
+| D4 | Answers even under sleep mode (`ignore_dnd`), but never in vacation mode | You asked out loud, so you want the answer. Announcements and reminders stay muted. Vacation mode (the owner is away, someone else is home) ends the turn silently before voice match, Helios, STT and the brain (result `vacation`) |
 | D5 | Helios asleep → wake it and answer late, capped | `jess-waking` says the answer is coming; capped by `VOICE_SATELLITE_HELIOS_TIMEOUT_SECONDS` |
 | D6 | Reply bypasses the mid-conversation guard (`ignore_voice_session`) | Each turn calls `shared.mark_voice_activity()` so reminders hold off while you talk; without the bypass the reply would hold itself off |
 | D7 | Short history: RAM, ≤ 12 messages, reset after 5 min of silence, only replies that started playing | Follow-ups ("and tomorrow?") work; a restart loses it. A progressive reply cut short is remembered whole |
@@ -322,7 +322,7 @@ Other `_announce_voice` flags (defaults keep the announcement behaviour; the voi
 | Flag | Default | Effect |
 |------|---------|--------|
 | `ignore_voice_session` | `False` | Play even while a voice session holds announcements (see Reminder Voice Retry) |
-| `ignore_dnd` | `False` | Play under Do Not Disturb. Only for the reply to something just asked out loud (voice satellite, D4); proactive announcements never set it |
+| `ignore_dnd` | `False` | Play under Do Not Disturb. Only for the reply to something just asked out loud (voice satellite, D4); proactive announcements never set it. Vacation mode is checked first and ignores it: nothing plays |
 | `style` | `None` | TTS style note instead of the announcement-type default |
 | `allow_fallback` | `True` | `False` = report failure when every target is unavailable instead of falling back to the reminder speakers (like `manual`) |
 | `record_history` | `True` | `False` = metrics only, no `announcement_history` row (`_record_announcement(..., persist=False)`) |
@@ -378,14 +378,14 @@ Rollback to Qwen3-TTS: only together with the 27B brain rollback (`qwen-tts` is 
 ```bash
 sudo systemctl restart voxcpm-tts      # on Jupiter: the live voice (after the move)
 journalctl -u voxcpm-tts -f
-# Never start voxcpm-tts on Helios while the 262K brain unit is installed (its ExecStartPre refuses)
+# Keep voxcpm-tts disabled on Helios (its ExecStartPre refuses only next to a 262K brain unit, not the live 64K one)
 ```
 
 **Monitoring:** blackbox probe `service="tts-voxcpm"`, `node="jupiter"` on `http://host.docker.internal:8004/health` (blackbox has the host-gateway `extra_hosts` entry) feeds `TTSDown` (quiet Pushover; `monitoring/README.md` → TTS on Jupiter). The Qwen3-TTS :8002 probe (`service="tts"`) was removed 2026-10-24 when `qwen-tts` was disabled — restore it in `monitoring/prometheus/prometheus.yml.template` if it is re-enabled. No server-side `/metrics` yet; the GPU side comes from `nvidia-gpu-exporter` on Jupiter.
 
 ### VoxCPM2 on Jupiter (RTX 5080): move + cutover runbook
 
-**Why:** at the brain's native 262144 context, the brain needs ~42.9–43.7 GiB of Helios GPU1. VoxCPM2 (7.4 GiB fresh, up to ~9.7 GiB with ordinary texts) no longer fits beside it (measurements: header of `tts/llama-server-primary.service`). Moving the voice also stops speech from slowing the brain's decode.
+**Why (2026-11):** at its native 262144 context, the brain of the time needed ~42.9–43.7 GiB of Helios GPU1. VoxCPM2 (7.4 GiB fresh, up to ~9.7 GiB with ordinary texts) no longer fit beside it. Moving the voice also stopped speech from slowing the brain's decode. Since 2026-12-08 the brain runs on the RTX 5090 alone and GPU1 is free (`docs/internal/QWEN4_UNBOUND.md`); the voice stays on Jupiter, which is always on while Helios sleeps.
 
 **Why Jupiter:** the first target, Saturn's RTX 3090, passed every check but speed (2026-11-12): 1.75–2.1× Helios, the card 99–100 % busy at ~1.7 GHz. Two RTX 5080s went into Jupiter on 2026-11-21 (owner decision; Saturn stays as the backup box with the 3090). Jupiter is always on and already runs everything else Jess needs, so the voice adds no new box to depend on.
 
@@ -441,7 +441,7 @@ Pass lines:
    docker logs brain-orchestrator 2>&1 | grep '\[TTS\] Backend'   # confirm host.docker.internal:8004
    scp tts/llama-server-primary.service tts/voxcpm-tts.service labadmin@10.0.0.195:/tmp/
    ```
-4. Helios (`ssh labadmin@10.0.0.195`; the 64K unit is already backed up as `/etc/systemd/system/llama-server-primary.service.64k.bak`):
+4. Helios (`ssh labadmin@10.0.0.195`; the 64K unit is already backed up as `/etc/systemd/system/llama-server-primary.service.64k.bak`). Done 2026-11-23, kept as a record: `tts/llama-server-primary.service` was the 262K unit then and is the 64K Unbound unit now, so don't re-run this step:
    ```bash
    sudo systemctl disable --now voxcpm-tts
    # The new voxcpm-tts.service has an ExecStartPre guard: it refuses to start while the 262K brain
@@ -483,13 +483,13 @@ How Jess *sounds* (not what she says), chosen per utterance by `orchestrator/voi
 | explainer | auto | | progress | proud |
 | mirror | thoughtful | | greeting, briefing | warm |
 | counterbalance | gentle | | selfcare | gentle |
-| challenge | firm | | routine | encouraging |
+| challenge | firm | | routine (and `routine_event`) | encouraging |
 | baseline | soothing | | ambient | quiet |
 | | | | all others (incl. unknown types) | auto |
 
 **Where it applies:**
 - Chat replies: `cloud_brain` records the mode_router mode of the latest message (`record_reply_style`); the dashboard `/api/tts/synthesize`, Telegram voice replies and the `/v1/audio/speech` proxy read `current_reply_style()`. The proxy strips any client-sent `instructions` first.
-- Announcements: `reminder_manager._announce_voice` uses `style_for_announcement(type)`, unless the caller passes `style=` (the voice satellite passes `current_reply_style()`, so its replies sound like dashboard replies).
+- Announcements: `reminder_manager._announce_voice` uses `style_for_announcement(type)`, unless the caller passes `style=` (the voice satellite passes `current_reply_style()`, so its replies sound like dashboard replies). An alias type (`ANNOUNCEMENT_TYPE_ALIASES`: `routine_event`, a routine step that named a calendar event) takes its base type's style and speaker route and has no Settings row; it exists only for the write-tool gate (`TECHNICAL_REFERENCE.md` → Write-tool gate).
 - `tts_backend.synthesize(..., style="")` on every backend; `LocalHTTPBackend` sends `emotion` only when non-empty.
 - Kill switch: `TTS_STYLE_ENABLED=false` (no notes sent anywhere).
 - `action=reset` clears both the one-reply style and the ongoing override.
@@ -522,7 +522,7 @@ How Jess *sounds* (not what she says), chosen per utterance by `orchestrator/voi
 
 The dashboard `/chat` page speaks Jess's replies, including on iOS Safari (needs a secure context for the mic — the dashboard is served over HTTPS via Tailscale Serve, tailnet-only).
 
-**Flow:** streamed reply → `lib/speech-text.ts` (strip code blocks, inline code, URLs, link targets, markdown, tables, emoji, lone surrogates; split into sentences as they complete; merge <12-char fragments; `splitLong()` cuts any segment over 400 chars — after a comma/semicolon/em dash past a third of the window, else at a space, else a hard cut that never splits a surrogate pair — so each request stays under the backend cap; spoken budget `SPEECH_MAX_CHARS` = 1200 chars (same as Telegram `TELEGRAM_VOICE_REPLY_MAX_CHARS`), then "The rest is on screen.") → `lib/speech-queue.ts` (per-segment `POST /api/tts/synthesize` while still streaming, ≤2 in flight per tab, ordered playback) → `hooks/useTTSPlayback.ts`.
+**Flow:** streamed reply → `lib/speech-text.ts` (strip code blocks, inline code, URLs, link targets, markdown, tables, emoji, lone surrogates; split into sentences as they complete; merge <12-char fragments; `splitLong()` cuts any segment over 400 chars — after a comma/semicolon/em dash past a third of the window, else at a space, else a hard cut that never splits a surrogate pair — so each request stays under the backend cap; spoken budget `SPEECH_MAX_CHARS` = 2000 chars, about 2.3 min of speech at the dashboard's ~14 chars/s (1200 ≈ 85 s until 2026-12-08; Telegram `TELEGRAM_VOICE_REPLY_MAX_CHARS` and the satellite stay at 1200), then "The rest is on screen.") → `lib/speech-queue.ts` (per-segment `POST /api/tts/synthesize` while still streaming, ≤2 in flight per tab, ordered playback) → `hooks/useTTSPlayback.ts`.
 
 **iOS autoplay:** WebKit rejects `play()` that runs seconds after the tap (`NotAllowedError` — the old hook swallowed it, so no audio on iPhone). The hook keeps ONE `HTMLAudioElement`, unlocks it by playing a tiny silent WAV synchronously inside the send/mic-stop/call/speaker-toggle/replay tap, and reuses it for every clip. The mic button unlocks on its stop tap, right after `recorder.stop()`, not its start tap, so nothing plays while iOS opens the mic (an unconfirmed suspect, see Mic button); call mode still unlocks on its start tap.
 
@@ -546,14 +546,14 @@ Never fails silently; each failure shows its own message under the input:
 
 Plus the existing permission / https / no mic / mic busy / unsupported / Helios asleep / transcription failed messages. **Diagnostics:** `[mic]` `console.warn` lines (Safari Web Inspector), numbers only, never audio or text: tap → recorder start in ms, track settings, audio session type/state; per stop: duration, bytes, MIME type, track state, mute count; transcript length on success; error message only on a transcribe failure.
 
-**Voice mode (backend):** thinking on voice turns is controlled by `VOICE_THINKING_ENABLED` (default `false`; read at process start, change with `docker compose up -d --force-recreate orchestrator` — see `docs/ENV_VARS.md`). The startup log shows it: `CloudBrain initialized (… voice_thinking=…)`. **Live deployment: `true` since 2026-10-24** — required by the Qwen3.8-Flash-Next brain (see Why the switch); the 27B rollback runs with `false`.
+**Voice mode (backend):** thinking on voice turns is controlled by `VOICE_THINKING_ENABLED` (default `false`; read at process start, change with `docker compose up -d --force-recreate orchestrator` — see `docs/ENV_VARS.md`). The startup log shows it: `CloudBrain initialized (… voice_thinking=…)`. **Live deployment: `true` since 2026-10-24** — required by the Qwen3.8-Flash-Next brain (see Why the switch) and kept for the Qwen4 brain since 2026-12-04 (thinking-off voice untested on it); the 27B rollback runs with `false`.
 
 | `VOICE_THINKING_ENABLED` | Voice-turn request | First spoken word (Qwen3.8-27B) | First spoken token (Flash-Next) |
 |---|---|---|---|
-| `false` (default) | `max_tokens` 1024 + `chat_template_kwargs {"enable_thinking": false}` | ~0.16 s | 0.13 s (not used: unrequested actions) |
+| `false` (default) | `max_tokens` 1024 + `chat_template_kwargs` from `llm_backend.thinking_off_kwargs()` (`enable_thinking: false` + `reasoning_effort: "off"`) | ~0.16 s | 0.13 s (not used: unrequested actions) |
 | `true` (live) | `max_tokens` 2048, no kwarg; depth set by llama-server `--chat-template-kwargs '{"reasoning_effort":"low"}'` (keep that flag in the unit). 2048 because reasoning tokens count against `max_tokens` on llama.cpp | ~0.77 s | 0.40 s |
 
-- **Why the switch:** some brains act unasked with thinking off. The live brain (Qwen3.8-Flash-Next, since 2026-10-24) in its trial turned off speakers or a light on 4 of 8 voice "tell me a fun fact" turns with thinking off, 0 of 33 with it on, then 0 of 80 in the full no-action probe (voice tool cases 18/18); first spoken token 0.40 s vs 0.13 s. This is a model-behavior mitigation, not a control: the flag defaults `false` and nothing ties it to the running brain, so restoring a pre-2026-10-24 `.env` brings the unrequested actions back. A deterministic "did the user ask?" gate in front of `home_assistant` calls is a separate change.
+- **Why the switch:** some brains act unasked with thinking off. Qwen3.8-Flash-Next (the brain 2026-10-24 → 2026-12-04) in its trial turned off speakers or a light on 4 of 8 voice "tell me a fun fact" turns with thinking off, 0 of 33 with it on, then 0 of 80 in the full no-action probe (voice tool cases 18/18); first spoken token 0.40 s vs 0.13 s. This is a model-behavior mitigation, not a control: the flag defaults `false` and nothing ties it to the running brain, so restoring a pre-2026-10-24 `.env` brings the unrequested actions back. The live Qwen4 brain (since 2026-12-04) was never tested with thinking off on voice, so the flag stays `true`. A deterministic "did the user ask?" gate in front of `home_assistant` calls is a separate change.
 - **Thinking off caveat:** the Qwen3.8 template pre-fills an empty `<think></think>` and the model can end its turn at once (7/8 when the history held an empty assistant turn; 0/48 with clean history). Mitigations: `cloud_brain` drops empty assistant turns from history, and an empty round is retried once — with thinking on when the switch is off, as a plain resend when it is on. Detail: `TECHNICAL_REFERENCE.md` → Empty-Reply Handling.
 - **Thinking on caveat:** a long reasoning pass can use up the 2048 budget and cut the reply. Look for `finish=length` on the `LLM probe (stream): …` / `LLM probe: …` lines in Loki.
 
@@ -561,18 +561,24 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 
 **Controls:** header Stop pill while speaking; starting a recording stops playback (mic stays enabled while Jess speaks); replay button on finished assistant bubbles (not error bubbles); 44px touch targets; always-mounted sr-only aria-live region announces failures.
 
+**Play selection / Play from here** (`lib/speech-selection.ts`, `hooks/useSpeakableSelection.ts`, `components/chat/SelectionSpeakBar.tsx`): highlighting text in a finished assistant bubble shows a bar docked above the input (not floated, so it never sits under the iOS Copy / Look Up menu): a preview, **Play selection** (the highlight widened to whole words) and **Play from here** (from the start of the highlighted word to the end of that reply), both through the same `speakText()` path with the same 2000-char budget. For resuming a reply that stopped at "The rest is on screen." or was paused.
+- Text comes from the message in React state, never the DOM: the bubble keeps `{content}` as ONE text node under `data-speak-uid`, so a selection's offset there is an index into the content. A start inside a ``` block gets its opening fence back, and a start inside a `[label](url)` backs up to the `[`, so the speech cleaner doesn't drop the rest of the reply.
+- The bar stays when the highlight vanishes because of a tap ON the bar (iOS clears the highlight on any tap outside the text, sometimes before the click lands) and closes on a tap elsewhere (pointerup with no highlight; a scroll is a pointercancel and keeps it), Escape, ✕, a send, a call or a chat switch. A mouse drag shows it on release, not mid-drag. It scrolls the highlighted words back into view when it takes height from the list. Hidden during a hands-free call.
+- Buttons are disabled while that reply's speech is still `loading` (a re-tap would only queue more work on the one-job-at-a-time voice card: a started synth can't be cancelled server-side) and when the text cleans to nothing (only a URL / code / emoji).
+- A bubble's "tap to retry / replay" notice repeats what was last asked for on that bubble (a played selection stays a selection; `replayText()`, `RETRY_STATUSES`).
+
 | Status | Trigger | UI |
 |--------|---------|----|
 | `blocked` | `NotAllowedError` | "Tap to play" |
 | `asleep` | HTTP 503 (TTS unreachable — the TTS server on Jupiter is stopped; status name kept from the Helios era) | "Jess's voice is offline — tap to retry" |
-| `interrupted` | iOS paused the element (screen lock, call, Siri) | "Voice paused — tap to replay" |
+| `interrupted` | iOS paused the element (screen lock, call, Siri). Since 2026-12-08 a screen wake lock (Safari 16.4+, 5 min cap) should hold off auto-lock from the first spoken sentence to the end of the reply (pending an iPhone check; a refusal logs `[wake]` in the console); a manual lock, a refused lock, or auto-lock during a long think before the first sentence still lands here. Replay repeats what was asked for: the whole reply, or a played selection | "Voice paused — tap to replay" |
 | `error` | other failure, 30 s client timeout | error text |
 
 **Backend:** `POST /api/tts/synthesize` (`orchestrator/routes_vision.py`) — caps 1000 chars / 2000 UTF-8 bytes, status contract in `TECHNICAL_REFERENCE.md` → Voice. Success pre-pads ~150 ms WAV silence (`TTS_SILENCE_PAD_MS`, same as `/v1/audio/speech`) and calls `shared.mark_voice_activity()`, so `reminder_manager`'s voice-session gate holds house-speaker announcements while the browser speaks (reminders: speakers only, at most ~10 min; phone push is immediate — see Reminder Voice Retry).
 
 **Metrics:** `bgw_dashboard_tts_total{result}` (`ok|unreachable|timeout|upstream_error|not_configured|bad_request|too_long`, pre-initialized). `bgw_voice_tts_seconds` observes SUCCESSFUL synth only, fed by `/v1/audio/speech` and `/api/tts/synthesize` (one sample per segment; buckets extend to 15 s and 20 s). Grafana TTS Synthesis row (`brain_gateway_sre.py`): "Dashboard TTS Outcomes" (replaced "TTS Call Rate"), "TTS Sentences (24h)" (was "TTS Calls (24h)"); TTS latency panel thresholds 3 s yellow / 6 s red (per-clip median is ~2–3 s live).
 
-**Tests:** `orchestrator/tests/test_tts_synthesize_route.py`, `frontend/src/lib/speech-text.test.ts`, `frontend/src/lib/speech-queue.test.ts`, `frontend/src/hooks/useVoiceRecorder.test.tsx`, `frontend/src/components/chat/ChatInput.test.tsx`.
+**Tests:** `orchestrator/tests/test_tts_synthesize_route.py`, `frontend/src/lib/speech-text.test.ts`, `frontend/src/lib/speech-queue.test.ts`, `frontend/src/lib/speech-selection.test.ts`, `frontend/src/hooks/useVoiceRecorder.test.tsx`, `frontend/src/hooks/useSpeakableSelection.test.tsx`, `frontend/src/components/chat/ChatInput.test.tsx`, `frontend/src/components/chat/SelectionSpeakBar.test.tsx`.
 
 **Known limits:**
 - Mic button near-silence (Nov 2026: on an iPhone recordings transcribed to nothing or one word, the button silently went back to the mic icon; call mode and the server were fine): root cause not confirmed, likely an iOS change. The fix copies how call mode opens the mic, and moves the unlock off the start tap (a suspect).
@@ -583,6 +589,7 @@ Plus the existing permission / https / no mic / mic busy / unsupported / Helios 
 - TTS unreachable (the Jupiter TTS server stopped): the first sentence waits for the connect failure (typically a few seconds) before "voice is offline".
 - ElevenLabs/OpenAI TTS backends: auto-spoken replies are sent to that provider.
 - iOS behaviour: spoken replies and call mode confirmed on a real iPhone (2026-10-14); the Nov 2026 mic-button changes are tested only in jsdom (vitest), not yet on the phone.
+- Play selection / Play from here: verified in jsdom and Playwright Chromium only. Unchecked on an iPhone: whether the first tap on the bar plays or only clears the highlight (then a second tap plays), whether the bar closes on a tap elsewhere after playing, and smoothness of handle drags in a long chat (each selection change re-renders the chat page).
 
 ## Hands-free call mode
 
@@ -620,7 +627,7 @@ Continuous voice conversation in `/chat`: speak, Jess answers aloud, she listens
 - Safari normally keeps the mic permission for the page, but some setups may re-prompt each turn; dismissing the prompt ends the call.
 - Energy VAD can't tell the user from other people: anything transcribed is sent as the user's message. Steady TV-like noise is discarded; conversation in the room is not.
 - Interrupt waits for the text stream to finish before listening again.
-- A full-budget (1200-char) reply runs ~75–90 s of speech; Interrupt is a tap, not barge-in. Voice turns are normally short (the orchestrator adds a conciseness hint for voice).
+- A full-budget (2000-char, since 2026-12-08) reply runs ~2.3 min of speech (dashboard playback ~14 chars/s, measured on real replies 2026-12-01..08; slower with the soothing style), and the mic stays released until it ends; Interrupt is a tap, not barge-in. Voice turns are normally short (the orchestrator adds a conciseness hint for voice).
 - The OpenAI-compatible `/v1/audio/transcriptions` route (not used by `/chat`) still returns an unhandled 500 on STT failure.
 
 ## Reminder Voice Retry
@@ -682,7 +689,7 @@ Notes for the pantry tools on voice:
 
 The dashboard mic, hands-free call mode, the voice satellite and HA Assist can look things up (weather, sports scores, store hours, news). It used to be typed-chat only, left off for latency, and voice said it couldn't look things up 27 of 30 times. No new env vars, routes, metrics or jobs. `tests/test_voice_tools.py::test_web_search_offered_on_voice` keeps it on the voice list under every gating-flag combination.
 
-Measured 2026-10-25 on the live brain (Qwen3.8 Flash-Next, `VOICE_THINKING_ENABLED=true`). The real voice prompt and tool schemas went straight to llama-server; only `web_search` ran for real.
+Measured 2026-10-25 on the brain of the time (Qwen3.8 Flash-Next, `VOICE_THINKING_ENABLED=true`). The real voice prompt and tool schemas went straight to llama-server; only `web_search` ran for real.
 
 | What | Result |
 |------|--------|
@@ -695,7 +702,7 @@ Measured 2026-10-25 on the live brain (Qwen3.8 Flash-Next, `VOICE_THINKING_ENABL
 Behaviour:
 - No spoken preamble before searching: ~2 s of silence, then the answer.
 - News questions often search 2–3 times.
-- List answers (movies, events, news) can run 4–6 sentences. The dashboard TTS (`frontend/src/lib/speech-text.ts`) strips markdown and URLs and caps speech at 1200 chars; the voice satellite does the same (`voice_satellite.speakable`, 1200 chars); HA Assist has no such cleanup.
+- List answers (movies, events, news) can run 4–6 sentences. The dashboard TTS (`frontend/src/lib/speech-text.ts`) strips markdown and URLs and caps speech at 2000 chars; the voice satellite does the same (`voice_satellite.speakable`, 1200 chars); HA Assist has no such cleanup.
 
 Known limits (from the SRE and security reviews; not fixed):
 - Brave ("too many requests"), DuckDuckGo and Startpage (CAPTCHA) refuse this server's searches on most days (seen on every day with searches since at least 2026-10-14). Results come from the engines that still answer: Google CSE for general queries, Bing News for news. A burst of searches can also briefly leave news queries with no results.

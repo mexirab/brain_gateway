@@ -125,6 +125,13 @@ export interface QuietHours {
   days: Weekday[];
 }
 
+/** Vacation mode (`/api/config/vacation`): while `enabled`, nothing Jess
+ *  does reaches the house speakers. `since` = when it was turned on (ISO). */
+export interface VacationMode {
+  enabled: boolean;
+  since: string | null;
+}
+
 export interface RecurringRule {
   id: string;
   text: string;
@@ -297,6 +304,10 @@ export const settingsApi = {
   getQuietHours: () => get<QuietHours>('/api/config/quiet_hours'),
   updateQuietHours: (qh: Partial<QuietHours>) =>
     put<QuietHours>('/api/config/quiet_hours', qh),
+
+  // Vacation mode
+  getVacation: () => get<VacationMode>('/api/config/vacation'),
+  setVacation: (enabled: boolean) => put<VacationMode>('/api/config/vacation', { enabled }),
 
   // Routines
   getRoutines: () => get<RoutinesPayload>('/api/config/routines'),

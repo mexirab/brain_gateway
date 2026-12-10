@@ -212,3 +212,54 @@ class TestCheckVisionHealth:
         mock_client.get = AsyncMock(side_effect=Exception("connection refused"))
 
         assert await check_vision_health(http_client=mock_client) is False
+
+
+def test_vision_failing_alert_statuses_are_emitted_and_precreated():
+    """VisionRequestsFailing (monitoring/prometheus/alert-rules.yml) matches
+    bgw_vision_requests_total by status. Each status it names must be one
+    vision_handler emits, or the alert silently never fires on it, and must be
+    pre-created when metrics.py is imported: a series born at 1 reads as 0 in
+    increase(), so the first failure after a restart would not count."""
+    import json
+    import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import yaml
+
+    from orchestrator import vision_handler
+    from orchestrator.tests._helpers import REPO_ROOT
+
+    rules = REPO_ROOT / "monitoring" / "prometheus" / "alert-rules.yml"
+    if not rules.is_file():
+        pytest.skip("monitoring/ not mounted")
+    expr = next(
+        rule["expr"]
+        for group in yaml.safe_load(rules.read_text())["groups"]
+        for rule in group.get("rules") or []
+        if rule.get("alert") == "VisionRequestsFailing"
+    )
+    statuses = re.search(r'bgw_vision_requests_total\{status=~"([^"]+)"\}', expr).group(1).split("|")
+
+    emitted = set(
+        re.findall(r'VISION_REQUEST_COUNT\.labels\(status="(\w+)"\)', Path(vision_handler.__file__).read_text())
+    )
+    # A fresh interpreter, so series other tests created don't count as pre-created.
+    fresh = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json; from orchestrator.metrics import VISION_REQUEST_COUNT as c; "
+            "print(json.dumps(sorted({s.labels['status'] for m in c.collect() for s in m.samples})))",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    precreated = set(json.loads(fresh.stdout))
+
+    assert statuses
+    assert set(statuses) <= emitted, set(statuses) - emitted
+    assert set(statuses) <= precreated, set(statuses) - precreated

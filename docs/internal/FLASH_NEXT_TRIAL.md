@@ -1,10 +1,10 @@
-# Qwen3.8-Flash-Next trial (2026-10-24) — now the live brain
+# Qwen3.8-Flash-Next trial (2026-10-24) — the live brain until 2026-12-04, now the rollback
 
 **Outcome:** Qwen3.8-Flash-Next replaced the Qwen3.8-27B Q6_K brain on 2026-10-24.
 - It runs on Helios with llama.cpp, split across both GPUs.
 - It needs `VOICE_THINKING_ENABLED=true` (PR #141). Without it, it takes Home Assistant actions on voice turns that nobody asked for.
 
-The authoritative facts (weights, sha256s, flags, rollback) are in the header of `tts/llama-server-primary.service`. The rollback unit is `tts/llama-server-primary-27b-q6k.service`.
+**Since 2026-12-04** the live brain is Qwen4-35B-A3B (`QWEN4_TRIAL.md`). This unit is the rollback: the authoritative facts (weights, sha256s, flags, the API key steps) are in the header of `tts/llama-server-primary-flash-next.service`. The older 27B rollback is `tts/llama-server-primary-27b-q6k.service`.
 
 ## How it started: StrataLLM
 

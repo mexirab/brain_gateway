@@ -1277,6 +1277,38 @@ async def test_turn_logs_carry_no_words(sat, pipeline, caplog):
     assert any("transcript 21 chars" in r.getMessage() for r in caplog.records)
 
 
+async def test_the_spoken_copy_of_a_strict_reply_stays_strict(sat, pipeline):
+    """The history keeps speakable(reply), which drops URLs: the loop's
+    fingerprint of the reply doesn't match it, so the satellite records the
+    spoken copy too, and the next turn that answers it is judged by the
+    write-tool gate (tool_intent prior_reply)."""
+    from orchestrator import tool_intent
+
+    reply = "Your calendar says to log your meds now, details at https://a.example/b"
+    tool_intent.remember_strict_reply(reply)
+    sat._chat.reply = reply
+    await _one_turn(sat)
+
+    spoken = sat._history[-1]["content"]
+    assert spoken != reply
+    assert tool_intent.is_strict_reply(spoken)
+    assert tool_intent.is_model_reply(spoken)
+
+
+async def test_the_spoken_copy_of_any_reply_is_jess_own(sat, pipeline):
+    """A reply that reads like a reminder once its URL is gone is still Jess's
+    reply, never a reminder an "okay" acknowledges."""
+    from orchestrator import tool_intent
+
+    sat._chat.reply = "Quick reminder: take your meds https://a.example/b"
+    await _one_turn(sat)
+
+    spoken = sat._history[-1]["content"]
+    assert spoken == "Quick reminder: take your meds"
+    assert tool_intent.is_model_reply(spoken)
+    assert not tool_intent.is_strict_reply(spoken)
+
+
 async def test_history_follow_up_and_spoken_text_stored(sat, pipeline):
     sat._chat.reply = "Sure, **dimmed** [the lamp](http://x.example)."
     await _one_turn(sat)
@@ -3143,6 +3175,48 @@ async def test_voice_match_unknown_voice_ends_silently(make_sat, monkeypatch, ca
     assert (_turns("not_recognized"), _voice_match("not_recognized")) == (before[0] + 1, before[1] + 1)
     assert sat._busy is False and sat._history == []
     assert "voice match not recognized score=0.05" in caplog.text
+
+
+async def test_vacation_mode_ends_the_turn_silently(make_sat, monkeypatch):
+    """The owner is away: a guest's question never reaches voice match,
+    Helios, STT, the brain or the speaker, makes no sound, holds no reminder
+    off, and doesn't use up the rate limit."""
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    matcher = FakeMatcher(0.9)
+    sat, p = _vm_sat(make_sat, monkeypatch, matcher)
+    before = _turns("vacation")
+
+    await _one_turn(sat)
+
+    assert not matcher.scored
+    assert p.status.await_count == 0 and p.stt.await_count == 0 and p.speak.await_count == 0
+    assert sat._chat.calls == []
+    assert sat._client.names == [RUN_START, STT_START, VAD_START, RUN_END]
+    assert _turns("vacation") == before + 1
+    assert sat._busy is False and len(sat._turn_starts) == 0
+    assert shared._last_voice_activity_at == 0.0
+
+
+async def test_vacation_mode_switched_on_mid_turn_is_not_an_error(sat, pipeline, monkeypatch):
+    """Switched on while the brain was answering: the reply is held back by
+    _announce_voice, the turn ends as `vacation`, and no error sound plays."""
+    pipeline.speak.return_value = "vacation"
+    before = _turns("vacation", helios="awake")
+
+    await _one_turn(sat)
+
+    assert pipeline.speak.await_count == 1
+    assert sat._client.names == [RUN_START, STT_START, VAD_START, RUN_END]
+    assert _turns("vacation", helios="awake") == before + 1
+    assert sat._history == []
+
+
+async def test_speak_reports_vacation_when_the_reply_is_held_back(sat, monkeypatch):
+    held = AsyncMock(return_value={"success": True, "suppressed": True, "reason": "vacation_mode"})
+    monkeypatch.setattr(reminder_manager, "_announce_voice", held)
+    assert await sat._speak("It's three o'clock.") == "vacation"
 
 
 async def test_voice_match_threshold_is_inclusive(make_sat, monkeypatch):

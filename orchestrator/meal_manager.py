@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from orchestrator import shared, state_store
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.vision_handler import analyze_image
 
 logger = logging.getLogger(__name__)
@@ -109,8 +110,10 @@ async def estimate_from_photo(photo_path: str) -> Dict[str, Any]:
     try:
         text = await analyze_image(data_uri, prompt=_ESTIMATE_PROMPT)
     except Exception as e:
-        logger.warning("[MEAL] Vision estimate failed: %s", e)
-        return {"error": f"Vision call failed: {e}"}
+        # Class only: the vision request carried MODEL_API_KEY, which httpx
+        # can quote in its message; this error reaches the dashboard.
+        logger.warning("[MEAL] Vision estimate failed: %s at %s", exc_brief(e), exc_where(e))
+        return {"error": f"Vision call failed ({exc_brief(e)})"}
 
     parsed = _parse_estimate(text)
     parsed["raw"] = text

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from zoneinfo import ZoneInfo
 
-from orchestrator import job_heartbeat, shared
+from orchestrator import job_heartbeat, shared, vacation_mode
 from orchestrator.metrics import (
     WIND_DOWN_DIM_LAST_RUN,
     WIND_DOWN_LAST_RUN,
@@ -56,7 +56,8 @@ async def wind_down_dim():
     """T-60 rung: activate the configured wind-down scene(s). Silent.
 
     Skipped under DND — scene.turn_on can raise lights that are already off,
-    which is the opposite of what an early goodnight asked for.
+    which is the opposite of what an early goodnight asked for — and in
+    vacation mode (the owner is away; someone else lives here for now).
     """
     # Stamp the heartbeat first, before any early return: this proves the job
     # body ran even on the nights it legitimately does no work (DND, or no
@@ -73,6 +74,10 @@ async def wind_down_dim():
     if shared.DND_ACTIVE:
         logger.info("[WIND_DOWN] DND active — skipping lights rung")
         return
+    if vacation_mode.is_on():
+        # The owner is away: don't dim the house on whoever is staying there.
+        logger.info("[WIND_DOWN] Vacation mode — skipping lights rung")
+        return
 
     # Entry log: without it, a misfired/dropped job and a broken HA call are
     # indistinguishable when debugging "lights didn't dim last night".
@@ -85,7 +90,7 @@ async def wind_down_dim():
                 logger.info(f"[WIND_DOWN] Scene activated: {scene}")
             else:
                 WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="failed").inc()
-                logger.warning(f"[WIND_DOWN] Scene activation failed: {scene}: {result.message}")
+                logger.warning(f"[WIND_DOWN] Scene activation failed: {scene}: {result.reason}")
         except Exception as e:
             WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="error").inc()
             logger.warning(f"[WIND_DOWN] Scene activation error: {scene}: {e}")
@@ -102,6 +107,9 @@ async def wind_down_nudge():
     try:
         if shared.DND_ACTIVE:
             logger.info("[WIND_DOWN] DND active — skipping nudge")
+            return
+        if vacation_mode.is_on():
+            logger.info("[WIND_DOWN] Vacation mode — skipping nudge")
             return
         try:
             from orchestrator import routine_manager

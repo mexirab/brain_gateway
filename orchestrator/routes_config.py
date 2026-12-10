@@ -6,6 +6,7 @@ Backs the four panels in the dashboard `/settings` page:
 - Identity & tone   → user_profile.yaml overrides
 - Selfcare nudges   → data/selfcare_schedule.yaml (categories.*)
 - Quiet hours       → data/selfcare_schedule.yaml (quiet_hours.*)
+- Vacation mode     → app_state `vacation_mode` (vacation_mode.py, not YAML)
 - Recurring reminders → routes_config_recurring.py (separate file to keep
   this one focused on YAML-backed settings)
 
@@ -24,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +366,48 @@ async def put_quiet_hours(req: Request):
     after = saved.get("quiet_hours", {})
     log_config_change("quiet_hours", before, after)
     logger.info(f"[CONFIG] Quiet hours updated: {sorted(updates)}")
+    return JSONResponse(after)
+
+
+# ---------------------------------------------------------------------------
+# Vacation mode panel — keep Jess off every house speaker (vacation_mode.py)
+# ---------------------------------------------------------------------------
+
+
+class VacationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Strict: "false" (a string) must not read as on.
+    enabled: StrictBool
+
+
+@router.get("/vacation")
+async def get_vacation():
+    from orchestrator import vacation_mode
+
+    return JSONResponse(vacation_mode.status())
+
+
+@router.put("/vacation")
+async def put_vacation(req: Request):
+    body = await _parse_json_body(req)
+    try:
+        payload = VacationIn.model_validate(body)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=_format_validation_errors(e)) from None
+
+    from orchestrator import vacation_mode
+    from orchestrator.config_writer import log_config_change
+
+    before = vacation_mode.status()
+    try:
+        after = vacation_mode.set_enabled(payload.enabled)
+    except Exception as e:  # noqa: BLE001 — a DB write failure: say so, state unchanged
+        logger.error(f"[CONFIG] Vacation mode write failed: {type(e).__name__}")
+        raise HTTPException(status_code=500, detail="Couldn't save vacation mode") from None
+    if before["enabled"] != after["enabled"]:
+        log_config_change("vacation", before, after)
+    logger.info(f"[CONFIG] Vacation mode {'on' if after['enabled'] else 'off'}")
     return JSONResponse(after)
 
 

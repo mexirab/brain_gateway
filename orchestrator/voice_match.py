@@ -89,6 +89,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from orchestrator.json_depth import loads_bounded
+
 logger = logging.getLogger(__name__)
 
 MODEL_REPO = "Wespeaker/wespeaker-voxceleb-resnet34-LM"
@@ -115,6 +117,7 @@ MIN_FBANK_FRAMES = 30  # ~0.3 s: below this there is no voice to compare
 
 VOICEPRINTS_VERSION = 1
 VOICEPRINTS_MAX_BYTES = 256 * 1024
+VOICEPRINTS_MAX_DEPTH = 16  # the file nests 3 deep; checked before json.loads (json_depth)
 VOICEPRINT_ID_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_VOICEPRINTS = 8
 
@@ -222,7 +225,7 @@ def load_voiceprints(path: str) -> Dict[str, np.ndarray]:
             text = f.read(VOICEPRINTS_MAX_BYTES + 1)  # bounded: no size-check/read race
         if len(text) > VOICEPRINTS_MAX_BYTES:
             raise VoiceMatchUnavailable("voiceprints_invalid")
-        data = json.loads(text)
+        data = loads_bounded(text, VOICEPRINTS_MAX_DEPTH)
     except FileNotFoundError as e:
         raise VoiceMatchUnavailable("no_voiceprints") from e
     except (OSError, ValueError, RecursionError) as e:

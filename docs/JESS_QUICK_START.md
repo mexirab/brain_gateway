@@ -95,6 +95,8 @@ The assistant also proactively announces upcoming events with escalating alerts 
 
 If you set up ntfy or Pushover in the wizard, every reminder includes one-tap **Done** and **Snooze** buttons on the lockscreen.
 
+After Jess reads an email, web page, document or photo, she saves, schedules or adds things only when your message asked for it ("check my email and add the dentist appointment to my calendar"). If the content itself suggests a change, she asks first — "The email mentions a dentist appointment Tuesday at 3. Want me to add it to your calendar?" — and "yes" does it.
+
 ---
 
 ## Self-care nudges
@@ -199,6 +201,7 @@ New or changed files in your RAG folder are picked up automatically within a cou
 | Say this | What happens |
 |----------|--------------|
 | "Goodnight" / "Bedtime" | DND: all announcements suppressed until morning |
+| (Away from home? Dashboard → Settings → Vacation Mode) | Jess stays off the house speakers until you switch it off; reminders still reach your phone |
 | "Good morning" | Wakes the assistant back up (auto-clears when morning briefing fires 5–11am) |
 
 Quiet hours can also be scheduled in `/settings → Quiet Hours` (with per-day-of-week control).
@@ -250,7 +253,37 @@ Off unless `RESEARCH_HELPER_ENABLED=true` in `.env`. Text chat only, not voice.
 |----------|--------------|
 | "Look up how to do X in the latest version of <library>" / "What does this error mean: …" | Jess hands the technical question to a research helper that checks current docs (Context7) and the web, then answers with sources. Usually 10–15 s, up to about a minute; the chat shows nothing meanwhile. For questions Jess already knows, she just answers |
 
-The question leaves the house, so the helper never sees your memory, meds or calendar, and questions containing your name, medication names, email addresses, phone numbers, passwords/keys or home-network addresses are refused. Answers can still be wrong in details — check the listed sources before running a command.
+To have a page read, paste its link into your own message: Jess won't hand the helper a link that came from somewhere else. The question leaves the house, so the helper never sees your memory, meds or calendar, and questions containing your name, medication names, email addresses, phone numbers, passwords/keys or home-network addresses are refused. Answers can still be wrong in details — check the listed sources before running a command.
+
+---
+
+## Pictures & short videos (optional)
+
+Off unless `COMFYUI_ENABLED=true` (a ComfyUI server on a GPU box: `docs/PICTURES_AND_VIDEOS.md`). Works by voice too; the result arrives in the dashboard chat.
+
+| Say this | What happens |
+|----------|--------------|
+| "Make me a picture of a lighthouse at dusk" / "Draw a cat in a spacesuit" | Jess starts it and says it's on its way; within a minute a card with the picture shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 3 second video of waves on rocks" | Same, 1-5 s long; a 5-second video takes about 3 minutes |
+| (share a photo) "Animate this photo" / "Turn this photo into a short video" | The video starts from the photo you just shared |
+| (share a photo of your pets) "Make a picture of my cat and dog from this photo, on a beach" | New pictures of the pets (or animals, or things) in the photo, in the scene you describe. Photos with a person in them, even a hand, are refused |
+| (the picture box is asleep) "Make me a picture of…" | Jess wakes it and asks you to try again in about two minutes; nothing is started yet |
+
+Tap the thumbnail for full size. To look closer at a picture, tap a spot (or the magnifier) to zoom in there, drag to look around, pinch for more, and tap again or **Fit** for the whole picture. **Save** puts it in Photos (phone) or downloads it. The card clears after a day, and Jess deletes her copy after a week. Prompts about children, and pictures or videos made from a real photo, never come out sexual: those are refused.
+
+---
+
+## Songs (optional)
+
+Off unless `MUSIC_ENABLED=true` (an ACE-Step server on a GPU box: `docs/MUSIC.md`). Works by voice too; the song arrives in the dashboard chat.
+
+| Say this | What happens |
+|----------|--------------|
+| "Make me a song about finishing the laundry" / "Write a lullaby for my nephew" | Jess writes the words, starts it and says it's on its way; within a minute or two a card with a player shows up in Chat (plus a notification when Web Push is on) |
+| "Make a 1-minute jazzy jingle about Mondays" / "Make a lo-fi instrumental for focusing" | Same, 30 seconds to 4 minutes long (default 2); say "instrumental" for no singing |
+| "Turn this poem into a song" (with your own words) | Jess uses your words as the lyrics |
+
+Press play on the card; it pauses when Jess starts talking. **Save** opens the share sheet on a phone ("Save to Files") or downloads it on a computer. The card clears after a day, and Jess deletes her copy after a week. "Play a song" is still the speakers, not this.
 
 ---
 
@@ -265,10 +298,14 @@ The question leaves the house, so the helper never sees your memory, meds or cal
 | "Add my home gym — just dumbbells and a kettlebell" | Adds a workout location from a template |
 | "My home gym has a pull-up bar now" | Adds equipment to a location |
 | "My dumbbells go up to 50" / "I have a 25 and a 35 pound kettlebell" | Sets that location's weight limits |
-| "I did 3 sets of bench press at 135 for 10 reps" | Logs the sets, updates PR tracking |
+| "I did 3 sets of bench press at 135 for 10 reps" | Logs the sets, updates PR tracking. A weighted lift needs the weight: if you leave it out, Jess asks |
+| "I did 20 push-ups" / "Held a plank for 45 seconds" | Bodyweight moves need no weight; planks, wall sits and cardio moves are logged in seconds |
+| "Add an exercise: hack squat machine, quads" / "Add diamond push-ups, triceps, bodyweight" | Saves your own exercise (a machine or variation the built-in list lacks) so it can go in a workout and progress. Jess never picks it by herself: ask her to add it to today's plan |
 | "Show me today's workout" | Reads back the plan + what you've logged |
 | "How do I do a goblet squat?" | Step-by-step form cues (or a video link if there's no stored guide). On the dashboard, tap an exercise name for photos + steps |
 | "Swap out the deadlifts" | Modifies today's plan in place — if the replacement needs gear this location lacks, Jess keeps the original and suggests alternatives |
+
+**Timed sets and rest:** planks, wall sits and cardio moves (jumping jacks, high knees, burpees…) are done for a time: 30 s to start, +5 s each time you hold every set for the full time. At home or a bodyweight-only spot, the workout starts with 2 cardio moves to warm up. Each exercise says how long to rest between sets (30–45 s for light or cardio work, 1–2 min for heavy lifts). On the dashboard, tapping ✓ starts a rest countdown that chimes when it's over; timed sets have a Start/Stop stopwatch.
 
 **How weights go up:** Jess looks at what you actually logged for each exercise. Finish every set at the planned weight and reps → a bit heavier next time (+5 lb, +10 lb on big leg lifts). Miss a set → same weight again. Miss twice at the same weight → about 10% lighter to build back up. Away from a lift for 3+ weeks → you restart around 90%. Bodyweight moves, and gear that can't go heavier (home dumbbells, your heaviest kettlebell), add a rep instead. Each exercise shows a short note like "+5 lb from last time".
 
@@ -338,6 +375,7 @@ Highlights:
 - **Reminders** — see + ack pending reminders from any device
 - **Selfcare today** — at-a-glance status for meals / meds / water / movement
 - **Chat by voice** — tap the mic to send a voice message (Jess answers aloud; if it didn't hear you, it says so under the box, e.g. "Didn't catch anything"), or the call button (sound-wave icon) for a hands-free conversation: talk, she answers, she listens again. Tap End to stop. Needs Helios awake; it can't tell you apart from other people talking nearby.
+- **Hear part of a reply again** — highlight words in one of Jess's chat replies (long-press on the phone) and a bar appears above the message box: **Play selection** reads just those words, **Play from here** reads from there to the end of that reply. Handy when a long spoken reply stopped at "The rest is on screen" or got cut off: highlight where she stopped and carry on. The ✕ closes the bar.
 - **Chat avatar (optional)** — tap the person icon in the chat header to show a 3D Jess who reacts while listening/thinking and lip-syncs her spoken replies. Needs a model file set up by whoever runs the box.
 - **Mobile-friendly** — works as a PWA from your phone home screen
 

@@ -178,6 +178,39 @@ def _reset_announcement_routes_cache():
 
 
 @pytest.fixture(autouse=True)
+def _reset_strict_replies():
+    """tool_intent fingerprints every loop reply (``_MODEL_REPLIES``) and the
+    reply of every turn that ended strict (``_STRICT_REPLIES``), module
+    globals: a later turn answering a strict one is strict, and a model reply
+    never counts as a reminder an ack answers. A mock reply like "Done." from
+    one test must never change another test's turn. Cleared only once the
+    module is loaded (importing it loads the embedding model)."""
+    import sys
+
+    module = sys.modules.get("orchestrator.tool_intent")
+    if module is not None:
+        module._STRICT_REPLIES.clear()
+        module._MODEL_REPLIES.clear()
+    yield
+    module = sys.modules.get("orchestrator.tool_intent")
+    if module is not None:
+        module._STRICT_REPLIES.clear()
+        module._MODEL_REPLIES.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_vacation_mode():
+    """vacation_mode keeps its state in a module global that silences every
+    announcement: a test that switches it on must never leak that into the
+    next one (it would quietly change what later announcement tests see)."""
+    from orchestrator import vacation_mode
+
+    vacation_mode._since = None
+    yield
+    vacation_mode._since = None
+
+
+@pytest.fixture(autouse=True)
 def _no_ha_registry_network(monkeypatch):
     """The HA guard warms ``ha_registry`` (a WebSocket read of HA's
     registries) before every chat/NLP call. No test reaches a real HA: start

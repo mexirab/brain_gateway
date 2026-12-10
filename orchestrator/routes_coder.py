@@ -19,9 +19,8 @@ session routes use the usual {ok, error} envelope.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -29,6 +28,7 @@ from pydantic import ValidationError
 
 from orchestrator import coder_gate, shared
 from orchestrator.config import settings as _settings
+from orchestrator.json_depth import loads_bounded
 from orchestrator.metrics import (
     CODER_BRAIN_TOKENS_TOTAL,
     CODER_DROPPED_KEYS_TOTAL,
@@ -36,6 +36,7 @@ from orchestrator.metrics import (
     CODER_REQUESTS_TOTAL,
     CODER_SESSIONS_TOTAL,
 )
+from orchestrator.request_body import read_capped as _read_capped
 from orchestrator.schemas import CoderSessionRequest, error_response, ok_response
 
 logger = logging.getLogger(__name__)
@@ -52,16 +53,6 @@ def _error(status: int, message: str, err_type: str, retry_after: Optional[int] 
 def _bearer(request: Request) -> str:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     return token.strip() if scheme.lower() == "bearer" else ""
-
-
-async def _read_capped(request: Request, limit: int) -> Optional[bytes]:
-    """The body, or None once it passes ``limit`` (chunked bodies included)."""
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf += chunk
-        if len(buf) > limit:
-            return None
-    return bytes(buf)
 
 
 async def _gate_token(request: Request) -> Optional[Dict[str, Any]]:
@@ -115,12 +106,24 @@ async def coder_chat(request: Request) -> Response:
         admission.release()
 
 
+def _parse_chat_body(raw: bytes, max_tokens_cap: int) -> Tuple[bool, Dict[str, Any], List[str]]:
+    """(wants_stream, upstream body, dropped keys). Runs in a worker thread: the
+    depth check and the filter are Python loops that give up the GIL, so a
+    hostile 2 MB body can't hold the event loop for their whole run."""
+    # Decode first: the depth check and the parser must read the same text
+    # (json.loads on bytes also takes UTF-16/32). UnicodeDecodeError is a ValueError.
+    body = loads_bounded(raw.decode("utf-8-sig"), coder_gate.MAX_BODY_DEPTH)
+    up, dropped = coder_gate.sanitize_request(body, max_tokens_cap)
+    return isinstance(body, dict) and body.get("stream") is True, up, dropped
+
+
 async def _serve_chat(request: Request, admission: coder_gate.Admission, token_id: str, count) -> Response:
     try:
         await asyncio.to_thread(coder_gate.count_request, token_id)
     except Exception as exc:  # noqa: BLE001 — budgets are re-checked before the brain anyway
         logger.error("[CODER] Request not counted for token %s: %s", token_id, type(exc).__name__)
-    # Parsing JSON runs on the event loop Jess shares, so each token gets a byte budget.
+    # Parsing competes with the event loop Jess shares (json.loads holds the GIL),
+    # so each token gets a byte budget.
     allowance = coder_gate.bytes_allowance(token_id)
     limit = min(coder_gate.MAX_BODY_BYTES, allowance)
     raw = await _read_capped(request, limit)
@@ -133,8 +136,9 @@ async def _serve_chat(request: Request, admission: coder_gate.Admission, token_i
         return _error(413, "request body too large", "too_large")
     coder_gate.note_bytes(token_id, len(raw))
     try:
-        body = json.loads(raw)
-        up, dropped = coder_gate.sanitize_request(body, _settings.coder_max_tokens_per_request)
+        wants_stream, up, dropped = await asyncio.to_thread(
+            _parse_chat_body, raw, _settings.coder_max_tokens_per_request
+        )
     except (ValueError, RecursionError, OverflowError, coder_gate.GateRejected) as exc:
         reason = exc.reason if isinstance(exc, coder_gate.GateRejected) else "bad_json"
         CODER_REJECTED_TOTAL.labels(reason=reason).inc()
@@ -144,8 +148,6 @@ async def _serve_chat(request: Request, admission: coder_gate.Admission, token_i
             logger.warning("[CODER] Token %s revoked after %d refused requests", token_id, coder_gate.MAX_REJECTIONS)
         return _error(400, f"request refused by the coder gate ({reason})", "invalid_request_error")
     del raw
-    wants_stream = isinstance(body, dict) and body.get("stream") is True
-    del body
     for key in dropped:
         CODER_DROPPED_KEYS_TOTAL.labels(key=coder_gate.dropped_key_label(key)).inc()
 
@@ -211,7 +213,7 @@ async def mint_session(request: Request) -> Response:
         return error_response("Not found", 404)
     raw = await request.body()
     try:
-        data = json.loads(raw) if raw.strip() else {}
+        data = loads_bounded(raw.decode("utf-8-sig"), coder_gate.MAX_BODY_DEPTH) if raw.strip() else {}
         body = CoderSessionRequest.model_validate(data)
     except (ValueError, RecursionError, ValidationError):
         return error_response("body: {label?: a-z 0-9 and dashes (max 40), hours?: positive number}", 400)

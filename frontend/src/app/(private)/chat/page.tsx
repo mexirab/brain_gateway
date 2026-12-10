@@ -13,6 +13,10 @@ import MessageBubble from '@/components/chat/MessageBubble';
 import ChatInput, { type SendSource } from '@/components/chat/ChatInput';
 import ChatSidebar from '@/components/chat/ChatSidebar';
 import useTTSPlayback from '@/hooks/useTTSPlayback';
+import useSpeakableSelection from '@/hooks/useSpeakableSelection';
+import { replayText, selectedWords, textFromSelection } from '@/lib/speech-selection';
+import { cleanForSpeech } from '@/lib/speech-text';
+import SelectionSpeakBar from '@/components/chat/SelectionSpeakBar';
 import useVoiceCall from '@/hooks/useVoiceCall';
 import VoiceCallBar from '@/components/chat/VoiceCallBar';
 import InboxTray from '@/components/chat/InboxTray';
@@ -67,6 +71,15 @@ export default function ChatPage() {
     beginReply, pushText, endReply, speakText, stop: stopSpeech,
   } = useTTSPlayback();
   const ttsEnabledRef = useRef(false);
+  const { selection, clear: clearSelection, barRef, onBarMouseDown } = useSpeakableSelection();
+  // What the last tap asked to hear, so "tap to retry" on a bubble repeats
+  // a played selection instead of jumping back to the whole message.
+  const lastSpokenRef = useRef<{ key: string; text: string } | null>(null);
+  const speak = useCallback((key: string, text: string) => {
+    unlock();
+    lastSpokenRef.current = { key, text };
+    speakText(key, text);
+  }, [unlock, speakText]);
   // Set after useVoiceCall below; lets earlier callbacks end a call.
   const callEndRef = useRef<() => void>(() => {});
   const messagesRef = useRef<DisplayMessage[]>([]);
@@ -142,6 +155,7 @@ export default function ChatPage() {
     try {
       const { messages: saved } = await api.getConversationMessages(convId);
       stopSpeech();
+      clearSelection();
       callEndRef.current();
       const display: DisplayMessage[] = saved.map((m) => ({
         uid: nextUid(),
@@ -156,25 +170,27 @@ export default function ChatPage() {
       setMessages(display);
       setActiveConvId(convId);
     } catch { /* ignore */ }
-  }, [stopSpeech]);
+  }, [stopSpeech, clearSelection]);
 
   // Create new conversation
   const createNewChat = useCallback(async () => {
     stopSpeech();
+    clearSelection();
     callEndRef.current();
     setMessages([]);
     setActiveConvId(null);
-  }, [stopSpeech]);
+  }, [stopSpeech, clearSelection]);
 
   // Delete conversation
   const handleDelete = useCallback(async (convId: string) => {
     await api.deleteConversation(convId);
     setConversations((prev) => prev.filter((c) => c.id !== convId));
     if (activeConvId === convId) {
+      clearSelection();
       setMessages([]);
       setActiveConvId(null);
     }
-  }, [activeConvId]);
+  }, [activeConvId, clearSelection]);
 
   // Ensure a conversation exists (create on first message if needed)
   const ensureConversation = useCallback(async (firstMessage: string): Promise<string> => {
@@ -230,6 +246,7 @@ export default function ChatPage() {
   }, [annHistory]);
 
   const handleSend = async (text: string, source: SendSource, images: string[] = []) => {
+    clearSelection();
     // Snapshot the history BEFORE adding this turn: messagesRef is synced by
     // an effect, and after the await below it can already contain the new
     // user message + empty placeholder (first message of a new chat) — which
@@ -370,6 +387,34 @@ export default function ChatPage() {
   const wasInCallRef = useRef(false);
   useEffect(() => { wasInCallRef.current = call.active; }, [call.active]);
 
+  // The reply the highlight is in (gone if the chat was switched since).
+  const selectedMsg = selection
+    ? messages.find((m) => m.uid === selection.uid && m.role === 'assistant' && !m.error)
+    : undefined;
+  const barShown = !!(selection && selectedMsg && !call.active);
+  const selectedText = selection && selectedMsg ? selectedWords(selectedMsg.content, selection) : '';
+  const fromHereText = selection && selectedMsg ? textFromSelection(selectedMsg.content, selection.offset) : '';
+  const inputAreaRef = useRef<HTMLDivElement>(null);
+
+  // The bar takes its height from the bottom of the message list, which can
+  // hide the very words just highlighted: scroll them back into view.
+  useEffect(() => {
+    if (!barShown) return;
+    const list = scrollRef.current;
+    const sel = document.getSelection();
+    if (!list || !sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    const first = sel.getRangeAt(0).getClientRects()[0];
+    const bottom = list.getBoundingClientRect().bottom;
+    if (first && first.bottom > bottom - 8) list.scrollTop += first.bottom - bottom + 16;
+  }, [barShown]);
+
+  const dismissSelection = useCallback((viaKeyboard: boolean) => {
+    clearSelection();
+    // Don't drop keyboard / VoiceOver users on <body>. Not on a tap: focusing
+    // the textarea would pop the phone keyboard.
+    if (viaKeyboard) inputAreaRef.current?.querySelector('textarea')?.focus();
+  }, [clearSelection]);
+
   const avatarMode: AvatarMode =
     speech.status === 'speaking' ? 'speaking'
       : call.phase === 'listening' || call.phase === 'hearing' ? 'listening'
@@ -492,7 +537,10 @@ export default function ChatPage() {
               announcement={msg.announcement}
               isStreaming={streaming && i === messages.length - 1 && msg.role === 'assistant'}
               speechStatus={speech.key === msg.uid ? speech.status : undefined}
-              onSpeak={msg.error ? undefined : () => { unlock(); speakText(msg.uid, msg.content); }}
+              onSpeak={msg.error ? undefined : () => {
+                speak(msg.uid, replayText(speech, lastSpokenRef.current, msg.uid, msg.content));
+              }}
+              speakId={msg.error ? undefined : msg.uid}
             />
           ))}
         </div>
@@ -502,7 +550,7 @@ export default function ChatPage() {
         </span>
 
         {/* Input */}
-        <div className="px-4 pb-4">
+        <div ref={inputAreaRef} className="px-4 pb-4">
           {call.error && !call.active && (
             <div className="flex items-center justify-between gap-2 mb-2 px-3 py-2 rounded-lg bg-surface-overlay/40 text-xs text-content-secondary" role="alert">
               <span>{call.error}</span>
@@ -513,6 +561,22 @@ export default function ChatPage() {
                 Dismiss
               </button>
             </div>
+          )}
+          {barShown && selectedMsg && (
+            <SelectionSpeakBar
+              text={selectedText}
+              onPlaySelection={() => speak(selectedMsg.uid, selectedText)}
+              onPlayFromHere={() => speak(selectedMsg.uid, fromHereText)}
+              // Nothing speakable (only a URL / code / emoji), or this reply's
+              // speech is still starting: a re-tap would only queue more work
+              // on the one-job-at-a-time voice card (a started synth can't be
+              // cancelled server-side).
+              selectionDisabled={!cleanForSpeech(selectedText) || (speech.key === selectedMsg.uid && speech.status === 'loading')}
+              fromHereDisabled={!cleanForSpeech(fromHereText) || (speech.key === selectedMsg.uid && speech.status === 'loading')}
+              onDismiss={dismissSelection}
+              barRef={barRef}
+              onMouseDown={onBarMouseDown}
+            />
           )}
           {call.active ? (
             <VoiceCallBar
@@ -527,7 +591,7 @@ export default function ChatPage() {
               disabled={streaming}
               onUserGesture={unlock}
               onRecordStart={stopSpeech}
-              onStartCall={() => { stopSpeech(); call.start(); }}
+              onStartCall={() => { stopSpeech(); clearSelection(); call.start(); }}
               focusCallButton={wasInCallRef.current}
             />
           )}

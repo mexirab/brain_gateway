@@ -6,6 +6,7 @@ import {
 } from '@/lib/speech-queue';
 import { SpeechSegmenter, segmentForSpeech } from '@/lib/speech-text';
 import { emitSpeechClip } from '@/lib/speech-clip-bus';
+import useScreenAwakeWhile from './useScreenAwakeWhile';
 
 const PROXY = '/api/proxy';
 const LS_KEY = 'tts_enabled';
@@ -219,6 +220,8 @@ export default function useTTSPlayback(): UseTTSPlaybackReturn {
   useEffect(() => () => { queueRef.current?.stop(); }, []);
 
   const isSpeaking = speech.status === 'loading' || speech.status === 'speaking';
+  // A full-budget reply runs ~2.3 min, past a 1-min auto-lock.
+  useScreenAwakeWhile(isSpeaking);
 
   return {
     ttsEnabled, setTtsEnabled, speech, isSpeaking, unlock,

@@ -76,7 +76,7 @@ def _multipart(mime: str, *parts: dict) -> dict:
 
 def _client(monkeypatch, http: httpx.AsyncClient | None = None) -> GoogleGmailClient:
     creds = SimpleNamespace(expired=False, refresh_token="r", token="tok", valid=True)
-    monkeypatch.setattr(google_gmail, "get_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr(google_gmail, "load_credentials", lambda *a, **k: creds)
     return GoogleGmailClient(http_client=http)
 
 
