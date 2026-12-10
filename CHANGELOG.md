@@ -4,6 +4,59 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Alert when the Light Phone bridge turns itself off (2026-12-09)
+
+Branch `fix/light-bridge-off-alert` (PR #236), built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).
+
+### Why
+With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at config load (`validate_light_config` refuses a Light setting), at startup when the orchestrator isn't on light-edge-net (`light_auth.startup_check`), or when push init raises. Then every `/light/` call 404s with no counter, `bgw_light_devices_approved` stays 0, and `LightPhoneSilent` (gated on it) can't fire. Only an ERROR log line said so.
+
+### Added
+- **`bgw_light_enabled{state="configured|effective"}`** gauge (`orchestrator/metrics.py`, pre-created at 0): `configured` = `LIGHT_ENABLED` as `.env` had it, `effective` = whether the bridge serves. Set together, once, at startup.
+- **`LightBridgeOff`** alert (`monitoring/prometheus/alert-rules.yml`): configured 1, effective 0. Warning, `for: 5m`, `keep_firing_for: 15m` (a restart drops the series for a scrape). Routed quiet (`pushover-quiet`) with `LightPhoneSilent`, 24h repeat. Runbook: `monitoring/README.md` → Light Phone bridge.
+- **Light Bridge** stat, first on the "Light Phone" row: OFF IN .ENV / ON / red TURNED ITSELF OFF.
+- `settings.light_requested` (`orchestrator/config.py`): what `LIGHT_ENABLED` said before the validator could turn it off. A private attribute, so no env var sets it.
+
+### Changed
+- `light_auth.start_bridge()` now holds the bridge's startup block (edge check, push init, fail closed on any exception) that sat inline in `orchestrator.py`, so the startup paths have tests.
+- The config validator's ERROR line ends `Light Phone bridge OFF.` (was `disabling the Light Phone bridge.`), so `grep 'bridge OFF'` finds all three causes.
+- That validator line is written while the settings load, before JSON logging exists, so it reaches `docker logs` as bare text with no level: Loki's level filters and the self-audit miss it. `start_bridge()` now repeats it as `[LIGHT] LIGHT_ENABLED=true but <reason>; Light Phone bridge OFF.` through the JSON handler (`settings.light_off_reason` keeps the validator's fixed reason string).
+- Runbook: `grep 'bridge OFF' | tail -1`, with Loki `{container="brain-orchestrator"} |= "bridge OFF"` once `docker logs` has rotated. A state-DB failure at startup is not a bridge-off cause: `light_push.init()` catches it, and the bridge stays on with WARNING `Device gauge refresh failed`.
+- `.claude/agents/prod-support.md`: Light Phone metric table + a "The Light Phone gets nothing" diagnosis entry.
+- `orchestrator/metrics.py` comments: the request-body counter has a Grafana panel now; `bgw_light_push_total{result="stale"}` is not a send (the phone was removed, unapproved or lost push during the debounce), so it moved to the not-a-send list (HELP text too).
+
+### Upgrade actions
+None beyond the deploy (CI recreates the orchestrator and reloads the rules). Check the rule loaded: `curl -s localhost:9090/api/v1/rules | grep -c LightBridgeOff` should print 1.
+
+### Files
+`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `TECHNICAL_REFERENCE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
+
+---
+
+## [Unreleased] — Grafana "Light Phone" row (2026-12-09)
+
+Branch `feat/light-grafana-row`, built on `fix/light-silent-alert` (merge that first: two panels read its new series). Dashboard and docs only: no `orchestrator/` file, so the deploy doesn't recreate the orchestrator.
+
+### Why
+The Light Phone metrics had no Grafana panels, so "is the phone still calling?" or "are voice turns failing?" needed hand-written PromQL.
+
+### Added
+- **"Light Phone" row** on the "Brain Gateway" dashboard (`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, after Telegram Bot):
+  - Stats: Since the Light Phone Last Called (`(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0`, unit duration, orange at 6h, red at 12h = `LightPhoneSilent`'s threshold), Approved Light Phones, Push-Capable Light Phones.
+  - Turns (6h): chat turns by result, voice turns by kind/result, shortcuts run by result, turn time p95 (chat turn + each voice stage).
+  - Edge (6h / 1h): push wake-ups by result, auth refusals by reason plus lockouts and edge-blocked, request bodies refused before auth by surface/reason (all routes).
+- Every Light series now has a panel. Each panel's description says what its labels mean, checked against the code.
+- The count panels drop zero series (`> 0`): every Light series is pre-created at 0, and 20 flat voice lines would bury the one that moved. No data there = nothing in the window. Lines don't bridge quiet hours (`span_nulls=False`).
+- The stat descriptions name the one blind spot: the bridge can switch itself off at startup, and then `LightPhoneSilent` can't fire either (`docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'`).
+
+### Upgrade actions
+None. Grafana reads `grafana/provisioning/` as a directory mount and rescans it every 30 s, so the deploy's fast-forward is enough. Until `fix/light-silent-alert` is deployed, Approved Light Phones, Since the Light Phone Last Called and Request Bodies Refused show No data.
+
+### Files
+`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `CHANGELOG.md`
+
+---
+
 ## [Unreleased] — LightPhoneSilent covers a phone without push (2026-12-09)
 
 Branch `fix/light-silent-alert`. Monitoring and metrics only.

@@ -689,7 +689,7 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
 
 ## Light Phone API
 
-`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_voice.py` (voice jobs), `light_shortcuts.py` (HA shortcuts); `stt_client.py` (STT, shared with Telegram). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
+`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement, startup: `start_bridge`), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_voice.py` (voice jobs), `light_shortcuts.py` (HA shortcuts); `stt_client.py` (STT, shared with Telegram). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
 
 **Auth** (in `BearerAuthMiddleware`, right after the coder-net guard, before every other exemption):
 - Edge requests get 404 for any path outside `/light/v1/`, whatever token they send. A request is "edge" when it arrived on the local socket `LIGHT_EDGE_ADDRESS`, or its peer is in `LIGHT_EDGE_SUBNET` (an unparseable value falls back to the default).

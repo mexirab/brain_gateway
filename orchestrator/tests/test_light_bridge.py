@@ -82,7 +82,8 @@ def _settings_from(env: dict) -> Settings:
 
 class TestConfig:
     def test_good_config_stays_on(self):
-        assert _settings_from({"LIGHT_ENABLED": "true", "LIGHT_TOKEN": LIGHT}).light_enabled is True
+        s = _settings_from({"LIGHT_ENABLED": "true", "LIGHT_TOKEN": LIGHT})
+        assert (s.light_enabled, s.light_off_reason) == (True, "")
 
     @pytest.mark.parametrize(
         "env",
@@ -100,8 +101,33 @@ class TestConfig:
             pytest.param({"LIGHT_TOKEN": LIGHT, "LIGHT_SELF_URL": "https://evil.example"}, id="self-url-not-loopback"),
         ],
     )
-    def test_unsafe_config_disables(self, env):
-        assert _settings_from({"LIGHT_ENABLED": "true", **env}).light_enabled is False
+    def test_unsafe_config_disables(self, env, caplog):
+        s = _settings_from({"LIGHT_ENABLED": "true", **env})
+        assert s.light_enabled is False
+        # LightBridgeOff still knows .env asked for the bridge, and why it's off.
+        assert s.light_requested is True
+        # The runbook's grep: every cause's ERROR line ends "bridge OFF".
+        assert f"LIGHT_ENABLED=true but {s.light_off_reason}; Light Phone bridge OFF." in caplog.text
+
+    @pytest.mark.parametrize(
+        "env, requested",
+        [
+            pytest.param({"LIGHT_ENABLED": "true", "LIGHT_TOKEN": LIGHT}, True, id="on"),
+            pytest.param({"LIGHT_ENABLED": "false", "LIGHT_TOKEN": LIGHT}, False, id="off"),
+            pytest.param({}, False, id="unset"),
+        ],
+    )
+    def test_requested_follows_env(self, env, requested):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LIGHT_ENABLED", None)
+            s = _settings_from(env)
+        assert (s.light_requested, s.light_enabled) == (requested, requested)
+
+    def test_requested_is_not_an_env_setting(self):
+        """Guards against a refactor that makes it a public (env-settable) field
+        or drops the validator's assignment; the validator overwrites it anyway."""
+        s = _settings_from({"LIGHT_REQUESTED": "true", "_LIGHT_REQUESTED": "true", "LIGHT_ENABLED": "false"})
+        assert s.light_requested is False
 
     def test_clamps(self):
         s = _settings_from({"LIGHT_CHAT_SYNC_SECONDS": "600", "LIGHT_PUSH_MIN_INTERVAL_SECONDS": "0"})
@@ -491,6 +517,148 @@ class TestDeviceGauges:
         light_push.delete_device(DEVICE)
         assert light_push.touch(DEVICE) is None
         assert _gauge("bgw_light_last_seen_timestamp_seconds") == datetime(2026, 12, 9, 8).timestamp()
+
+
+# ===========================================================================
+# Bridge startup: configured vs effective (LightBridgeOff's inputs)
+# ===========================================================================
+
+
+def _bridge_gauges() -> tuple[float | None, float | None]:
+    return (
+        REGISTRY.get_sample_value("bgw_light_enabled", {"state": "configured"}),
+        REGISTRY.get_sample_value("bgw_light_enabled", {"state": "effective"}),
+    )
+
+
+def _env_said(monkeypatch, requested: bool, reason: str = "") -> None:
+    """What .env / the config validator said. Patched on the class: the values
+    live in pydantic private attributes, which monkeypatch (pytest >= 9.2)
+    can't restore on the instance — its undo deletes them."""
+    monkeypatch.setattr(Settings, "light_requested", property(lambda self: requested))
+    monkeypatch.setattr(Settings, "light_off_reason", property(lambda self: reason))
+
+
+@pytest.fixture
+def bridge_start(monkeypatch, tmp_db, light_on):
+    """light_on as .env would have it (requested + enabled), an approved
+    phone in the table, the device gauges and both bridge gauges at a value
+    start_bridge must overwrite, and the edge address held unless a test says not."""
+    _env_said(monkeypatch, True)
+    monkeypatch.setattr(light_auth, "_address_is_local", lambda address: True)
+    _pair(endpoint=None)
+    light_push.LIGHT_DEVICES_APPROVED.set(0)
+    from orchestrator.metrics import LIGHT_BRIDGE_STATE
+
+    for state in ("configured", "effective"):
+        LIGHT_BRIDGE_STATE.labels(state=state).set(-1)
+    yield
+    for state in ("configured", "effective"):
+        LIGHT_BRIDGE_STATE.labels(state=state).set(0)
+
+
+class TestBridgeStartup:
+    def test_bridge_on(self, bridge_start, caplog):
+        caplog.set_level("INFO", logger="orchestrator.light_auth")
+        light_auth.start_bridge()
+        assert settings.light_enabled is True
+        assert _bridge_gauges() == (1, 1)
+        assert _gauge("bgw_light_devices_approved") == 1  # light_push.init seeded it
+        assert "Light Phone bridge on" in caplog.text
+        assert "bridge OFF" not in caplog.text
+
+    def test_failed_device_seed_keeps_the_bridge_on(self, bridge_start, caplog):
+        # light_push.init catches its own DB errors: the bridge serves, the
+        # seed is retried on the phone's next call (not LightBridgeOff).
+        with patch.object(light_push, "get_db", side_effect=RuntimeError("db gone")):
+            light_auth.start_bridge()
+        assert settings.light_enabled is True
+        assert _bridge_gauges() == (1, 1)
+        assert "Device gauge refresh failed: RuntimeError" in caplog.text
+        assert "bridge OFF" not in caplog.text
+
+    def test_edge_check_fails(self, bridge_start, monkeypatch, caplog):
+        monkeypatch.setattr(light_auth, "_address_is_local", lambda address: False)
+        light_auth.start_bridge()
+        assert settings.light_enabled is False
+        assert _bridge_gauges() == (1, 0)  # LightBridgeOff
+        assert _gauge("bgw_light_devices_approved") == 0  # init never ran: LightPhoneSilent is blind
+        assert "is not an address of this container; Light Phone bridge OFF" in caplog.text
+        assert caplog.text.count("bridge OFF") == 1  # the validator's repeat is for its own cause only
+        assert light_auth.check("/light/v1/status", _headers()) == (404, "not_found", None)
+
+    def test_init_raises(self, bridge_start, monkeypatch, caplog):
+        def boom():
+            raise RuntimeError("db gone")
+
+        monkeypatch.setattr(light_push, "init", boom)
+        light_auth.start_bridge()  # never raises into startup
+        assert settings.light_enabled is False  # fails closed
+        assert _bridge_gauges() == (1, 0)
+        assert "Startup init failed, bridge OFF: RuntimeError" in caplog.text
+        assert caplog.text.count("bridge OFF") == 1
+
+    def test_config_validator_turned_it_off(self, bridge_start, monkeypatch, caplog):
+        # .env said true, validate_light_config said no: startup_check returns
+        # early and nothing is initialised, but the gauge still tells the two apart.
+        monkeypatch.setattr(settings, "light_enabled", False)
+        _env_said(monkeypatch, True, "LIGHT_TOKEN is missing or shorter than 32 characters")
+        light_auth.start_bridge()
+        assert _bridge_gauges() == (1, 0)
+        assert _gauge("bgw_light_devices_approved") == 0
+        # Said again through JSON logging (the validator's own line predates it).
+        assert (
+            "[LIGHT] LIGHT_ENABLED=true but LIGHT_TOKEN is missing or shorter than 32 characters;"
+            " Light Phone bridge OFF." in caplog.text
+        )
+
+    def test_off_in_env(self, bridge_start, monkeypatch, caplog):
+        _env_said(monkeypatch, False)
+        monkeypatch.setattr(settings, "light_enabled", False)
+        light_auth.start_bridge()
+        assert _bridge_gauges() == (0, 0)  # off on purpose: no alert
+        assert "bridge OFF" not in caplog.text
+
+    def test_startup_calls_start_bridge_unconditionally(self):
+        """orchestrator._startup_logic calls light_auth.start_bridge() at its own
+        top level, not under an `if`: it is the only setter of both series (and
+        runs the edge check), so a gated or dropped call would leave
+        LightBridgeOff reading 0/0 forever. (Structural: running _startup_logic
+        needs the whole app.)"""
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(light_auth.__file__).with_name("orchestrator.py").read_text(encoding="utf-8"))
+        (startup,) = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_startup_logic"]
+        calls = [
+            s
+            for s in startup.body
+            if isinstance(s, ast.Expr)
+            and isinstance(s.value, ast.Call)
+            and ast.unparse(s.value) == "light_auth.start_bridge()"
+        ]
+        assert len(calls) == 1
+
+    def test_alert_reads_the_states_start_bridge_sets(self):
+        """LightBridgeOff (monitoring/prometheus/alert-rules.yml) must name the
+        series start_bridge sets, or it silently never fires."""
+        import re
+
+        import yaml
+
+        from orchestrator.tests._helpers import REPO_ROOT
+
+        rules = REPO_ROOT / "monitoring" / "prometheus" / "alert-rules.yml"
+        if not rules.is_file():
+            pytest.skip("monitoring/ not mounted")
+        expr = next(
+            rule["expr"]
+            for group in yaml.safe_load(rules.read_text())["groups"]
+            for rule in group.get("rules") or []
+            if rule.get("alert") == "LightBridgeOff"
+        )
+        assert re.findall(r'bgw_light_enabled\{state="(\w+)"\} == 1', expr) == ["configured", "effective"]
+        assert "unless ignoring(state)" in expr
 
 
 # ===========================================================================

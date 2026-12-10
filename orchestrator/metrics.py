@@ -36,9 +36,10 @@ REQUEST_LATENCY = Histogram(
 # surface: light (/light/*, published off the tailnet through Funnel) | api (every other route)
 # reason:  length_required (411: chunked/no length where one is needed, or any
 #          Transfer-Encoding on /light/) | too_large (413) | bad_length (400: unparsable Content-Length)
-# Never an alert: anyone on the internet can drive surface="light". No Grafana
-# panel yet (no Light row): query it. surface is the path, not the caller, so
-# LAN/tailnet calls to :8888/light/... count as light too.
+# Never an alert: anyone on the internet can drive surface="light". Grafana:
+# the "Light Phone" row's "Request Bodies Refused Before Auth" panel (all
+# surfaces). surface is the path, not the caller, so LAN/tailnet calls to
+# :8888/light/... count as light too.
 REQUEST_BODY_REFUSED_TOTAL = Counter(
     "bgw_request_body_refused_total",
     "Requests refused for their body size or framing, before auth",
@@ -2372,6 +2373,20 @@ CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
 
 # -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# Bridge on/off, both set once at startup (light_auth.start_bridge), 1 = on.
+# state: configured (LIGHT_ENABLED in .env, before any check) |
+#        effective (the bridge serves /light/v1 after the config validator,
+#        the light-edge-net check and push init).
+# configured 1 + effective 0 = the bridge turned itself off (LightBridgeOff):
+# every /light/ call then 404s uncounted, and LightPhoneSilent can't fire (no
+# approved phone is counted). The cause is the ERROR line containing "bridge OFF".
+LIGHT_BRIDGE_STATE = Gauge(
+    "bgw_light_enabled",
+    "Light Phone bridge on (1) or off (0): as configured in .env, and in effect after the startup checks",
+    ["state"],
+)
+for _s in ("configured", "effective"):
+    LIGHT_BRIDGE_STATE.labels(state=_s)
 # reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
 #         rate_limited (a device over its per-minute budget)
 LIGHT_AUTH_FAILURES_TOTAL = Counter(
@@ -2389,12 +2404,13 @@ LIGHT_EDGE_BLOCKED_TOTAL = Counter(
     "bgw_light_edge_blocked_total",
     "Requests from the light-edge proxy for a path outside /light/v1 (refused 404)",
 )
-# result (one per device): ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
-#         timeout | redirect (refused) | error | stale (endpoint changed during the debounce)
-# not a send: debounced | no_devices
+# result (one per device), sent: ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
+#         timeout | redirect (refused) | error
+# not a send: debounced | no_devices | stale (during the debounce the phone was removed,
+#         unapproved or lost its push endpoint; a changed endpoint is still woken)
 LIGHT_PUSH_TOTAL = Counter(
     "bgw_light_push_total",
-    "Light Phone push wake-ups (debounced / no_devices = nothing sent)",
+    "Light Phone push wake-ups (debounced / no_devices / stale = nothing sent)",
     ["result"],
 )
 for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):

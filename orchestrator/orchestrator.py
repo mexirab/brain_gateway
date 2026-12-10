@@ -821,21 +821,9 @@ async def _startup_logic():
         webpush_manager.init()
     except Exception as e:
         logger.error("[WEBPUSH] Startup init failed: %s", type(e).__name__, exc_info=True)
-    try:
-        # Turns the bridge off when the orchestrator isn't on light-edge-net.
-        light_auth.startup_check()
-        if _cfg.light_enabled:
-            from orchestrator import light_push
-
-            light_push.init()
-            logger.info(
-                "[LIGHT] Light Phone bridge on (push %s)",
-                "configured" if light_push.allowed_hosts() else "off: LIGHT_PUSH_ALLOWED_HOSTS is empty",
-            )
-    except Exception as e:
-        # Fail closed: an unchecked edge setup must not serve the bridge.
-        object.__setattr__(_cfg, "light_enabled", False)
-        logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
+    # Light Phone bridge: edge-net check + push init, fails closed (bridge off)
+    # and records configured vs effective for LightBridgeOff. Never raises.
+    light_auth.start_bridge()
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
         # prune old files, then pick up jobs a restart interrupted. Separate

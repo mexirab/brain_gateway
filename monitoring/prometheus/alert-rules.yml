@@ -1174,6 +1174,29 @@ groups:
         annotations:
           summary: "The Light Phone hasn't reached Jess in {{ $value | humanizeDuration }}"
           description: "No approved Light Phone has called /light/v1 for {{ $value | humanizeDuration }} (fires past 12h), so the phone's chat, voice and Today screen can't reach Jess (and with push set up, reminders stop counting as delivered to it). Switched off longer than a night, or Funnel turned off on purpose (LightAuthLockout runbook)? Then silence this in Alertmanager. Otherwise check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
+      - alert: LightBridgeOff
+        # LIGHT_ENABLED=true in Jupiter .env, but the bridge turned itself off
+        # at startup: the config validator refused the Light settings (token
+        # short or shared with another secret, LIGHT_SELF_URL not loopback,
+        # LIGHT_EDGE_* invalid), the orchestrator isn't on light-edge-net
+        # (light_auth.startup_check), or push init raised. Every /light/ call
+        # then 404s uncounted, and LightPhoneSilent can't fire (it is gated on
+        # approved phones, and none is counted while the bridge is off), so
+        # before this alert only an ERROR log line said so.
+        # Both series are set once at startup (light_auth.start_bridge) and stay
+        # until the next restart; the fix always needs one. ignoring(state):
+        # the two series differ only in that label. for: 5m is enough for a
+        # state that never flaps. keep_firing_for: a restart drops both series
+        # for a scrape or two; without it a firing alert would send a false
+        # "resolved", then fire again 5m later. Own route, 24h repeat.
+        expr: bgw_light_enabled{state="configured"} == 1 unless ignoring(state) bgw_light_enabled{state="effective"} == 1
+        for: 5m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Light Phone bridge is OFF although LIGHT_ENABLED=true"
+          description: "The orchestrator turned the Light Phone bridge off at startup, so every phone call to /light/v1 gets 404: no chat, voice, Today screen or reminders on the phone, and LightPhoneSilent can't warn about it. The cause is the newest line with \"bridge OFF\" in it: `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1`, or Grafana Explore → Loki `{container=\"brain-orchestrator\"} |= \"bridge OFF\"` (30 days). `LIGHT_ENABLED=true but <reason>` = fix that setting in Jupiter .env (LIGHT_TOKEN ≥ 32 chars and not equal to another secret, LIGHT_SELF_URL http://127.0.0.1:<port>, LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS). `LIGHT_EDGE_ADDRESS … is not an address of this container` = the orchestrator isn't on light-edge-net: compare the light-edge-net block in docker-compose.yml with LIGHT_EDGE_* in .env. `Startup init failed` = an unexpected exception: its traceback is in the same line (`exception` field). Then `docker compose up -d --force-recreate orchestrator` (.env is read once at start). Meant to turn the bridge off? Set LIGHT_ENABLED=false and recreate. monitoring/README.md → Light Phone bridge."
       - alert: AnnouncementSpeakerUnavailable
         # HA 200s play_media on an `unavailable` Cast entity, so before
         # 2026-10-02 a dead speaker logged as a delivered announcement and the

@@ -32,7 +32,7 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
    - A request "came through the proxy" if it arrived on the orchestrator's own light-edge-net address (`LIGHT_EDGE_ADDRESS`) or its peer is in `LIGHT_EDGE_SUBNET`.
    - Such a request reaches `/light/v1/*` and nothing else. Everything else is a 404: `/health`, `/api/*` (even with a valid API_TOKEN, including `/api/light/*`), speaker audio, reminder taps.
    - `light-edge-net` is internal with `gateway_mode_ipv4: isolated`. Its only members are Caddy and the orchestrator.
-   - At startup the orchestrator checks that it holds `LIGHT_EDGE_ADDRESS`. If not, it turns the bridge off with an ERROR.
+   - At startup the orchestrator checks that it holds `LIGHT_EDGE_ADDRESS`. If not, it turns the bridge off with an ERROR (alert `LightBridgeOff`).
 4. **Scoped token:**
    - `/light/*` accepts `LIGHT_TOKEN` (and `LIGHT_PREVIOUS_TOKEN` during a rotation) and nothing else. API_TOKEN opens nothing under `/light/`; LIGHT_TOKEN opens nothing outside it.
    - The token is checked first, so a valid token is never locked out.
@@ -83,7 +83,7 @@ Otherwise the reminder retries like any undelivered one.
    LIGHT_ENABLED=true
    LIGHT_TOKEN=<token>
    ```
-   The validator turns the bridge off (one ERROR line) if the token is shorter than 32 characters, equals another secret (API_TOKEN, the webhook / ntfy / model keys…), or `LIGHT_EDGE_*` don't parse.
+   The validator turns the bridge off (one ERROR line ending `Light Phone bridge OFF.`, alert `LightBridgeOff`) if the token is shorter than 32 characters, equals another secret (API_TOKEN, the webhook / ntfy / model keys…), or `LIGHT_EDGE_*` don't parse.
 2. **Push host.** Until push works, the phone polls every 15 minutes.
    - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
    - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
@@ -200,8 +200,9 @@ Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
 - `LightAuthLockout`: bad tokens hammering `/light/v1`.
 - `LightPhoneSilent`: no approved phone (push or not) has called in 12 h+, so Funnel or the edge may be down, or the token was rotated without re-pairing. 12 h leaves room for a phone switched off overnight; once a day while it lasts.
+- `LightBridgeOff`: `.env` has `LIGHT_ENABLED=true` but the orchestrator turned the bridge off at startup (a refused Light setting, not on light-edge-net, or an init failure), so the phone gets 404 everywhere and `LightPhoneSilent` can't fire. `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` names the cause (Loki keeps it longer: `{container="brain-orchestrator"} |= "bridge OFF"`); fix it, then recreate the orchestrator. Once a day while it lasts.
 
-Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
+Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge; Grafana: the "Light Phone" row of the "Brain Gateway" dashboard. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
 
 Caddy logs only to `docker logs light-edge`.
 
@@ -211,5 +212,4 @@ Caddy logs only to `docker logs light-edge`.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
-- **No Grafana row yet.**
 - **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.
