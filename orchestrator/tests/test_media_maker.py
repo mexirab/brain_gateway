@@ -983,6 +983,39 @@ async def test_watch_delivers_the_file_and_a_card(comfy, caplog):
     assert comfy.forgotten == [job["prompt_id"]]  # the graph is gone from /history
 
 
+async def test_a_watcher_crash_logs_the_class_and_place_never_the_text(comfy, caplog, monkeypatch):
+    """A crash's text or traceback could quote the prompt (a parse error on
+    the /history entry, which holds the graph) or, defence in depth, a token."""
+
+    def boom(entry, kind):
+        raise RuntimeError(f"Illegal header value b'Bearer hunter2hunter2 ' {SECRET}")
+
+    job = await _queued()
+    comfy.finish(job["prompt_id"], "picture", PNG)
+    monkeypatch.setattr(media_maker, "_output_file", boom)
+    with caplog.at_level(logging.DEBUG):
+        await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["error"] == "bad_file"
+    assert "crashed: RuntimeError at test_media_maker.py:" in caplog.text
+    assert "hunter2" not in caplog.text and SECRET not in caplog.text and "Traceback" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+
+
+async def test_a_card_failure_logs_the_class_and_place_never_the_text(comfy, caplog, monkeypatch):
+    def boom(media_id, media_kind):
+        raise RuntimeError(SECRET)
+
+    job = await _queued()
+    comfy.finish(job["prompt_id"], "picture", PNG)
+    monkeypatch.setattr(inbox, "add_media_item", boom)
+    with caplog.at_level(logging.DEBUG):
+        await media_maker._watch(job)
+    assert media_maker.get_job(job["id"])["status"] == "done"
+    assert "failed: RuntimeError at test_media_maker.py:" in caplog.text
+    assert SECRET not in caplog.text and "Traceback" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+
+
 async def test_the_kept_picture_has_no_prompt_in_it(comfy):
     from PIL import Image
 

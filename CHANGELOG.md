@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — make_media / make_music crash logs: the exception class and place, never a traceback (2026-12-08)
+
+Branch `fix/media-maker-crash-logs`.
+
+### Why
+
+`media_maker`'s two catch-all crash logs (an inbox card that failed, a watcher that crashed) and the media / music startup and cleanup logs in `orchestrator.py` used `exc_info=True`. A traceback's last line repeats the exception text, so a crash could put the user's picture prompt in the log (Loki, the self-audit): a parse error on the ComfyUI `/history` entry, which holds the graph, can quote it. A token is defence in depth (`_plug()` already catches HA errors itself). The observability rule since the error-text PRs is class + place only; `make_music` already logs that way.
+
+### What
+
+- `media_maker._close_with_card` and `_watch` log `log_config.exc_brief(e)` + `log_config.exc_where(e)` (the class, an HTTP status if any, and `file:line in func`), with no `exc_info`.
+- The same for `orchestrator.py`'s six `[MEDIA]` / `[MUSIC]` startup prune, startup resume / close and scheduled cleanup logs.
+- The "closing a job after a crash failed" lines in `media_maker` and `music_maker` also say where (`exc_where`).
+- A comment pins `_BadFile` to our own fixed reason codes, since its text is logged.
+- Two tests pin the `media_maker` sites: a crash whose text holds a fake Bearer token and the prompt leaves neither, nor a traceback, in the log.
+
+### Upgrade
+
+None.
+
+### Files
+
+`orchestrator/media_maker.py`, `orchestrator/music_maker.py`, `orchestrator/orchestrator.py`, `orchestrator/tests/test_media_maker.py`, `CHANGELOG.md`.
+
+---
+
 ## [Unreleased] — `POST /api/memory/add` embeds with the pinned model (2026-11-24)
 
 Branch `fix/memory-add-embeddings`. The route called `collection.add(documents=...)` with no vectors. The palace collection is opened without an `embedding_function`, so Chroma 1.5.9 ran its default: an ONNX MiniLM download (79 MB) from Chroma's S3 bucket (not covered by `HF_HUB_OFFLINE`) producing 384-dim vectors. On the live 768-dim palace that was refused (`expecting embedding with dimension of 768, got 384` → uncaught 500); on an empty collection (fresh install) it succeeded and locked the collection to 384 dims, so every later memory write failed. Checked live: the route never stored a document, and the palace is still 768-dim — nothing to repair.

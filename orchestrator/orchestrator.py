@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from orchestrator.log_config import configure_logging, exc_where
+from orchestrator.log_config import configure_logging, exc_brief, exc_where
 from orchestrator.metrics import (
     AUTO_LEARN_DROPPED,
     CODER_GUARD_BLOCKED_TOTAL,
@@ -835,11 +835,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(media_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MEDIA] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await media_maker.resume_pending()
         except Exception as e:
-            logger.error("[MEDIA] Startup resume failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup resume failed: %s at %s", exc_brief(e), exc_where(e))
     if _cfg.music_enabled:
         # make_music, after Web Push is up: prune old songs, then close the jobs
         # a restart cut off (ACE-Step can't hand them over any more) with a card.
@@ -848,11 +848,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(music_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MUSIC] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await music_maker.resume_pending()
         except Exception as e:
-            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s at %s", exc_brief(e), exc_where(e))
 
     # Pantry (F-015): a scan mid-vision when the process died can't resume —
     # flip it to failed so the review page offers Retry instead of spinning.
@@ -1564,14 +1564,14 @@ async def _startup_logic():
 
                 media_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MEDIA] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MEDIA] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         if _cfg.music_enabled:
             try:
                 from orchestrator import music_maker
 
                 music_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MUSIC] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MUSIC] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             webpush_manager.prune_stale_subscriptions()
         except Exception as e:
