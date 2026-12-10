@@ -15,10 +15,17 @@ number), senders and bodies are Fernet-encrypted with a key of their own
 key). Ids, timestamps, flags and counts stay plaintext so lists, limits and
 unread counts work in SQL. ``secure_delete`` overwrites pruned rows.
 
-**Ids.** A thread's id is ``sha256(source, chat id)[:20]`` and a message's
-dedupe key is ``sha256(source, message id)[:32]``: opaque, so no phone number
-or chat id ever appears in a URL, a metric or a log line, and the store keeps
-no plaintext copy of either.
+**Ids.** A thread's id is ``HMAC-SHA256(id key, source, chat id)[:20]`` and a
+message's dedupe key the same over its message id ``[:32]``. The id key is
+derived from ``messages.key``, so the ids are opaque *and* can't be reversed by
+trying every phone number (an unkeyed hash of ``iMessage;-;+1…`` could). No
+phone number or chat id appears in a URL, a metric or a log line, and the
+store keeps no plaintext copy of either. A new key means new ids, so a store
+whose key went missing is wiped (it's a cache) rather than left half-readable.
+
+**Outside text.** Names and bodies come from other people: control and
+bidi-override characters are stripped on the way in, and they are only ever
+display text (no model sees them in this slice).
 
 **Dedupe.** Incoming messages: ``UNIQUE(msg_key)``. Replies from the phone:
 ``UNIQUE(thread_id, client_msg_id)``, so a retry never sends twice. A reply's
@@ -44,7 +51,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -104,8 +113,10 @@ CREATE TABLE IF NOT EXISTS msg_cursors (
 """
 
 _cipher: Any = None
+_id_key: bytes = b""
 _cipher_lock = threading.Lock()
 _ready = False
+_key_was_new = False
 
 
 # ---------------------------------------------------------------------------
@@ -131,19 +142,35 @@ def _db() -> Iterator[sqlite3.Connection]:
 
 
 def init() -> None:
-    """Create the store (0700 directory, 0600 files) and load or make its key."""
+    """Create the store (0700 directory, 0600 files) and load or make its key.
+
+    A new key with rows already in the store (the key file was lost) wipes
+    them: their ids and ciphertext belong to the old key.
+    """
     global _ready
     from orchestrator.db import init_db
 
     directory = os.path.dirname(_db_path()) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(directory, 0o700)
+    if os.path.basename(os.path.abspath(directory)) == "messages":
+        # Only its own directory (config refuses any other layout; belt and braces).
+        with contextlib.suppress(OSError):
+            os.chmod(directory, 0o700)
     init_db(_db_path(), SCHEMA_SQL, foreign_keys=True)
     for path in (_db_path(), _db_path() + "-wal", _db_path() + "-shm"):
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
     _get_cipher()
+    if _key_was_new:
+        with _db() as conn:
+            rows = conn.execute("SELECT COUNT(*) FROM msg_threads").fetchone()[0]
+            if rows:
+                conn.execute("DELETE FROM msg_messages")
+                conn.execute("DELETE FROM msg_threads")
+                conn.execute("DELETE FROM msg_cursors")
+                logger.warning(
+                    "[MESSAGES] New store key: wiped %d threads made with the old one (refilled by the next poll)", rows
+                )
     _ready = True
 
 
@@ -151,8 +178,23 @@ def is_ready() -> bool:
     return _ready
 
 
+def _write_key(path: str, key: bytes) -> None:
+    """Write the key atomically (temp file + rename), 0600 from the start."""
+    tmp = f"{path}.tmp-{uuid.uuid4().hex[:8]}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
 def _get_cipher() -> Any:
-    global _cipher
+    global _cipher, _id_key, _key_was_new
     if _cipher is not None:
         return _cipher
     from cryptography.fernet import Fernet
@@ -161,18 +203,25 @@ def _get_cipher() -> Any:
         if _cipher is not None:
             return _cipher
         path = _key_path()
+        key = b""
         if os.path.exists(path):
             with open(path, "rb") as f:
                 key = f.read().strip()
-        else:
+        try:
+            cipher = Fernet(key) if key else None
+        except ValueError:
+            logger.warning("[MESSAGES] Store key file is damaged; making a new one")
+            cipher = None
+        if cipher is None:
             key = Fernet.generate_key()
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(key)
+            _write_key(path, key)
+            _key_was_new = True
+            cipher = Fernet(key)
             logger.info("[MESSAGES] Made a new store key")
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        _cipher = Fernet(key)
+        _id_key = hmac.new(key, b"jess-messages-ids-v1", hashlib.sha256).digest()
+        _cipher = cipher
         return _cipher
 
 
@@ -192,21 +241,42 @@ def _dec(token: Optional[str]) -> Optional[str]:
 
 
 def _hash(*parts: str, n: int) -> str:
-    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:n]
+    _get_cipher()  # loads the id key
+    return hmac.new(_id_key, "\x00".join(parts).encode("utf-8"), hashlib.sha256).hexdigest()[:n]
 
 
 def thread_id(source: str, ref: str) -> str:
-    """The opaque id of a source's chat."""
-    return _hash(source, ref, n=20)
+    """The opaque id of a source's chat (keyed: not reversible to the chat id)."""
+    return _hash("thread", source, ref, n=20)
 
 
 def msg_key(source: str, source_msg_id: str) -> str:
     """The opaque dedupe key of a source's message."""
-    return _hash(source, source_msg_id, n=32)
+    return _hash("message", source, source_msg_id, n=32)
+
+
+# C0 controls but newline and tab, DEL, C1 controls, and the bidi overrides /
+# isolates that can make one name look like another.
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+
+def clean_text(value: Optional[str]) -> str:
+    """Outside text as stored and shown: unsafe characters removed."""
+    return _UNSAFE.sub("", value or "")
 
 
 def _clip(value: Optional[str], limit: int) -> str:
-    return (value or "").strip()[:limit]
+    return clean_text(value).strip()[:limit]
+
+
+def _sane_time(value: Any, now: float) -> float:
+    """A message time that sorts and serializes: finite, not before 2001, not
+    more than a day ahead (else now)."""
+    try:
+        at = float(value)
+    except (TypeError, ValueError):
+        return now
+    return at if math.isfinite(at) and 978307200 <= at <= now + 86400 else now
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +299,7 @@ def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
         for item in items:
             ref = str(item["thread_ref"])
             tid = thread_id(source, ref)
-            at = float(item["at"])
+            at = _sane_time(item.get("at"), now)
             from_me = bool(item["from_me"])
             body = _clip(item.get("text"), MAX_BODY_CHARS)
             _upsert_thread(conn, source, tid, ref, item.get("thread_name"), bool(item.get("is_group")), now)
@@ -237,10 +307,16 @@ def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
             if conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone():
                 continue
             if from_me and _match_reply(conn, tid, key, body, at):
+                # The echo of a reply sent from the Light: it says nothing about
+                # what the owner has read (a message from the other side may
+                # still be on its way in this same poll).
                 out["matched"] += 1
             else:
-                conn.execute(
-                    "INSERT INTO msg_messages (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status)"
+                # OR IGNORE: a reply's set_sent may have taken this key since the
+                # SELECT above (another thread); then it's already stored.
+                inserted = conn.execute(
+                    "INSERT OR IGNORE INTO msg_messages"
+                    " (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         uuid.uuid4().hex,
@@ -253,19 +329,22 @@ def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
                         at,
                         "sent" if from_me else "received",
                     ),
-                )
+                ).rowcount
+                if not inserted:
+                    continue
                 out["new"] += 1
                 out["incoming"] += 0 if from_me else 1
+                if from_me:
+                    # Sent from the iPhone or the Mac: the owner has seen the thread up to here.
+                    conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
             conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
-            if from_me:
-                conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
     return out
 
 
 def _upsert_thread(
     conn: sqlite3.Connection, source: str, tid: str, ref: str, name: Optional[str], is_group: bool, now: float
 ) -> None:
-    row = conn.execute("SELECT name_enc, is_group FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+    row = conn.execute("SELECT ref_enc, name_enc, is_group FROM msg_threads WHERE id = ?", (tid,)).fetchone()
     name = _clip(name, MAX_NAME_CHARS) or None
     if row is None:
         conn.execute(
@@ -273,7 +352,13 @@ def _upsert_thread(
             (tid, source, _enc(ref), _enc(name), int(is_group), now),
         )
         return
-    if name and _dec(row["name_enc"]) != name:
+    if _dec(row["ref_enc"]) == UNREADABLE:
+        conn.execute("UPDATE msg_threads SET ref_enc = ? WHERE id = ?", (_enc(ref), tid))
+    stored = _dec(row["name_enc"]) if row["name_enc"] else None
+    stored_is_name = bool(stored) and stored != UNREADABLE and not looks_like_address(stored)
+    # Never replace a contact's name with a bare number (a contact lookup that
+    # failed this time); a new real name, or a first name, is taken.
+    if name and stored != name and not (stored_is_name and looks_like_address(name)):
         conn.execute("UPDATE msg_threads SET name_enc = ? WHERE id = ?", (_enc(name), tid))
     if bool(row["is_group"]) != is_group:
         conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
@@ -283,7 +368,7 @@ def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: fl
     """Attach an echo of the phone's own reply to its reply row (no second copy)."""
     rows = conn.execute(
         "SELECT id, body_enc, at FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND msg_key IS NULL"
-        " AND status IN ('sending', 'failed') AND at >= ? ORDER BY at",
+        " AND status IN ('sending', 'failed', 'sent') AND at >= ? ORDER BY at",
         (tid, at - RECONCILE_SECONDS),
     ).fetchall()
     for row in rows:
@@ -297,6 +382,13 @@ def get_cursor(source: str) -> Optional[str]:
     with _db() as conn:
         row = conn.execute("SELECT cursor FROM msg_cursors WHERE source = ?", (source,)).fetchone()
     return row["cursor"] if row else None
+
+
+def cursor_updated_at(source: str) -> Optional[float]:
+    """When a poll of ``source`` last saved its cursor (its last good poll), or None."""
+    with _db() as conn:
+        row = conn.execute("SELECT updated_at FROM msg_cursors WHERE source = ?", (source,)).fetchone()
+    return float(row["updated_at"]) if row else None
 
 
 def set_cursor(source: str, cursor: str) -> None:
@@ -459,7 +551,7 @@ def unread_total() -> int:
 
 def counts() -> Dict[str, Any]:
     """Per-source thread / message counts (owner status page, metrics)."""
-    out: Dict[str, Any] = {s: {"threads": 0, "messages": 0} for s in SOURCES}
+    out: Dict[str, Any] = {}
     with _db() as conn:
         for row in conn.execute("SELECT source, COUNT(*) AS n FROM msg_threads GROUP BY source"):
             out.setdefault(row["source"], {"threads": 0, "messages": 0})["threads"] = row["n"]
@@ -518,9 +610,13 @@ def add_outgoing(tid: str, client_msg_id: str, text: str) -> Tuple[Optional[Dict
             "SELECT id, status, at FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
         ).fetchone()
         if created:
+            # Answering means the owner read what the phone showed: up to the
+            # newest stored message from the other side, not "now" (one still in
+            # flight to the next poll must stay unread).
             conn.execute(
-                "UPDATE msg_threads SET last_at = MAX(last_at, ?), last_read_at = MAX(last_read_at, ?) WHERE id = ?",
-                (now, now, tid),
+                "UPDATE msg_threads SET last_at = MAX(last_at, ?), last_read_at = MAX(last_read_at, COALESCE("
+                "(SELECT MAX(at) FROM msg_messages WHERE thread_id = ? AND from_me = 0), 0)) WHERE id = ?",
+                (now, tid, tid),
             )
     status = row["status"]
     if status == "sending" and now - row["at"] > SENDING_EXPIRES_SECONDS:
@@ -543,17 +639,24 @@ def get_outgoing(tid: str, client_msg_id: str) -> Optional[Dict[str, Any]]:
     return {"id": row["id"], "status": status}
 
 
-def retry_outgoing(tid: str, client_msg_id: str) -> bool:
-    """A failed reply the phone sends again (same client_msg_id): back to sending."""
+def retry_outgoing(tid: str, client_msg_id: str) -> Optional[str]:
+    """A failed reply the phone sends again (same client_msg_id): back to
+    sending. Returns the stored text (what is sent again, whatever the retry
+    carried), or None when it isn't retryable (already sent or in flight)."""
+    now = time.time()
     with _db() as conn:
-        return (
-            conn.execute(
-                "UPDATE msg_messages SET status = 'sending', at = ? WHERE thread_id = ? AND client_msg_id = ?"
-                " AND msg_key IS NULL AND (status = 'failed' OR (status = 'sending' AND at < ?))",
-                (time.time(), tid, client_msg_id, time.time() - SENDING_EXPIRES_SECONDS),
-            ).rowcount
-            > 0
-        )
+        changed = conn.execute(
+            "UPDATE msg_messages SET status = 'sending', at = ? WHERE thread_id = ? AND client_msg_id = ?"
+            " AND msg_key IS NULL AND (status = 'failed' OR (status = 'sending' AND at < ?))",
+            (now, tid, client_msg_id, now - SENDING_EXPIRES_SECONDS),
+        ).rowcount
+        if not changed:
+            return None
+        row = conn.execute(
+            "SELECT body_enc FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
+        ).fetchone()
+    body = _dec(row["body_enc"])
+    return None if body == UNREADABLE else body
 
 
 def set_sent(message_id: str, source: str, source_msg_id: Optional[str]) -> None:
@@ -596,11 +699,16 @@ def prune(keep_days: Optional[int] = None) -> Dict[str, int]:
             (now - THREAD_IDLE_DAYS * 86400, now - THREAD_IDLE_DAYS * 86400),
         ).rowcount
     if messages or threads:
+        with _db() as conn:
+            # Pruned ciphertext must not linger in the WAL file either.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         logger.info("[MESSAGES] Pruned %d messages, %d idle threads", messages, threads)
     return {"messages": messages, "threads": threads}
 
 
 def reset_for_tests() -> None:
-    global _cipher, _ready
+    global _cipher, _id_key, _ready, _key_was_new
     _cipher = None
+    _id_key = b""
     _ready = False
+    _key_was_new = False

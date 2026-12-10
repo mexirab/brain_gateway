@@ -1798,18 +1798,51 @@ groups:
           summary: "Jupiter's container firewall has been in observe mode for 3+ days"
           description: "Observe mode logs but blocks nothing. Read `sudo jess-docker-input summary --hours 72`, then follow monitoring/README.md -> Container -> host firewall -> Switch to enforce."
 
-  # Messages on the Light Phone (jobs_messages.py, docs/MESSAGES.md).
+  # Messages on the Light Phone (jobs_messages.py, docs/MESSAGES.md). Series exist
+  # only while MESSAGES_ENABLED is on, so nothing here fires while it's off.
   - name: light_messages
     rules:
       - alert: MessagesSourceDown
         # Each enabled source (iMessage via BlueBubbles on the Mac mini) is
-        # polled every MESSAGES_POLL_SECONDS; the gauge is 0 while polls fail.
-        # 30 min rides out a Mac reboot or a BlueBubbles update. No series while
-        # MESSAGES_ENABLED / IMESSAGE_ENABLED are off, so nothing fires then.
-        expr: bgw_messages_source_up == 0
+        # polled every MESSAGES_POLL_SECONDS. source_up is 0 from startup until a
+        # poll works and while polls fail; last_ok (seeded from the store) also
+        # catches a poller that stopped running. 30 min rides out a Mac reboot.
+        expr: bgw_messages_source_up == 0 or (time() - bgw_messages_last_ok_timestamp_seconds) > 1800
         for: 30m
         labels:
           severity: warning
         annotations:
           summary: "Messages from {{ $labels.source }} aren't reaching Jess"
-          description: "Polls of {{ $labels.source }} have failed for 30+ minutes, so the Light Phone's Messages screen is stale and replies can't go out. `docker logs brain-orchestrator | grep '\\[MESSAGES\\]'` names the error code; `curl -s -H \"Authorization: Bearer $API_TOKEN\" localhost:8888/api/messages/status` shows it too. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running (bad_password = BLUEBUBBLES_PASSWORD no longer matches)? docs/MESSAGES.md → What breaks."
+          description: "Polls of {{ $labels.source }} have failed (or stopped) for 30+ minutes, so the Light Phone's Messages screen is stale and replies can't go out. The reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`, Loki `{container=\"brain-orchestrator\"} |= \"[MESSAGES]\"`, or `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status`. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running? unreachable/timeout = Mac asleep or its IP changed; bad_password = BLUEBUBBLES_PASSWORD no longer matches; http_5xx = macOS reset Full Disk Access; poll_timeout = a backlog (it catches up window by window). docs/MESSAGES.md → What breaks."
+      - alert: MessagesConfigInvalid
+        # MESSAGES_ENABLED / IMESSAGE_ENABLED were set but refused by
+        # validate_messages_config, or the store didn't come up at startup:
+        # then no source series exist and MessagesSourceDown can't fire.
+        expr: bgw_messages_config_problems > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Messages are switched on but can't run ({{ $value }} problem(s))"
+          description: "A messages setting was refused at startup, or the message store didn't come up, so the Light Phone's Messages screen is off. `docker logs brain-orchestrator 2>&1 | grep -E '\\[CONFIG\\].*(MESSAGES|IMESSAGE|BLUEBUBBLES)|\\[MESSAGES\\]'` names the reason (BLUEBUBBLES_URL must be http(s)://<LAN or tailnet IP>:<port>; BLUEBUBBLES_PASSWORD ≥ 16 of A-Z a-z 0-9 . _ ~ -; MESSAGES_DB_PATH inside a directory named messages). A store that won't open: `bash scripts/orchestrator_state_perms.sh`, or remove data/app/messages/ as a whole (a cache; the next poll refills it). Fix .env, then `docker compose up -d --force-recreate orchestrator`. docs/MESSAGES.md."
+      - alert: MessagesSendFailing
+        # Replies from the Light Phone fail while polls still work (Messages
+        # signed out on the Mac, Automation permission lost). Same shape as
+        # LightPushFailing; series are pre-seeded at startup.
+        expr: (sum by (source) (increase(bgw_messages_sent_total{result=~"unreachable|bad_password|throttled|http_3xx|http_4xx|send_failed|http_5xx|transport_error|bad_response|error"}[6h])) > 0) unless (sum by (source) (increase(bgw_messages_sent_total{result="sent"}[6h])) > 0)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replies via {{ $labels.source }} have not gone out in 6h"
+          description: "Every reply sent from the Light Phone through {{ $labels.source }} in the last 6h failed. iMessage: on the Mac mini, check that Messages is signed in (Apple may ask to re-verify the Apple ID) and that BlueBubbles still has Automation → Messages and Accessibility (a macOS update can reset them). `sum by (result) (increase(bgw_messages_sent_total[6h]))` shows how they failed. docs/MESSAGES.md → What breaks."
+      - alert: MessagesPruneStale
+        # Message text must not outlive MESSAGES_KEEP_DAYS: the prune runs at
+        # startup and nightly at 03:30 and stamps this gauge.
+        expr: (time() - bgw_messages_last_prune_timestamp_seconds) > 26 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The message store hasn't pruned old messages in 26h+"
+          description: "The nightly prune of the Light Phone message store (other people's messages, kept MESSAGES_KEEP_DAYS) hasn't succeeded for over a day, so older messages are piling up past the promise. `docker logs brain-orchestrator 2>&1 | grep '\\[MESSAGES\\] Prune'`; a restart also prunes once. docs/MESSAGES.md."

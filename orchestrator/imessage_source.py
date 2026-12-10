@@ -3,40 +3,54 @@
 BlueBubbles runs on the owner's always-on Mac mini, signed in to his Apple ID
 in Messages, with its **Private API off** (no SIP changes). Plain send and
 receive is all it can do then, and all this module asks of it. Jupiter only
-ever calls out to the Mac over the LAN (``BLUEBUBBLES_URL``, a private address:
+ever calls out to the Mac (``BLUEBUBBLES_URL``, a private address:
 ``config.validate_messages_config``):
 
-- **Poll** (every ``MESSAGES_POLL_SECONDS``, ``jobs_messages``):
-  ``POST /api/v1/message/query`` with ``where message.ROWID > :startRowId``
-  (BlueBubbles checks where-clauses against its own small grammar),
-  ``with: ["chat"]``, ``sort: ASC``, 100 a page, paged by offset until a short
-  page (at most ``MAX_PER_POLL`` a run). The cursor is the highest ROWID seen:
-  chat.db's row id only grows, unlike ``dateCreated``. The first run reads the
-  last ``IMESSAGE_BACKFILL_HOURS`` by date (``after``, epoch ms) instead, and
-  that backfill starts out read.
-- **Send**: ``POST /api/v1/message/text`` ``{chatGuid, message, tempGuid,
+- **Poll** (``jobs_messages``, every ``MESSAGES_POLL_SECONDS``): BlueBubbles
+  always sorts ``message/query`` by ``dateCreated`` (a client can't change
+  it), while chat.db's ROWID is the only thing that grows with arrival. So the
+  poll walks **ROWID windows**: ``message.ROWID > :lo AND message.ROWID <=
+  :hi`` with ``hi - lo <= PAGE`` and ``limit = PAGE``, so each answer is the
+  whole window whatever its date order, and the cursor moves to the highest
+  ROWID stored. An empty window moves on only if a message exists past it
+  (``_exists_after``), so a ROWID the Mac hasn't used yet is never skipped. A
+  window that comes back full while wider than PAGE is retried narrower.
+  Each window is stored and the cursor saved before the next one, so a slow
+  Mac or a timeout keeps what was done; a run stops at its soft deadline and
+  the next run goes on from there.
+- **First run**: the newest ``BACKFILL_CAP`` messages of the last
+  ``IMESSAGE_BACKFILL_HOURS`` (``sort: DESC``), marked read; the cursor starts
+  at their highest ROWID.
+- ``with: ["chat", "attachment"]``: BlueBubbles includes a message's
+  attachment list only when asked (nothing is downloaded), and strips the
+  U+FFFC placeholder from the text, so without it a photo with no caption
+  would arrive as an empty message.
+- **Send**: ``POST /api/v1/message/text {chatGuid, message, tempGuid,
   method: "apple-script"}``. BlueBubbles needs a tempGuid for AppleScript sends
   and answers with the sent message, whose guid lets the store fold the poll's
   echo into the reply row.
 - **Names**: ``POST /api/v1/contact/query {addresses}`` (the Mac's Contacts).
   Hits and misses are cached in RAM, so an unknown number isn't asked about on
-  every poll. Without a name the address is shown.
+  every poll. Without a name the address is shown. Matching compares the
+  whole number (a NANP ``1`` prefix aside), so a foreign number that shares
+  the last 10 digits never takes a contact's name.
 
 Why polling, not webhooks: BlueBubbles' webhooks carry no signature, so an
 inbound endpoint would take anyone on the network at their word. Polling needs
 no port on Jupiter.
 
 Skipped: tapbacks (``associatedMessageGuid``), group events (``itemType`` ≠ 0)
-and messages with neither text nor attachments. Attachments are never
-downloaded; they show as ``[attachment]``. Marking a chat read on the Mac
-needs the Private API, so read state lives in Jess's store only.
+and messages with neither text nor attachments (``bgw_messages_skipped_total``
+counts each kind, so a change in BlueBubbles' answers shows). Marking a chat
+read on the Mac needs the Private API, so read state lives in Jess's store.
 
 Security: the server password travels as the ``guid`` query parameter (the
-only way BlueBubbles takes it). httpx/httpcore never log URLs here
-(``log_config.quiet_url_logging_libs``), the setting name ends in
-``_password`` so ``redaction`` scrubs it from any log record, failures are
-logged as codes (``BlueBubblesError.code``), and redirects are refused.
-Logs: counts, codes, id prefixes. Never text, names, addresses or chat ids.
+only way BlueBubbles takes it): httpx/httpcore never log URLs here
+(``log_config.quiet_url_logging_libs``), the setting ends in ``_password`` so
+``redaction`` scrubs it, its alphabet needs no URL encoding (config), proxy
+variables are ignored (``trust_env=False``), redirects are refused, and
+failures are logged as codes. Logs: counts, codes, id prefixes. Never text,
+names, addresses or chat ids.
 """
 
 from __future__ import annotations
@@ -45,30 +59,38 @@ import asyncio
 import logging
 import re
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import httpx
 
 from orchestrator import messages_store
 from orchestrator.config import settings
+from orchestrator.metrics import MESSAGES_CONTACT_LOOKUPS_TOTAL, MESSAGES_SKIPPED_TOTAL
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "imessage"
 PAGE = 100
-MAX_PER_POLL = 1000
+MAX_WINDOW = 25_600  # widest ROWID window when stepping over a gap (deleted messages)
 BACKFILL_CAP = 500
 GROUP_STYLE = 43  # chat.style: 43 = group, 45 = one-to-one
 NAME_TTL_SECONDS = 24 * 3600
 NAME_RETRY_SECONDS = 600  # after a failed contact lookup
+RENAME_SWEEP_SECONDS = 600  # how often threads still named by number are looked up again
 MAX_LOOKUP = 50  # addresses per contact query
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 SEND_TIMEOUT = httpx.Timeout(45.0, connect=5.0)  # an AppleScript send waits for Messages
 ATTACHMENT = "[attachment]"
-_OBJECT_REPLACEMENT = "\ufffc"  # where an attachment sits in the text
+WITH = ["chat", "attachment"]
+_OBJECT_REPLACEMENT = "￼"  # where an attachment sits in the text (older servers keep it)
+# Failures after which a send certainly did not go out; any other (timeout, a
+# dropped connection mid-answer, a 5xx while Messages was sending) may have.
+DEFINITE_SEND_FAILURES = frozenset({"unreachable", "bad_password", "throttled", "http_3xx", "http_4xx", "send_failed"})
 
 # address → (expires monotonic, name or None)
-_names: Dict[str, tuple] = {}
+_names: Dict[str, Tuple[float, Optional[str]]] = {}
+_last_rename_sweep = -1e9
+_lookups_failing = False
 
 
 class BlueBubblesError(Exception):
@@ -89,7 +111,9 @@ def configured() -> bool:
 
 
 def new_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False)
+    # trust_env=False: an HTTP(S)_PROXY in the container must never see the
+    # password or the messages (same as media_maker / research_helper).
+    return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False)
 
 
 async def _call(
@@ -106,8 +130,10 @@ async def _call(
         )
     except httpx.TimeoutException as e:
         raise BlueBubblesError("timeout") from e
-    except httpx.HTTPError as e:
+    except httpx.ConnectError as e:
         raise BlueBubblesError("unreachable") from e
+    except httpx.HTTPError as e:
+        raise BlueBubblesError("transport_error") from e
     if resp.status_code == 401:
         raise BlueBubblesError("bad_password")
     if resp.status_code == 429:
@@ -157,25 +183,32 @@ def to_items(messages: Iterable[Any]) -> List[Dict[str, Any]]:
     for m in messages:
         if not isinstance(m, dict):
             continue
-        if m.get("associatedMessageGuid") or (m.get("itemType") or 0) != 0:
-            continue  # a tapback or a group event (rename, added, left)
+        if m.get("associatedMessageGuid"):
+            MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="tapback").inc()
+            continue
+        if (m.get("itemType") or 0) != 0:
+            MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="event").inc()
+            continue
         guid = m.get("guid")
         chats = m.get("chats")
         if not isinstance(guid, str) or not guid or not isinstance(chats, list) or not chats:
+            MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="malformed").inc()
             continue
         chat = chats[0] if isinstance(chats[0], dict) else {}
         ref = chat.get("guid")
         if not isinstance(ref, str) or not ref:
+            MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="malformed").inc()
             continue
         words = _text_of(m)
         if words is None:
+            MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="empty").inc()
             continue
         is_group = chat.get("style") == GROUP_STYLE or ";+;" in ref
         handle = m.get("handle") if isinstance(m.get("handle"), dict) else {}
         address = handle.get("address") if isinstance(handle.get("address"), str) else None
         from_me = bool(m.get("isFromMe"))
         created = m.get("dateCreated")
-        at = created / 1000.0 if isinstance(created, (int, float)) and created > 0 else time.time()
+        at = created / 1000.0 if isinstance(created, (int, float)) and not isinstance(created, bool) else None
         group_name = chat.get("displayName") if isinstance(chat.get("displayName"), str) else None
         items.append(
             {
@@ -187,7 +220,7 @@ def to_items(messages: Iterable[Any]) -> List[Dict[str, Any]]:
                 # One-to-one: the thread's name says who. A group: who said it.
                 "sender": address if is_group and not from_me else None,
                 "text": words,
-                "at": at,
+                "at": at,  # the store makes a missing or absurd time "now"
             }
         )
     return items
@@ -199,12 +232,15 @@ def to_items(messages: Iterable[Any]) -> List[Dict[str, Any]]:
 
 
 def _norm(address: str) -> str:
-    """A comparable form: an email lowercased, a phone number's last 10 digits."""
+    """A comparable form: an email lowercased; a phone number as all its
+    digits, a leading NANP ``1`` on an 11-digit number dropped."""
     address = address.strip().lower()
     if "@" in address:
         return address
     digits = re.sub(r"\D", "", address)
-    return digits[-10:] if len(digits) >= 7 else address
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits or address
 
 
 def _contact_name(contact: Dict[str, Any]) -> Optional[str]:
@@ -229,7 +265,9 @@ def _contact_addresses(contact: Dict[str, Any]) -> List[str]:
 
 
 async def contact_names(client: httpx.AsyncClient, addresses: Iterable[str]) -> Dict[str, str]:
-    """``address → contact name`` for the addresses the Mac's Contacts knows."""
+    """``address → contact name`` for the addresses the Mac's Contacts knows.
+    Never raises: a failed lookup shows addresses (and is retried later)."""
+    global _lookups_failing
     now = time.monotonic()
     wanted = {a for a in addresses if a}
     unknown = [a for a in wanted if a not in _names or _names[a][0] < now][:MAX_LOOKUP]
@@ -246,14 +284,22 @@ async def contact_names(client: httpx.AsyncClient, addresses: Iterable[str]) -> 
                         found.setdefault(_norm(value), name)
             for a in unknown:
                 _names[a] = (now + NAME_TTL_SECONDS, found.get(_norm(a)))
+            MESSAGES_CONTACT_LOOKUPS_TOTAL.labels(source=SOURCE, result="ok").inc()
+            if _lookups_failing:
+                logger.info("[MESSAGES] iMessage contact lookups work again")
+            _lookups_failing = False
         except BlueBubblesError as e:
-            logger.debug("[MESSAGES] iMessage contact lookup failed: %s", e.code)
+            MESSAGES_CONTACT_LOOKUPS_TOTAL.labels(source=SOURCE, result="error").inc()
+            if not _lookups_failing:
+                # Usually BlueBubbles lost the Contacts permission: threads show numbers.
+                logger.warning("[MESSAGES] iMessage contact lookup failed (%s); threads show addresses", e.code)
+            _lookups_failing = True
             for a in unknown:
-                _names[a] = (now + NAME_RETRY_SECONDS, _names.get(a, (0, None))[1])
+                _names[a] = (now + NAME_RETRY_SECONDS, _names.get(a, (0.0, None))[1])
         if len(_names) > 5000:
             for stale in [a for a, (exp, _) in _names.items() if exp < now]:
                 del _names[stale]
-    return {a: _names[a][1] for a in wanted if a in _names and _names[a][1]}
+    return {a: name for a in wanted if (name := _names.get(a, (0.0, None))[1])}
 
 
 async def _name_items(client: httpx.AsyncClient, items: List[Dict[str, Any]]) -> None:
@@ -270,7 +316,12 @@ async def _name_items(client: httpx.AsyncClient, items: List[Dict[str, Any]]) ->
 
 
 async def _name_old_threads(client: httpx.AsyncClient) -> int:
-    """Name one-to-one threads still shown as an address (a contact added since)."""
+    """Name one-to-one threads still shown as an address (a contact added
+    since). At most every RENAME_SWEEP_SECONDS: it decrypts every such thread."""
+    global _last_rename_sweep
+    if time.monotonic() - _last_rename_sweep < RENAME_SWEEP_SECONDS:
+        return 0
+    _last_rename_sweep = time.monotonic()
     pending = await asyncio.to_thread(messages_store.refs_without_names, SOURCE)
     by_address = {address_from_ref(ref): tid for tid, ref in pending if address_from_ref(ref)}
     if not by_address:
@@ -286,70 +337,119 @@ async def _name_old_threads(client: httpx.AsyncClient) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Poll + send
+# Poll
 # ---------------------------------------------------------------------------
 
 
-async def _query(client: httpx.AsyncClient, body: Dict[str, Any], cap: int) -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
-    offset = 0
-    while offset < cap:
-        data = await _call(client, "POST", "message/query", {**body, "limit": PAGE, "offset": offset})
-        page = data.get("data")
-        if not isinstance(page, list):
-            raise BlueBubblesError("bad_response")
-        rows.extend(m for m in page if isinstance(m, dict))
-        offset += len(page)
-        if len(page) < PAGE:
-            break
+def _rowid(m: Dict[str, Any]) -> Optional[int]:
+    rowid = m.get("originalROWID")
+    return rowid if isinstance(rowid, int) and not isinstance(rowid, bool) else None
+
+
+def _max_rowid(rows: Iterable[Dict[str, Any]]) -> Optional[int]:
+    ids = [r for r in (_rowid(m) for m in rows) if r is not None]
+    return max(ids) if ids else None
+
+
+async def _page(client: httpx.AsyncClient, body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    data = await _call(client, "POST", "message/query", body)
+    page = data.get("data")
+    if not isinstance(page, list):
+        raise BlueBubblesError("bad_response")
+    rows = [m for m in page if isinstance(m, dict)]
+    if rows and _max_rowid(rows) is None:
+        # No row ids: the cursor could never move. Better loud than looping.
+        raise BlueBubblesError("bad_response")
     return rows
 
 
-def _max_rowid(rows: Iterable[Dict[str, Any]], start: Optional[int]) -> Optional[int]:
-    best = start
-    for m in rows:
-        rowid = m.get("originalROWID")
-        if isinstance(rowid, int) and not isinstance(rowid, bool) and (best is None or rowid > best):
-            best = rowid
-    return best
+async def _window(client: httpx.AsyncClient, lo: int, hi: int) -> List[Dict[str, Any]]:
+    where = [
+        {
+            "statement": "message.ROWID > :startRowId AND message.ROWID <= :endRowId",
+            "args": {"startRowId": lo, "endRowId": hi},
+        }
+    ]
+    return await _page(client, {"with": WITH, "where": where, "sort": "ASC", "limit": PAGE})
 
 
-async def poll(client: httpx.AsyncClient) -> Dict[str, int]:
-    """Fetch what's new since the cursor and store it. Raises BlueBubblesError."""
-    cursor = await asyncio.to_thread(messages_store.get_cursor, SOURCE)
-    start = int(cursor) if cursor and cursor.isdigit() else None
-    first_run = start is None
-    if first_run:
-        after_ms = int((time.time() - settings.imessage_backfill_hours * 3600) * 1000)
-        rows = await _query(client, {"with": ["chat"], "sort": "ASC", "after": after_ms}, BACKFILL_CAP)
-    else:
-        where = [{"statement": "message.ROWID > :startRowId", "args": {"startRowId": start}}]
-        rows = await _query(client, {"with": ["chat"], "sort": "ASC", "where": where}, MAX_PER_POLL)
-        if len(rows) >= MAX_PER_POLL:
-            logger.warning("[MESSAGES] iMessage poll hit its cap (%d); the rest comes next poll", MAX_PER_POLL)
-    new_cursor = _max_rowid(rows, start)
-    if new_cursor is None:
-        # First run and nothing in the backfill window: start after the newest message.
-        data = await _call(client, "POST", "message/query", {"sort": "DESC", "limit": 1})
-        newest = data.get("data") if isinstance(data.get("data"), list) else []
-        new_cursor = _max_rowid(newest, None) or 0
+async def _exists_after(client: httpx.AsyncClient, rowid: int) -> bool:
+    where = [{"statement": "message.ROWID > :startRowId", "args": {"startRowId": rowid}}]
+    return bool(await _page(client, {"where": where, "limit": 1}))
+
+
+async def _store(client: httpx.AsyncClient, rows: List[Dict[str, Any]]) -> Dict[str, int]:
     items = to_items(rows)
-    if items:
-        await _name_items(client, items)
-    result = await asyncio.to_thread(messages_store.ingest, SOURCE, items) if items else {}
-    if first_run:
-        # History, not news: the backfill starts out read.
-        await asyncio.to_thread(messages_store.mark_all_read, SOURCE)
-    await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(new_cursor))
-    named = await _name_old_threads(client)
-    return {
-        "fetched": len(rows),
-        "new": result.get("new", 0),
-        "incoming": 0 if first_run else result.get("incoming", 0),
-        "matched": result.get("matched", 0),
-        "named": named,
-    }
+    if not items:
+        return {}
+    await _name_items(client, items)
+    return await asyncio.to_thread(messages_store.ingest, SOURCE, items)
 
+
+async def _first_run(client: httpx.AsyncClient) -> Dict[str, int]:
+    """The newest messages of the backfill window, stored read; the cursor
+    starts at their highest ROWID (or the newest message's, if none)."""
+    after_ms = int((time.time() - settings.imessage_backfill_hours * 3600) * 1000)
+    rows = await _page(client, {"with": WITH, "sort": "DESC", "after": after_ms, "limit": BACKFILL_CAP})
+    cursor = _max_rowid(rows)
+    if cursor is None:
+        newest = await _page(client, {"sort": "DESC", "limit": 1})
+        cursor = _max_rowid(newest) or 0
+    result = await _store(client, rows)
+    await asyncio.to_thread(messages_store.mark_all_read, SOURCE)
+    await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(cursor))
+    return {"fetched": len(rows), "new": 0, "incoming": 0, "matched": 0, "backfill": result.get("new", 0)}
+
+
+async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None) -> Dict[str, int]:
+    """Fetch what's new since the cursor, window by window, and store it.
+
+    ``soft_deadline`` (monotonic): no new window is started after it; what was
+    stored so far is kept and the cursor saved, the next run goes on. Raises
+    BlueBubblesError (progress up to the failing window is kept).
+    """
+    soft_deadline = soft_deadline if soft_deadline is not None else time.monotonic() + 20
+    cursor = await asyncio.to_thread(messages_store.get_cursor, SOURCE)
+    if not (cursor and cursor.isdigit()):
+        out = await _first_run(client)
+        out["named"] = await _name_old_threads(client)
+        return out
+    lo = int(cursor)
+    saved = lo
+    out = {"fetched": 0, "new": 0, "incoming": 0, "matched": 0, "backfill": 0}
+    size = PAGE
+    try:
+        first = True
+        while first or time.monotonic() < soft_deadline:  # at least one window per run
+            first = False
+            hi = lo + size
+            rows = await _window(client, lo, hi)
+            if len(rows) >= PAGE and size > PAGE:
+                size = max(PAGE, size // 4)  # maybe incomplete: narrow and ask again
+                continue
+            if rows:
+                result = await _store(client, rows)
+                out["fetched"] += len(rows)
+                for k in ("new", "incoming", "matched"):
+                    out[k] += result.get(k, 0)
+                lo = _max_rowid(rows) or lo
+                size = PAGE
+            elif await _exists_after(client, hi):
+                lo, size = hi, min(size * 4, MAX_WINDOW)  # a gap (deleted messages): step over it
+            else:
+                break  # caught up
+            await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))
+            saved = lo
+    finally:
+        if lo != saved:  # a window was stored, then the next one failed
+            await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))
+    out["named"] = await _name_old_threads(client)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Send
+# ---------------------------------------------------------------------------
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -361,8 +461,8 @@ def clean_outgoing(value: str) -> str:
 
 async def send(client: httpx.AsyncClient, ref: str, body: str, temp_guid: str) -> Optional[str]:
     """Send ``body`` to the chat ``ref``. Returns the sent message's guid when
-    BlueBubbles reports it. Raises BlueBubblesError (``timeout``: it may still
-    have gone out; the poll will tell)."""
+    BlueBubbles reports it. Raises BlueBubblesError; a code outside
+    ``DEFINITE_SEND_FAILURES`` means it may still have gone out."""
     data = await _call(
         client,
         "POST",
@@ -380,4 +480,7 @@ async def send(client: httpx.AsyncClient, ref: str, body: str, temp_guid: str) -
 
 
 def reset_for_tests() -> None:
+    global _last_rename_sweep, _lookups_failing
     _names.clear()
+    _last_rename_sweep = -1e9
+    _lookups_failing = False

@@ -73,10 +73,39 @@ class TestAtRest:
         store.init()
         assert store.thread_messages(tid)["items"][0]["text"] == store.UNREADABLE
 
-    def test_ids_are_opaque(self):
-        tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+    def test_ids_are_keyed_not_plain_hashes(self, msg_store):
+        """A plain sha256 of 'iMessage;-;+1…' could be reversed by trying every number."""
+        import hashlib
+
+        ref = "iMessage;-;+15551230000"
+        tid = store.thread_id("imessage", ref)
         assert len(tid) == 20 and "555" not in tid
+        for plain in ("imessage\x00" + ref, "thread\x00imessage\x00" + ref, ref):
+            assert hashlib.sha256(plain.encode()).hexdigest()[:20] != tid
         assert store.thread_id("imessage", "x") != store.thread_id("signal", "x")
+        assert store.thread_id("imessage", "x") != store.msg_key("imessage", "x")[:20]
+
+    def test_new_key_wipes_old_rows(self, msg_store, caplog):
+        msg_store.ingest("imessage", [_item(1)])
+        store.set_cursor("imessage", "9")
+        old_tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+        os.remove(os.path.join(os.path.dirname(settings.messages_db_path), "messages.key"))
+        store.reset_for_tests()
+        store.init()
+        assert store.list_threads()["items"] == [] and store.get_cursor("imessage") is None
+        assert store.thread_id("imessage", "iMessage;-;+15551230000") != old_tid
+        assert any("wiped 1 threads" in r.getMessage() for r in caplog.records)
+
+    def test_damaged_key_is_replaced(self, msg_store):
+        msg_store.ingest("imessage", [_item(1)])
+        key = os.path.join(os.path.dirname(settings.messages_db_path), "messages.key")
+        with open(key, "wb") as f:
+            f.write(b"")  # a crash mid-write (before the atomic rename existed)
+        store.reset_for_tests()
+        store.init()
+        assert store.is_ready() and store.list_threads()["items"] == []
+        assert stat.S_IMODE(os.stat(key).st_mode) == 0o600
+        assert not [n for n in os.listdir(os.path.dirname(key)) if ".tmp-" in n]
 
 
 class TestIngest:
@@ -238,9 +267,9 @@ class TestReplies:
         row, _ = store.add_outgoing(tid, "client-0001", "on my way")
         store.set_failed(row["id"])
         assert store.get_outgoing(tid, "client-0001")["status"] == "failed"
-        assert store.retry_outgoing(tid, "client-0001") is True
+        assert store.retry_outgoing(tid, "client-0001") == "on my way"  # the stored text is what's resent
         assert store.get_outgoing(tid, "client-0001")["status"] == "sending"
-        assert store.retry_outgoing(tid, "client-0001") is False  # in flight: not twice
+        assert store.retry_outgoing(tid, "client-0001") is None  # in flight: not twice
 
     def test_stuck_sending_reads_as_failed(self, msg_store, monkeypatch):
         tid = self._thread(msg_store)
@@ -248,7 +277,66 @@ class TestReplies:
         later = time.time() + store.SENDING_EXPIRES_SECONDS + 5
         monkeypatch.setattr(store.time, "time", lambda: later)
         assert store.get_outgoing(tid, "client-0001")["status"] == "failed"
-        assert store.retry_outgoing(tid, "client-0001") is True
+        assert store.retry_outgoing(tid, "client-0001") == "on my way"
+
+    def test_reply_does_not_read_a_message_still_in_flight(self, msg_store):
+        """Read the thread, they write X, you reply from the Light before the
+        poll stored X: X must still count as unread when it arrives."""
+        tid = self._thread(msg_store)
+        store.mark_read(tid)
+        their_time = time.time() - 5
+        store.add_outgoing(tid, "client-0001", "sure")
+        msg_store.ingest(
+            "imessage",
+            [_item(2, text="one more thing", at=their_time), _item(3, from_me=True, text="sure", at=time.time())],
+        )
+        assert store.unread_total() == 1
+
+    def test_echo_of_a_reply_sent_without_guid(self, msg_store):
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "on my way")
+        store.set_sent(row["id"], "imessage", None)
+        out = msg_store.ingest("imessage", [_item(9, from_me=True, text="on my way", at=time.time())])
+        assert out["matched"] == 1 and [m["text"] for m in store.thread_messages(tid)["items"]].count("on my way") == 1
+
+    def test_key_taken_meanwhile_is_not_an_error(self, msg_store, monkeypatch):
+        """The send's set_sent commits (another thread) between ingest's dedupe
+        SELECT and its INSERT: the echo is dropped, not a UNIQUE error."""
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "a different text")
+
+        def set_sent_meanwhile(*args):
+            store.set_sent(row["id"], "imessage", "guid-77")
+            return False
+
+        monkeypatch.setattr(store, "_match_reply", set_sent_meanwhile)
+        echo = _item(77, from_me=True, text="x", at=time.time()) | {"msg_id": "guid-77"}
+        assert msg_store.ingest("imessage", [echo])["new"] == 0
+        assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]
+
+
+class TestOutsideText:
+    def test_unsafe_characters_stripped(self, msg_store):
+        msg_store.ingest(
+            "imessage",
+            [_item(1, name="Mo\u202em\x00", text="hi\u2066 there\x07\nline two", sender="x")],
+        )
+        thread = store.list_threads()["items"][0]
+        assert thread["name"] == "Mom"
+        assert store.thread_messages(thread["id"])["items"][0]["text"] == "hi there\nline two"
+
+    @pytest.mark.parametrize("at", [float("inf"), float("nan"), -5, 0, 1e15, "soon", None])
+    def test_absurd_times_become_now(self, msg_store, at):
+        msg_store.ingest("imessage", [_item(1, at=at) | {"at": at}])
+        page = store.list_threads()
+        assert abs(page["items"][0]["last_at"] - time.time()) < 60
+
+    def test_known_name_not_replaced_by_a_number(self, msg_store):
+        msg_store.ingest("imessage", [_item(1, name="Mom")])
+        msg_store.ingest("imessage", [_item(2, name="+15551230000")])
+        assert store.list_threads()["items"][0]["name"] == "Mom"
+        msg_store.ingest("imessage", [_item(3, name="Mother")])
+        assert store.list_threads()["items"][0]["name"] == "Mother"
 
 
 class TestRetention:
@@ -347,4 +435,27 @@ class TestConfig:
     def test_clamps_and_relative_path(self):
         s = _settings({"MESSAGES_ENABLED": "true", "MESSAGES_KEEP_DAYS": "365", "MESSAGES_DB_PATH": "rel/m.db"})
         assert s.messages_keep_days == 30
-        assert s.messages_enabled is False
+        assert s.messages_enabled is False and s.messages_config_problems == 1
+
+    @pytest.mark.parametrize(
+        ("path", "ok"),
+        [
+            ("/app/data/messages/messages.db", True),
+            ("/srv/x/messages/store.db", True),
+            ("/app/data/messages.db", False),  # would chmod data/app and land in backups
+            ("/app/data/messages/sub/messages.db", False),
+        ],
+    )
+    def test_store_must_sit_in_a_messages_dir(self, path, ok):
+        assert _settings({"MESSAGES_ENABLED": "true", "MESSAGES_DB_PATH": path}).messages_enabled is ok
+
+    @pytest.mark.parametrize("password", ["has+plus/and=equals0123", "with space 0123456789", "pct%41encoded0123456"])
+    def test_password_needs_no_url_encoding(self, password):
+        env = {"IMESSAGE_ENABLED": "true", "BLUEBUBBLES_URL": "http://10.0.0.50:1234", "BLUEBUBBLES_PASSWORD": password}
+        s = _settings(env)
+        assert s.imessage_enabled is False and s.messages_config_problems == 1
+
+    @pytest.mark.parametrize("url", ["http://192.0.2.10:1234", "http://198.18.0.5:1234", "http://240.0.0.1:1234"])
+    def test_reserved_ranges_refused(self, url):
+        s = _settings({"IMESSAGE_ENABLED": "true", "BLUEBUBBLES_URL": url, "BLUEBUBBLES_PASSWORD": BB_PASSWORD})
+        assert s.imessage_enabled is False

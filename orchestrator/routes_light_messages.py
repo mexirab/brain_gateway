@@ -39,7 +39,7 @@ import re
 import time
 import uuid
 from collections import deque
-from typing import Any, Deque, Dict, Optional, Set
+from typing import Any, Deque, Dict, Optional, Set, Tuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -156,17 +156,38 @@ async def mute(tid: str, request: Request):
     return JSONResponse({"ok": True, "muted": body["muted"]})
 
 
-def _limited(device_id: str) -> Optional[str]:
-    if len(_in_flight.get(device_id, ())) >= MAX_IN_FLIGHT:
-        return "busy"
+def _claim(device_id: str) -> Tuple[Optional[str], str]:
+    """Take one of the phone's in-flight slots and count the send, both before
+    any await (concurrent requests can't all pass the check). Returns
+    ``(refusal code, "")`` or ``(None, slot)``: release the slot with ``_release``."""
+    slots = _in_flight.setdefault(device_id, set())
+    if len(slots) >= MAX_IN_FLIGHT:
+        return "busy", ""
     now = time.monotonic()
     window = _reply_times.setdefault(device_id, deque())
     while window and window[0] < now - 60:
         window.popleft()
     if len(window) >= REPLIES_PER_MINUTE:
-        return "rate_limited"
+        return "rate_limited", ""
     window.append(now)
-    return None
+    slot = f"pending-{uuid.uuid4().hex}"  # until the reply row exists
+    slots.add(slot)
+    return None, slot
+
+
+def _release(device_id: str, slot: str) -> None:
+    _in_flight.get(device_id, set()).discard(slot)
+
+
+async def _imessage_send(ref: str, outgoing: str) -> Optional[str]:
+    async with imessage_source.new_client() as client:
+        return await imessage_source.send(client, ref, outgoing, f"jess-{uuid.uuid4().hex}")
+
+
+# source → coroutine(ref, text) → the sent message's id (or None); raises the
+# source's error with a ``code`` (``definite`` says it certainly didn't go out).
+_SENDERS = {"imessage": (_imessage_send, imessage_source.BlueBubblesError, imessage_source.DEFINITE_SEND_FAILURES)}
+SEND_DEADLINE_SECONDS = 60
 
 
 @router.post("/threads/{tid}/reply")
@@ -191,7 +212,7 @@ async def reply(tid: str, request: Request):
     thread = await _thread_or_404(tid)
     if thread is None:
         return _err("not_found", 404)
-    if thread["source"] not in jobs_messages.enabled_sources():
+    if thread["source"] not in jobs_messages.enabled_sources() or thread["source"] not in _SENDERS:
         return _err("source_off", 409)
     if not thread["ref"] or thread["ref"] == messages_store.UNREADABLE:
         return _err("not_found", 404)
@@ -201,50 +222,78 @@ async def reply(tid: str, request: Request):
     if existing is not None and existing["status"] != "failed":
         # A retry of a reply we already have: never send it twice.
         return JSONResponse({"ok": True, **existing}, status_code=200 if existing["status"] == "sent" else 202)
-    if limited := _limited(device_id):
-        MESSAGES_SENT_TOTAL.labels(source=thread["source"], result=limited).inc()
-        return _err(limited, 429)
-    if existing is None:
-        row, created = await asyncio.to_thread(messages_store.add_outgoing, tid, client_msg_id, outgoing)
-        if row is None:
-            return _err("not_found", 404)
-        if not created:  # a retry raced this one: it is already on its way
-            return JSONResponse({"ok": True, **row}, status_code=202)
-    else:
-        if not await asyncio.to_thread(messages_store.retry_outgoing, tid, client_msg_id):
-            return JSONResponse({"ok": True, **existing}, status_code=202)
-        row = {"id": existing["id"], "status": "sending"}
-    _in_flight.setdefault(device_id, set()).add(row["id"])
+    refused, slot = _claim(device_id)
+    if refused:
+        MESSAGES_SENT_TOTAL.labels(source=thread["source"], result=refused).inc()
+        return _err(refused, 429)
+    try:
+        if existing is None:
+            row, created = await asyncio.to_thread(messages_store.add_outgoing, tid, client_msg_id, outgoing)
+            if row is None:
+                _release(device_id, slot)
+                return _err("not_found", 404)
+            if not created:  # a retry raced this one: it is already on its way
+                _release(device_id, slot)
+                return JSONResponse({"ok": True, **row}, status_code=202)
+        else:
+            # Send the text that was stored the first time, whatever this retry carries.
+            stored = await asyncio.to_thread(messages_store.retry_outgoing, tid, client_msg_id)
+            if stored is None:
+                _release(device_id, slot)
+                return JSONResponse({"ok": True, **existing}, status_code=202)
+            row, outgoing = {"id": existing["id"], "status": "sending"}, stored
+    except BaseException:
+        _release(device_id, slot)
+        raise
+    slots = _in_flight[device_id]
+    slots.discard(slot)
+    slots.add(row["id"])
     task = asyncio.create_task(_send(device_id, row["id"], thread["source"], thread["ref"], outgoing))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
-    # log-safe: opaque thread / message id prefixes and a length, not user content
-    logger.info("[MESSAGES] Reply %s to thread %s (%d chars)", row["id"][:8], tid[:8], len(outgoing))
+    # log-safe: opaque message id prefix and a length, not user content
+    logger.info("[MESSAGES] Reply %s (%d chars)", row["id"][:8], len(outgoing))
     return JSONResponse({"ok": True, "id": row["id"], "status": "sending"}, status_code=202)
 
 
 async def _send(device_id: str, message_id: str, source: str, ref: str, outgoing: str) -> None:
-    """Hand a reply to its source and record the outcome. Never raises."""
+    """Hand a reply to its source and record the outcome. Never raises.
+
+    A definite failure marks it ``failed`` (the phone offers a retry). Anything
+    else (a timeout, a connection dropped mid-answer, a 5xx while Messages was
+    sending) leaves it ``sending``: it may have gone out, the poll's copy will
+    confirm it, and after 15 min it reads as failed. That keeps "tap to retry"
+    from sending a second copy.
+    """
+    send, error_type, definite = _SENDERS[source]
     result = "error"
     try:
-        async with imessage_source.new_client() as client:
-            guid = await imessage_source.send(client, ref, outgoing, f"jess-{uuid.uuid4().hex}")
+        guid = await asyncio.wait_for(send(ref, outgoing), timeout=SEND_DEADLINE_SECONDS)
         await asyncio.to_thread(messages_store.set_sent, message_id, source, guid)
         result = "sent"
-    except imessage_source.BlueBubblesError as e:
+    except error_type as e:
         result = e.code
-        if e.code != "timeout":  # a timeout may still have gone out: the poll confirms it, or it expires
-            await asyncio.to_thread(messages_store.set_failed, message_id)
+        if e.code in definite:
+            await _mark_failed(message_id)
+    except TimeoutError:
+        result = "timeout"
     except Exception as e:  # noqa: BLE001
         # log-safe: random message id prefix and an exception class, not user content
         logger.error("[MESSAGES] Reply %s failed: %s at %s", message_id[:8], exc_brief(e), exc_where(e))
-        await asyncio.to_thread(messages_store.set_failed, message_id)
     finally:
-        _in_flight.get(device_id, set()).discard(message_id)
+        _release(device_id, message_id)
         MESSAGES_SENT_TOTAL.labels(source=source, result=result).inc()
     log = logger.info if result == "sent" else logger.warning
     # log-safe: random message id prefix, a source name and a result code, not user content
     log("[MESSAGES] Reply %s via %s: %s", message_id[:8], source, result)
+
+
+async def _mark_failed(message_id: str) -> None:
+    try:
+        await asyncio.to_thread(messages_store.set_failed, message_id)
+    except Exception as e:  # noqa: BLE001
+        # log-safe: random message id prefix and an exception class, not user content
+        logger.error("[MESSAGES] Reply %s not marked failed: %s", message_id[:8], exc_brief(e))
 
 
 # ---------------------------------------------------------------------------

@@ -1,12 +1,17 @@
-"""imessage_source against a fake BlueBubbles (respx): polling with the ROWID
-cursor, first-run backfill, what is skipped, contact names, sending, error
-codes, and that the password never reaches a log line. Also jobs_messages'
-health tracking."""
+"""imessage_source against a fake BlueBubbles (respx) that behaves like the real
+server where it matters: answers sorted by dateCreated (never by ROWID),
+attachments only when ``with`` asks for them, U+FFFC stripped from the text.
+Covers the ROWID windows (rows out of date order, gaps, a backlog cut by the
+deadline), the first-run backfill, what is skipped, contact names, sending,
+error codes, and that the password never reaches a log line. Also
+jobs_messages' health tracking, metrics and prune."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -23,6 +28,7 @@ BB = "http://10.0.0.50:1234"
 PASSWORD = "bluebubbles-password-0123456789"  # nosec B105 — test-only constant
 DM = "iMessage;-;+15551230000"
 GROUP = "iMessage;+;chat123"
+NOW = time.time()
 
 
 @pytest.fixture
@@ -49,9 +55,11 @@ def _msg(rowid: int, *, chat=DM, style=45, text="hello", from_me=False, address=
         "guid": f"guid-{rowid}",
         "text": text,
         "isFromMe": from_me,
-        "dateCreated": int((time.time() - 600 + rowid) * 1000),
+        "dateCreated": int((NOW - 600 + rowid) * 1000) if "date" not in extra else extra.pop("date"),
         "handle": None if from_me else {"address": address},
-        "chats": [{"guid": chat, "style": style, "displayName": extra.pop("display", "")}],
+        "chats": []
+        if extra.pop("no_chat", False)
+        else [{"guid": chat, "style": style, "displayName": extra.pop("display", "")}],
         "attachments": extra.pop("attachments", []),
         "itemType": extra.pop("itemType", 0),
         "associatedMessageGuid": extra.pop("assoc", None),
@@ -63,8 +71,11 @@ def _ok(data, **extra):
     return httpx.Response(200, json={"status": 200, "message": "Success", "data": data, **extra})
 
 
+_WINDOW = re.compile(r"^message\.ROWID > :startRowId( AND message\.ROWID <= :endRowId)?$")
+
+
 class FakeBB:
-    """Serves message/query from a list, honouring the ROWID cursor and paging."""
+    """BlueBubbles' message/query as its server source behaves."""
 
     def __init__(self, messages, contacts=None):
         self.messages = messages
@@ -73,18 +84,31 @@ class FakeBB:
         self.contact_queries = []
         self.sent = []
 
+    def _serialize(self, m, with_):
+        out = {k: v for k, v in m.items() if k not in ("chats", "attachments")}
+        out["text"] = (m["text"] or "").replace("￼", "")  # universalText(true) sanitizes
+        out["attachments"] = list(m["attachments"]) if any(w.startswith("attachment") for w in with_) else []
+        if "chat" in with_:
+            out["chats"] = m["chats"]
+        return out
+
     def query(self, request):
         assert request.url.params["guid"] == PASSWORD
         body = json.loads(request.content)
         self.queries.append(body)
-        rows = sorted(self.messages, key=lambda m: m["dateCreated"], reverse=body.get("sort") == "DESC")
+        with_ = body.get("with", [])
+        rows = sorted(self.messages, key=lambda m: m["dateCreated"], reverse=body.get("sort", "DESC") == "DESC")
+        if "chat" in with_:
+            rows = [m for m in rows if m["chats"]]  # inner join
         for w in body.get("where", []):
-            assert w["statement"] == "message.ROWID > :startRowId"
-            rows = [m for m in rows if m["originalROWID"] > w["args"]["startRowId"]]
+            assert _WINDOW.match(w["statement"]), w["statement"]
+            lo, hi = w["args"]["startRowId"], w["args"].get("endRowId")
+            rows = [m for m in rows if m["originalROWID"] > lo and (hi is None or m["originalROWID"] <= hi)]
         if "after" in body:
             rows = [m for m in rows if m["dateCreated"] > body["after"]]
         offset, limit = body.get("offset", 0), body.get("limit", 100)
-        return _ok(rows[offset : offset + limit])
+        assert limit <= 1000  # BlueBubbles' validator
+        return _ok([self._serialize(m, with_) for m in rows[offset : offset + limit]])
 
     def contact(self, request):
         body = json.loads(request.content)
@@ -103,46 +127,114 @@ class FakeBB:
         router.get(f"{BB}/api/v1/ping").mock(return_value=_ok("pong"))
 
 
-async def _poll():
+async def _poll(deadline=None):
     async with im.new_client() as client:
-        return await im.poll(client)
+        return await im.poll(client, deadline)
+
+
+def _texts(ref=DM):
+    return [m["text"] for m in store.thread_messages(store.thread_id("imessage", ref), limit=50)["items"]]
 
 
 class TestPoll:
-    async def test_first_run_backfills_read_then_cursor(self, bb_on):
+    async def test_first_run_backfills_newest_read_then_windows(self, bb_on):
         fake = FakeBB([_msg(10), _msg(11, text="second")])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
             first = await _poll()
-            assert first["new"] == 2 and first["incoming"] == 0  # backfill is history
-            assert "after" in fake.queries[0] and store.get_cursor("imessage") == "11"
-            assert store.unread_total() == 0
+            assert first["backfill"] == 2 and first["incoming"] == 0  # history, not news
+            assert fake.queries[0]["sort"] == "DESC" and "after" in fake.queries[0]
+            assert store.get_cursor("imessage") == "11" and store.unread_total() == 0
             fake.messages.append(_msg(12, text="new one"))
             second = await _poll()
         assert second["new"] == 1 and second["incoming"] == 1
-        assert fake.queries[-1]["where"][0]["args"] == {"startRowId": 11}
         assert store.get_cursor("imessage") == "12" and store.unread_total() == 1
+
+    async def test_backfill_over_cap_keeps_the_newest(self, bb_on, monkeypatch):
+        monkeypatch.setattr(im, "BACKFILL_CAP", 3)
+        fake = FakeBB([_msg(n, text=f"m{n}") for n in range(1, 8)])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+            assert _texts() == ["m5", "m6", "m7"] and store.get_cursor("imessage") == "7"
+            await _poll()
+        assert store.unread_total() == 0  # the older ones never come back as "new"
 
     async def test_first_run_empty_window_starts_at_newest(self, bb_on, monkeypatch):
         monkeypatch.setattr(settings, "imessage_backfill_hours", 0)
-        old = _msg(50)
-        old["dateCreated"] = int((time.time() - 3 * 86400) * 1000)
-        fake = FakeBB([old])
+        fake = FakeBB([_msg(50, date=int((NOW - 3 * 86400) * 1000))])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
             result = await _poll()
-        assert result["new"] == 0 and store.get_cursor("imessage") == "50"
+        assert result["backfill"] == 0 and store.get_cursor("imessage") == "50"
 
-    async def test_pages_until_short(self, bb_on):
+    async def test_rows_out_of_date_order_are_not_lost(self, bb_on):
+        """A Mac waking with a backlog stores old send dates with new ROWIDs."""
+        store.set_cursor("imessage", "0")
+        rows = [_msg(n, text=f"m{n}", date=int((NOW - 10_000 + (250 - n)) * 1000)) for n in range(1, 251)]
+        fake = FakeBB(rows)
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            result = await _poll()
+        assert result["new"] == 250 and store.get_cursor("imessage") == "250"
+        assert len(_texts()) == 50  # page size; the store has all 250
+        assert store.counts()["imessage"]["messages"] == 250
+
+    async def test_deadline_keeps_progress(self, bb_on):
         store.set_cursor("imessage", "0")
         fake = FakeBB([_msg(n) for n in range(1, 251)])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
-            result = await _poll()
-        assert result["fetched"] == 250 and [q["offset"] for q in fake.queries] == [0, 100, 200]
-        assert store.get_cursor("imessage") == "250"
+            first = await _poll(deadline=time.monotonic())  # one window, then stop
+            assert first["new"] == 100 and store.get_cursor("imessage") == "100"
+            await _poll()
+        assert store.get_cursor("imessage") == "250" and store.counts()["imessage"]["messages"] == 250
 
-    async def test_skips_tapbacks_events_and_empty(self, bb_on):
+    async def test_failure_mid_backlog_keeps_progress(self, bb_on):
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(n) for n in range(1, 251)])
+        calls = {"n": 0}
+
+        def flaky(request):
+            calls["n"] += 1
+            return httpx.Response(500) if calls["n"] == 2 else fake.query(request)
+
+        with respx.mock(assert_all_called=False) as router:
+            router.post(f"{BB}/api/v1/message/query").mock(side_effect=flaky)
+            router.post(f"{BB}/api/v1/contact/query").mock(side_effect=fake.contact)
+            with pytest.raises(im.BlueBubblesError):
+                await _poll()
+        assert store.get_cursor("imessage") == "100"
+
+    async def test_gap_is_stepped_over(self, bb_on):
+        """Deleted messages leave ROWID gaps wider than one window."""
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(1, text="a"), _msg(5000, text="b")])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        assert _texts() == ["a", "b"] and store.get_cursor("imessage") == "5000"
+
+    async def test_caught_up_costs_two_queries_and_no_write(self, bb_on):
+        store.set_cursor("imessage", "7")
+        before = store.cursor_updated_at("imessage")
+        fake = FakeBB([_msg(7)])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        assert len(fake.queries) == 2 and store.cursor_updated_at("imessage") == before
+
+    async def test_rowids_missing_is_loud(self, bb_on):
+        store.set_cursor("imessage", "0")
+        row = _msg(1)
+        del row["originalROWID"]
+        with respx.mock() as router:
+            router.post(f"{BB}/api/v1/message/query").mock(return_value=_ok([row]))
+            with pytest.raises(im.BlueBubblesError) as err:
+                await _poll()
+        assert err.value.code == "bad_response"
+
+    async def test_attachments_and_skips(self, bb_on):
         store.set_cursor("imessage", "0")
         fake = FakeBB(
             [
@@ -151,13 +243,15 @@ class TestPoll:
                 _msg(3, text=""),
                 _msg(4, text="￼", attachments=[{"guid": "a"}]),
                 _msg(5, text="look ￼", attachments=[{"guid": "b"}]),
+                _msg(6, no_chat=True),
             ]
         )
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
             await _poll()
-        tid = store.thread_id("imessage", DM)
-        assert [m["text"] for m in store.thread_messages(tid)["items"]] == ["[attachment]", "look [attachment]"]
+        assert _texts() == ["[attachment]", "look [attachment]"]
+        assert metric_value(im.MESSAGES_SKIPPED_TOTAL, source="imessage", reason="tapback") >= 1
+        assert all("attachment" in q.get("with", ["attachment"]) for q in fake.queries if "with" in q)
 
     async def test_group_sender_and_contact_names(self, bb_on):
         store.set_cursor("imessage", "0")
@@ -173,21 +267,29 @@ class TestPoll:
             await _poll()
         threads = {t["name"]: t for t in store.list_threads()["items"]}
         assert set(threads) == {"Mom", "Book club"} and threads["Book club"]["is_group"] is True
-        group = store.thread_messages(threads["Book club"]["id"])["items"]
-        assert group[0]["sender"] == "Dana R"
+        assert store.thread_messages(threads["Book club"]["id"])["items"][0]["sender"] == "Dana R"
         assert store.thread_messages(threads["Mom"]["id"])["items"][0]["sender"] is None
+
+    async def test_foreign_number_sharing_last_digits_gets_no_name(self, bb_on):
+        """+49 1512 5550123 must not show as the US contact +1 512 555 0123."""
+        store.set_cursor("imessage", "0")
+        contacts = [{"displayName": "Mom", "phoneNumbers": ["+1 512 555 0123"]}]
+        fake = FakeBB([_msg(1, chat="iMessage;-;+4915125550123", address="+4915125550123")], contacts)
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        assert store.list_threads()["items"][0]["name"] == "+4915125550123"
 
     async def test_unknown_numbers_not_looked_up_every_poll(self, bb_on):
         store.set_cursor("imessage", "0")
         fake = FakeBB([_msg(1, address="+15550001111", chat="iMessage;-;+15550001111")])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
-            await _poll()
-            await _poll()
-            await _poll()
+            for _ in range(3):
+                await _poll()
         assert len(fake.contact_queries) == 1
 
-    async def test_contact_added_later_renames_thread(self, bb_on, monkeypatch):
+    async def test_contact_added_later_renames_thread(self, bb_on):
         store.set_cursor("imessage", "0")
         fake = FakeBB([_msg(1)])
         with respx.mock(assert_all_called=False) as router:
@@ -195,7 +297,21 @@ class TestPoll:
             await _poll()
             assert store.list_threads()["items"][0]["name"] == "+15551230000"
             fake.contacts = [{"displayName": "Mom", "phoneNumbers": ["+1 555 123 0000"]}]
-            im._names.clear()  # the 24 h cache expired
+            im.reset_for_tests()  # the 24 h cache and the 10 min sweep timer expired
+            await _poll()
+        assert store.list_threads()["items"][0]["name"] == "Mom"
+
+    async def test_failed_lookup_keeps_a_known_name(self, bb_on):
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(1)], [{"displayName": "Mom", "phoneNumbers": ["+15551230000"]}])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        im.reset_for_tests()  # a restart: empty name cache
+        fake.messages.append(_msg(2))
+        with respx.mock(assert_all_called=False) as router:
+            router.post(f"{BB}/api/v1/message/query").mock(side_effect=fake.query)
+            router.post(f"{BB}/api/v1/contact/query").mock(return_value=httpx.Response(500))
             await _poll()
         assert store.list_threads()["items"][0]["name"] == "Mom"
 
@@ -209,6 +325,7 @@ class TestPoll:
             pytest.param(httpx.Response(200, text="not json"), "bad_response", id="not-json"),
             pytest.param(httpx.Response(200, json={"data": "nope"}), "bad_response", id="data-not-list"),
             pytest.param(httpx.ConnectError("down"), "unreachable", id="connect"),
+            pytest.param(httpx.ReadError("reset"), "transport_error", id="read-error"),
             pytest.param(httpx.ReadTimeout("slow"), "timeout", id="timeout"),
         ],
     )
@@ -224,6 +341,10 @@ class TestPoll:
                 await _poll()
         assert err.value.code == code
         assert store.get_cursor("imessage") == "0"  # nothing lost: retried next poll
+
+    async def test_ignores_proxy_environment(self, bb_on):
+        async with im.new_client() as client:
+            assert client._trust_env is False
 
 
 class TestSend:
@@ -244,7 +365,7 @@ class TestSend:
             async with im.new_client() as client:
                 with pytest.raises(im.BlueBubblesError) as err:
                     await im.send(client, DM, "x", "t")
-        assert err.value.code == "send_failed"
+        assert err.value.code == "send_failed" and "send_failed" in im.DEFINITE_SEND_FAILURES
 
     @pytest.mark.parametrize(
         ("raw", "clean"),
@@ -276,8 +397,8 @@ class TestHealth:
             router.post(f"{BB}/api/v1/message/query").mock(side_effect=httpx.ConnectError("down"))
             await jobs_messages.poll_messages()
             await jobs_messages.poll_messages()
-        assert jobs_messages.sources_status()["imessage"]["up"] is False
-        assert jobs_messages.sources_status()["imessage"]["error"] == "unreachable"
+        status = jobs_messages.sources_status()["imessage"]
+        assert status["up"] is False and status["error"] == "unreachable"
         assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 0
         assert sum("not reachable (unreachable)" in r.getMessage() for r in caplog.records) == 1
         fake = FakeBB([_msg(1)])
@@ -290,13 +411,22 @@ class TestHealth:
         logged = "\n".join(r.getMessage() for r in caplog.records)
         assert PASSWORD not in logged and "hello" not in logged and "+1555" not in logged
 
-    async def test_poll_budget(self, bb_on, monkeypatch):
-        import asyncio
+    async def test_jupiter_side_error_logged_once(self, bb_on, caplog, monkeypatch):
+        async def boom(deadline):
+            raise RuntimeError("bug")
 
-        async def hang():
+        monkeypatch.setitem(jobs_messages._POLLERS, "imessage", boom)
+        caplog.set_level(logging.DEBUG)
+        for _ in range(3):
+            await jobs_messages.poll_messages()
+        assert sum("poll failed: RuntimeError" in r.getMessage() for r in caplog.records) == 1
+        assert jobs_messages.sources_status()["imessage"]["error"] == "error"
+
+    async def test_run_budget(self, bb_on, monkeypatch):
+        async def hang(deadline):
             await asyncio.sleep(5)
 
-        monkeypatch.setattr(jobs_messages, "_poll_budget", lambda: 0.01)
+        monkeypatch.setattr(jobs_messages, "_run_budget", lambda: 1.05)
         monkeypatch.setitem(jobs_messages._POLLERS, "imessage", hang)
         await jobs_messages.poll_messages()
         assert jobs_messages.sources_status()["imessage"]["error"] == "poll_timeout"
@@ -306,21 +436,31 @@ class TestHealth:
         monkeypatch.setattr(settings, "imessage_enabled", False)
         assert jobs_messages.available() is False and jobs_messages.enabled_sources() == []
 
+    def test_preseed(self, bb_on, monkeypatch):
+        store.set_cursor("imessage", "5")
+        monkeypatch.setattr(settings, "messages_config_problems", 2)
+        jobs_messages.preseed_metrics()
+        assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 0
+        assert metric_value(jobs_messages.MESSAGES_LAST_OK, source="imessage") == pytest.approx(time.time(), abs=60)
+        assert metric_value(jobs_messages.MESSAGES_CONFIG_PROBLEMS) == 2
+        sample = [s for m in jobs_messages.MESSAGES_SENT_TOTAL.collect() for s in m.samples]
+        assert any(s.labels == {"source": "imessage", "result": "send_failed"} for s in sample)
+
     async def test_prune_job_and_gauges(self, bb_on):
-        store.ingest(
-            "imessage",
-            [
-                {
-                    "thread_ref": DM,
-                    "thread_name": "x",
-                    "is_group": False,
-                    "msg_id": "m1",
-                    "from_me": False,
-                    "sender": None,
-                    "text": "t",
-                    "at": time.time(),
-                }
-            ],
-        )
+        item = {"thread_ref": DM, "thread_name": "x", "is_group": False, "msg_id": "m1"}
+        store.ingest("imessage", [{**item, "from_me": False, "sender": None, "text": "t", "at": time.time()}])
         assert await jobs_messages.prune_messages() == {"messages": 0, "threads": 0}
         assert metric_value(jobs_messages.MESSAGES_STORED, source="imessage", kind="messages") == 1
+        assert metric_value(jobs_messages.MESSAGES_LAST_PRUNE) == pytest.approx(time.time(), abs=60)
+
+    def test_scheduler_run_lines_quiet_for_the_poll_only(self, caplog):
+        jobs_messages.quiet_scheduler_lines()
+        jobs_messages.quiet_scheduler_lines()  # idempotent
+        lib = logging.getLogger("apscheduler.executors.default")
+        assert lib.filters.count(jobs_messages._quiet_filter) == 1
+        caplog.set_level(logging.INFO, logger="apscheduler.executors.default")
+        lib.info('Running job "%s (trigger: interval)"', jobs_messages.POLL_JOB_NAME)
+        lib.info('Running job "%s (trigger: cron)"', "Weekly backlog review")
+        lib.warning('Run time of job "%s" was missed', jobs_messages.POLL_JOB_NAME)
+        lines = [r.getMessage() for r in caplog.records]
+        assert len(lines) == 2 and "Weekly backlog review" in lines[0] and "missed" in lines[1]

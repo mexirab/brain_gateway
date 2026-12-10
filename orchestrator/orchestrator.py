@@ -837,17 +837,26 @@ async def _startup_logic():
         logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
     if _cfg.messages_enabled:
         # The message store behind the phone's Messages screen (never backed up).
-        try:
-            from orchestrator import jobs_messages, messages_store
+        from orchestrator import jobs_messages, messages_store
 
+        try:
             await asyncio.to_thread(messages_store.init)
-            await jobs_messages.refresh_gauges()
+        except Exception as e:
+            # Counted in bgw_messages_config_problems (alert MessagesConfigInvalid).
+            object.__setattr__(_cfg, "messages_config_problems", _cfg.messages_config_problems + 1)
+            logger.error("[MESSAGES] Store init failed, messages OFF: %s at %s", exc_brief(e), exc_where(e))
+        else:
+            if not _cfg.light_enabled:
+                logger.warning("[MESSAGES] MESSAGES_ENABLED but the Light bridge is off: nothing polls or reads them")
             logger.info(
                 "[MESSAGES] Store ready; sources: %s",
-                ", ".join(jobs_messages.enabled_sources()) or "none (IMESSAGE_ENABLED is off)",
+                ", ".join(jobs_messages.enabled_sources()) or "none (IMESSAGE_ENABLED off or refused: see [CONFIG])",
             )
-        except Exception as e:
-            logger.error("[MESSAGES] Store init failed, messages OFF: %s at %s", exc_brief(e), exc_where(e))
+        jobs_messages.preseed_metrics()
+    elif _cfg.messages_config_problems:
+        from orchestrator.metrics import MESSAGES_CONFIG_PROBLEMS
+
+        MESSAGES_CONFIG_PROBLEMS.set(_cfg.messages_config_problems)
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
         # prune old files, then pick up jobs a restart interrupted. Separate
@@ -1778,19 +1787,21 @@ async def _startup_logic():
         logger.info(f"[SCHEDULER] Closet temperature check every 10 min ({shared.profile.closet_temp_sensor})")
 
     # Messages on the Light Phone: poll each source (iMessage via BlueBubbles),
-    # prune the store nightly. Only once the store came up at startup.
+    # prune the store at startup and nightly. Only once the store came up, and
+    # only while the Light bridge (their one reader so far) is on.
     from orchestrator import messages_store
 
-    if _cfg.messages_enabled and messages_store.is_ready():
+    if _cfg.messages_enabled and _cfg.light_enabled and messages_store.is_ready():
         from orchestrator import jobs_messages
 
         if jobs_messages.enabled_sources():
+            jobs_messages.quiet_scheduler_lines()
             scheduler.add_job(
                 jobs_messages.poll_messages,
                 trigger="interval",
                 seconds=_cfg.messages_poll_seconds,
                 id="messages_poll",
-                name="Poll message sources",
+                name=jobs_messages.POLL_JOB_NAME,
                 max_instances=1,
                 coalesce=True,
                 replace_existing=True,
@@ -1804,6 +1815,7 @@ async def _startup_logic():
             name="Prune the message store",
             replace_existing=True,
         )
+        await jobs_messages.prune_messages()  # also at start: a missed 03:30 never stretches the 14 days
         logger.info(
             "[SCHEDULER] Messages: poll every %ds (%s), prune daily 03:30",
             _cfg.messages_poll_seconds,

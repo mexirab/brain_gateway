@@ -5,6 +5,8 @@ send outcome), the unread count in /status and /sync, features on POST
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 import time
 
 import httpx
@@ -246,21 +248,42 @@ class TestReply:
         assert DM.encode() in sent.content and sent.url.params["guid"] == PASSWORD
         assert await _mine(aphone, tid) == [("ok", "sent")]
 
-    async def test_failed_send_then_retry(self, aphone):
+    async def test_failed_send_then_retry_sends_the_stored_text(self, aphone):
         tid = _seed(1)
         body = {"client_msg_id": "c-00000002", "text": "running late"}
         with respx.mock() as router:
-            _bb_send(router, response=httpx.Response(500))
+            _bb_send(router, response=httpx.Response(400))  # definitely not sent
             await aphone.post(_reply_url(tid), headers=_h(), json=body)
             await drain_tasks()
         assert await _mine(aphone, tid) == [("running late", "failed")]
         with respx.mock() as router:
             route = _bb_send(router)
-            r = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            r = await aphone.post(_reply_url(tid), headers=_h(), json={**body, "text": "edited on retry"})
             assert r.status_code == 202
             await drain_tasks()
-        assert route.call_count == 1
+        assert route.call_count == 1 and b"running late" in route.calls[0].request.content
         assert await _mine(aphone, tid) == [("running late", "sent")]
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            pytest.param(httpx.Response(500), id="5xx-while-sending"),
+            pytest.param(httpx.ReadError("reset"), id="dropped-mid-answer"),
+            pytest.param(httpx.Response(200, text="garbage"), id="bad-answer"),
+        ],
+    )
+    async def test_maybe_sent_stays_sending(self, aphone, outcome):
+        """It may have gone out: no 'tap to retry' that would send it twice."""
+        tid = _seed(1)
+        with respx.mock() as router:
+            if isinstance(outcome, Exception):
+                _bb_send(router, side_effect=outcome)
+            else:
+                _bb_send(router, response=outcome)
+            await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-00000009", "text": "x"})
+            await drain_tasks()
+        assert await _mine(aphone, tid) == [("x", "sending")]
+        assert routes_light_messages._in_flight[DEVICE] == set()
 
     async def test_timeout_stays_sending(self, aphone):
         tid = _seed(1)
@@ -311,8 +334,43 @@ class TestReply:
         codes = [(await post(f"c-1000000{i}")).status_code for i in range(3)]
         await drain_tasks()
         assert codes == [202, 202, 429]  # two in flight: busy
+        assert len(routes_light_messages._in_flight[DEVICE]) == 2
         assert (await post("c-10000000")).status_code == 202  # a retry of one in flight is not a new send
         routes_light_messages._in_flight.clear()
         assert (await post("c-20000000")).status_code == 202
         r = await post("c-20000001")
         assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+
+    async def test_concurrent_requests_respect_the_in_flight_cap(self, aphone, monkeypatch):
+        tid = _seed(1)
+        real_add = messages_store.add_outgoing
+
+        def slow_add(*args):
+            time.sleep(0.05)  # all requests are past the check before any row exists
+            return real_add(*args)
+
+        async def never_send(*args):
+            return None
+
+        monkeypatch.setattr(messages_store, "add_outgoing", slow_add)
+        monkeypatch.setattr(routes_light_messages, "_send", never_send)
+        results = await asyncio.gather(
+            *(
+                aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": f"c-3000000{i}", "text": "x"})
+                for i in range(5)
+            )
+        )
+        assert sorted(r.status_code for r in results) == [202, 202, 429, 429, 429]
+
+
+class TestUnreadNeverBreaksSync:
+    def test_store_error_leaves_sync_working(self, phone, monkeypatch, caplog):
+        def broken():
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(messages_store, "unread_total", broken)
+        for _ in range(2):
+            r = phone.get("/light/v1/sync", headers=_h())
+            assert r.status_code == 200 and r.json()["messages_unread"] is None
+        assert phone.get("/light/v1/status", headers=_h()).status_code == 200
+        assert sum("Message store unreadable" in rec.getMessage() for rec in caplog.records) == 1

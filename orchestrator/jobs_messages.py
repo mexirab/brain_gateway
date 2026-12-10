@@ -1,18 +1,28 @@
 """Messages for the Light Phone: the poll and prune jobs, and each source's health.
 
 ``poll_messages`` runs every ``MESSAGES_POLL_SECONDS`` (``max_instances=1``,
-coalesced) and asks each configured source what's new (only iMessage so far:
-``imessage_source``). One run is bounded by ``_poll_budget()`` so a hung
-source can't hold the job past its next turn. ``prune_messages`` runs nightly
-(``messages_store.prune``).
+coalesced) and asks each enabled source what's new (only iMessage so far:
+``imessage_source``). All sources share one deadline per run
+(``_run_budget()``, 80 % of the interval): a source gets a soft deadline (it
+starts no new window after it, and keeps what it stored) and a hard one
+(``asyncio.wait_for``), so a hung source can't hold the job past its next turn.
+``prune_messages`` runs at startup and nightly (``messages_store.prune``) and
+stamps ``bgw_messages_last_prune_timestamp_seconds`` (alert
+``MessagesPruneStale``: other people's messages must not outlive
+``MESSAGES_KEEP_DAYS``).
 
-Source health feeds ``bgw_messages_source_up{source}`` (alert
-``MessagesSourceDown``), the owner's ``GET /api/messages/status`` and the
-phone's Messages screen ("iMessage: not reached since …"). A source going
-down is logged once (WARNING, with its error code), and once again when it
+Source health feeds ``bgw_messages_source_up{source}`` and
+``bgw_messages_last_ok_timestamp_seconds`` (alert ``MessagesSourceDown``), the
+owner's ``GET /api/messages/status`` and the phone's Messages screen. A source
+going down is logged once (WARNING, with its reason), and once again when it
 comes back: polls every 30 s would otherwise repeat the same line all day.
 
-Logs: counts, codes, durations. Never names, addresses or text.
+APScheduler logs "Running job" / "executed successfully" at INFO for every
+run; for this 30-second job that would be ~5,800 lines a day, so
+``quiet_scheduler_lines`` drops those two lines for it only (errors and
+"skipped" warnings still log).
+
+Logs: counts, reasons, durations. Never names, addresses or text.
 """
 
 from __future__ import annotations
@@ -26,22 +36,43 @@ from orchestrator import imessage_source, messages_store
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
+    MESSAGES_CONFIG_PROBLEMS,
     MESSAGES_INGESTED_TOTAL,
     MESSAGES_LAST_OK,
+    MESSAGES_LAST_PRUNE,
+    MESSAGES_POLL_DURATION,
     MESSAGES_POLL_ERRORS_TOTAL,
-    MESSAGES_POLL_SECONDS,
+    MESSAGES_SENT_TOTAL,
     MESSAGES_SOURCE_UP,
     MESSAGES_STORED,
 )
 
 logger = logging.getLogger(__name__)
 
-# source → {"up": bool | None, "last_ok": epoch | 0, "error": code | None, "down_since": epoch | 0}
+POLL_JOB_NAME = "Poll message sources"
+SEND_RESULTS = (
+    "sent",
+    "timeout",
+    "transport_error",
+    "http_5xx",
+    "bad_response",
+    "unreachable",
+    "bad_password",
+    "throttled",
+    "http_3xx",
+    "http_4xx",
+    "send_failed",
+    "busy",
+    "rate_limited",
+    "error",
+)
+
+# source → {"up": bool | None, "last_ok": epoch | 0, "error": reason | None, "down_since": epoch | 0}
 _health: Dict[str, Dict[str, Any]] = {}
 
 
 def enabled_sources() -> List[str]:
-    """Sources configured to run (the store must be ready too)."""
+    """Sources configured to run."""
     if not settings.messages_enabled:
         return []
     return [s for s, on in (("imessage", imessage_source.configured()),) if on]
@@ -65,18 +96,23 @@ def _record_ok(source: str) -> None:
     MESSAGES_LAST_OK.labels(source=source).set(state["last_ok"])
 
 
-def _record_error(source: str, code: str) -> None:
+def _record_error(source: str, reason: str, exc: Optional[BaseException] = None) -> None:
+    """Count every failure; log only when the state changes (down, or a new reason)."""
     state = _state(source)
-    MESSAGES_POLL_ERRORS_TOTAL.labels(source=source, code=code).inc()
+    MESSAGES_POLL_ERRORS_TOTAL.labels(source=source, reason=reason).inc()
     MESSAGES_SOURCE_UP.labels(source=source).set(0)
+    if state["up"] is not False or state["error"] != reason:
+        if exc is not None:  # a Jupiter-side bug: where it happened, once
+            logger.error("[MESSAGES] %s poll failed: %s at %s", source, exc_brief(exc), exc_where(exc))
+        elif state["up"] is not False:
+            logger.warning(
+                "[MESSAGES] %s not reachable (%s); retrying every %ds", source, reason, settings.messages_poll_seconds
+            )
+        else:
+            logger.warning("[MESSAGES] %s still not reachable, now %s", source, reason)
     if state["up"] is not False:
-        logger.warning(
-            "[MESSAGES] %s not reachable (%s); retrying every %ds", source, code, settings.messages_poll_seconds
-        )
         state["down_since"] = time.time()
-    elif state["error"] != code:
-        logger.warning("[MESSAGES] %s still not reachable, now %s", source, code)
-    state.update(up=False, error=code)
+    state.update(up=False, error=reason)
 
 
 def sources_status() -> Dict[str, Dict[str, Any]]:
@@ -88,13 +124,13 @@ def sources_status() -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _poll_budget() -> float:
-    return float(max(10, settings.messages_poll_seconds - 2))
+def _run_budget() -> float:
+    return max(10.0, settings.messages_poll_seconds * 0.8)
 
 
-async def _poll_imessage() -> Dict[str, int]:
+async def _poll_imessage(soft_deadline: float) -> Dict[str, int]:
     async with imessage_source.new_client() as client:
-        return await imessage_source.poll(client)
+        return await imessage_source.poll(client, soft_deadline)
 
 
 _POLLERS = {"imessage": _poll_imessage}
@@ -104,10 +140,15 @@ async def poll_messages() -> None:
     """Ask every enabled source what's new. Never raises."""
     if not messages_store.is_ready():
         return
+    run_deadline = time.monotonic() + _run_budget()
     for source in enabled_sources():
         started = time.monotonic()
+        remaining = run_deadline - started
+        if remaining <= 1:
+            _record_error(source, "poll_timeout")
+            continue
         try:
-            result = await asyncio.wait_for(_POLLERS[source](), timeout=_poll_budget())
+            result = await asyncio.wait_for(_POLLERS[source](started + remaining * 0.6), timeout=remaining)
         except imessage_source.BlueBubblesError as e:
             _record_error(source, e.code)
             continue
@@ -115,46 +156,94 @@ async def poll_messages() -> None:
             _record_error(source, "poll_timeout")
             continue
         except Exception as e:  # noqa: BLE001 — a poll must never take the scheduler down
-            logger.error("[MESSAGES] %s poll failed: %s at %s", source, exc_brief(e), exc_where(e))
-            _record_error(source, "error")
+            _record_error(source, "error", e)
             continue
         finally:
-            MESSAGES_POLL_SECONDS.labels(source=source).observe(time.monotonic() - started)
+            MESSAGES_POLL_DURATION.labels(source=source).observe(time.monotonic() - started)
         _record_ok(source)
-        incoming, outgoing = result.get("incoming", 0), result.get("new", 0) - result.get("incoming", 0)
-        if incoming:
-            MESSAGES_INGESTED_TOTAL.labels(source=source, direction="in").inc(incoming)
-        if outgoing > 0:
-            MESSAGES_INGESTED_TOTAL.labels(source=source, direction="out").inc(outgoing)
-        if result.get("new") or result.get("matched") or result.get("named"):
-            logger.info(
-                "[MESSAGES] %s: %d new (%d incoming), %d replies confirmed, %d threads named",
-                source,
-                result.get("new", 0),
-                incoming,
-                result.get("matched", 0),
-                result.get("named", 0),
-            )
+        _count(source, result)
+
+
+def _count(source: str, result: Dict[str, int]) -> None:
+    incoming = result.get("incoming", 0)
+    outgoing = result.get("new", 0) - incoming
+    if incoming:
+        MESSAGES_INGESTED_TOTAL.labels(source=source, direction="in").inc(incoming)
+    if outgoing > 0:
+        MESSAGES_INGESTED_TOTAL.labels(source=source, direction="out").inc(outgoing)
+    if result.get("backfill"):
+        logger.info("[MESSAGES] %s: first start, %d recent messages stored as read", source, result["backfill"])
+    elif result.get("new") or result.get("matched") or result.get("named"):
+        logger.info(
+            "[MESSAGES] %s: %d new (%d incoming), %d replies confirmed, %d threads named",
+            source,
+            result.get("new", 0),
+            incoming,
+            result.get("matched", 0),
+            result.get("named", 0),
+        )
 
 
 async def prune_messages() -> Optional[Dict[str, int]]:
-    """Nightly retention + the stored-count gauge. Never raises."""
+    """Retention (at startup and nightly) + the stored-count gauges. Never raises."""
     if not messages_store.is_ready():
         return None
     try:
         removed = await asyncio.to_thread(messages_store.prune)
-        await refresh_gauges()
-        return removed
     except Exception as e:  # noqa: BLE001
         logger.error("[MESSAGES] Prune failed: %s at %s", exc_brief(e), exc_where(e))
         return None
+    MESSAGES_LAST_PRUNE.set(time.time())
+    try:
+        await refresh_gauges()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[MESSAGES] Store counts unavailable: %s", exc_brief(e))
+    return removed
 
 
 async def refresh_gauges() -> None:
     counts = await asyncio.to_thread(messages_store.counts)
-    for source, c in counts.items():
+    for source in set(counts) | set(enabled_sources()):
+        c = counts.get(source, {"threads": 0, "messages": 0})
         MESSAGES_STORED.labels(source=source, kind="threads").set(c["threads"])
         MESSAGES_STORED.labels(source=source, kind="messages").set(c["messages"])
+
+
+def preseed_metrics() -> None:
+    """At startup, before the first poll: every enabled source's series exist
+    (so ``increase()`` sees the first failure), ``source_up`` starts at 0 until
+    a poll works, and ``last_ok`` is when the store last saved a cursor."""
+    MESSAGES_CONFIG_PROBLEMS.set(settings.messages_config_problems)
+    for source in enabled_sources():
+        MESSAGES_SOURCE_UP.labels(source=source).set(0)
+        for result in SEND_RESULTS:
+            MESSAGES_SENT_TOTAL.labels(source=source, result=result)
+        if messages_store.is_ready():
+            seen = messages_store.cursor_updated_at(source)
+            if seen:
+                MESSAGES_LAST_OK.labels(source=source).set(seen)
+                _state(source)["last_ok"] = seen
+
+
+class _QuietPollRuns(logging.Filter):
+    """Drop APScheduler's per-run INFO lines for the poll job (warnings stay)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno > logging.INFO:
+            return True
+        try:
+            return POLL_JOB_NAME not in record.getMessage()
+        except Exception:  # noqa: BLE001 — never lose a line over a filter
+            return True
+
+
+_quiet_filter = _QuietPollRuns()
+
+
+def quiet_scheduler_lines() -> None:
+    lib_logger = logging.getLogger("apscheduler.executors.default")
+    if _quiet_filter not in lib_logger.filters:
+        lib_logger.addFilter(_quiet_filter)
 
 
 def reset_for_tests() -> None:

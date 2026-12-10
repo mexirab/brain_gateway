@@ -201,13 +201,30 @@ def _message_sources() -> List[str]:
     return jobs_messages.enabled_sources() if jobs_messages.available() else []
 
 
+_unread_failing = False
+
+
 async def _messages_unread() -> Optional[int]:
-    """Unread messages in unmuted threads, or None when messaging is off."""
+    """Unread messages in unmuted threads, or None when messaging is off or
+    the store can't be read: a messages problem must never break the phone's
+    /status and /sync (its reminders and replies ride on them)."""
+    global _unread_failing
     from orchestrator import messages_store
+    from orchestrator.log_config import exc_brief
 
     if not _messaging_on():
         return None
-    return await asyncio.to_thread(messages_store.unread_total)
+    try:
+        count = await asyncio.to_thread(messages_store.unread_total)
+    except Exception as e:  # noqa: BLE001
+        if not _unread_failing:
+            logger.warning("[LIGHT] Message store unreadable for the unread count: %s", exc_brief(e))
+        _unread_failing = True
+        return None
+    if _unread_failing:
+        logger.info("[LIGHT] Message store readable again")
+    _unread_failing = False
+    return count
 
 
 def _calendar_configured() -> bool:
@@ -751,7 +768,8 @@ async def remove_device(device_id: str):
 
 
 def reset_for_tests() -> None:
-    global _last_pairing_card
+    global _last_pairing_card, _unread_failing
+    _unread_failing = False
     _reminder_answers.clear()
     _today_cache.clear()
     _last_pairing_card = -1e9
