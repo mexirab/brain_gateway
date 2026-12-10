@@ -576,6 +576,7 @@ class TestBridgeStartup:
         assert _bridge_gauges() == (1, 0)  # LightBridgeOff
         assert _gauge("bgw_light_devices_approved") == 0  # init never ran: LightPhoneSilent is blind
         assert "is not an address of this container; Light Phone bridge OFF" in caplog.text
+        assert caplog.text.count("bridge OFF") == 1  # the validator's repeat is for its own cause only
         assert light_auth.check("/light/v1/status", _headers()) == (404, "not_found", None)
 
     def test_init_raises(self, bridge_start, monkeypatch, caplog):
@@ -587,6 +588,7 @@ class TestBridgeStartup:
         assert settings.light_enabled is False  # fails closed
         assert _bridge_gauges() == (1, 0)
         assert "Startup init failed, bridge OFF: RuntimeError" in caplog.text
+        assert caplog.text.count("bridge OFF") == 1
 
     def test_config_validator_turned_it_off(self, bridge_start, monkeypatch, caplog):
         # .env said true, validate_light_config said no: startup_check returns
