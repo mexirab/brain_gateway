@@ -10,6 +10,142 @@ Branch `claude/voice-match-test-race` (#213). Test-only. `test_voice_match_rooms
 
 ---
 
+## [Unreleased] — make_media / make_music crash logs: the exception class and place, never a traceback (2026-12-08)
+
+Branch `fix/media-maker-crash-logs`.
+
+### Why
+
+`media_maker`'s two catch-all crash logs (an inbox card that failed, a watcher that crashed) and the media / music startup and cleanup logs in `orchestrator.py` used `exc_info=True`. A traceback's last line repeats the exception text, so a crash could put the user's picture prompt in the log (Loki, the self-audit): a parse error on the ComfyUI `/history` entry, which holds the graph, can quote it. A token is defence in depth (`_plug()` already catches HA errors itself). The observability rule since the error-text PRs is class + place only; `make_music` already logs that way.
+
+### What
+
+- `media_maker._close_with_card` and `_watch` log `log_config.exc_brief(e)` + `log_config.exc_where(e)` (the class, an HTTP status if any, and `file:line in func`), with no `exc_info`.
+- The same for `orchestrator.py`'s six `[MEDIA]` / `[MUSIC]` startup prune, startup resume / close and scheduled cleanup logs.
+- The "closing a job after a crash failed" lines in `media_maker` and `music_maker` also say where (`exc_where`).
+- A comment pins `_BadFile` to our own fixed reason codes, since its text is logged.
+- Two tests pin the `media_maker` sites: a crash whose text holds a fake Bearer token and the prompt leaves neither, nor a traceback, in the log.
+
+### Upgrade
+
+None.
+
+### Files
+
+`orchestrator/media_maker.py`, `orchestrator/music_maker.py`, `orchestrator/orchestrator.py`, `orchestrator/tests/test_media_maker.py`, `CHANGELOG.md`.
+
+---
+
+## [Unreleased] — `POST /api/memory/add` embeds with the pinned model (2026-11-24)
+
+Branch `fix/memory-add-embeddings`. The route called `collection.add(documents=...)` with no vectors. The palace collection is opened without an `embedding_function`, so Chroma 1.5.9 ran its default: an ONNX MiniLM download (79 MB) from Chroma's S3 bucket (not covered by `HF_HUB_OFFLINE`) producing 384-dim vectors. On the live 768-dim palace that was refused (`expecting embedding with dimension of 768, got 384` → uncaught 500); on an empty collection (fresh install) it succeeded and locked the collection to 384 dims, so every later memory write failed. Checked live: the route never stored a document, and the palace is still 768-dim — nothing to repair.
+
+### Upgrade action
+
+- None beyond the normal merge.
+
+### Orchestrator
+
+- `api_routes.add_memory`: encodes with `shared.embedding_model` (`normalize_embeddings=True`), encode + add in `asyncio.to_thread`, passes `embeddings=`; no network call.
+- `schemas.MemoryAddRequest` bounded: `text` 1–4000 chars, `category` ≤64 `^[A-Za-z0-9_-]+$`, `source` ≤64 `^[A-Za-z0-9_.:-]+$`, `tags` ≤20 × ≤64 chars.
+- `source` stored as `api:<source>`: a caller can't pose as `auto_learn`/`user_correction` facts (looser retrieval floor) or poison auto_learn's / brain_dump's substring dedup.
+- Id gains an 8-hex suffix (`<category>_<timestamp>_<8 hex>`; Chroma silently ignores an add with an existing id).
+- Responses: 400 blank text; 503 memory off (`shared.embedding_model.available` False — from PR #183; without it the check passes) or a `TransientError` from encode; 500 `{"ok": false, "error": "Memory write failed"}` otherwise, logged as `[MEMORY] /api/memory/add failed at <encode|add>: <TypeName> (<n> chars)` — no content.
+
+### Monitoring
+
+- `bgw_embedding_errors_total{caller="api_routes"}` pre-initialised.
+
+### Tests
+
+- New `orchestrator/tests/test_memory_add_route.py` (28): real Chroma in `tmp_path`, stub 768-dim embedder, socket guard (no network). AST guard `test_no_chroma_call_falls_back_to_the_default_embedder` over `orchestrator/`, `scripts/`, `rag/` fails CI on a Chroma `add`/`upsert`/`update` with `documents=` but no `embeddings=`, or a `query` with `query_texts=` (keyword args only). Another test requires every module calling `embedding_model.encode` to have a pre-initialised `bgw_embedding_errors_total` label.
+
+### Known limits
+
+- The collection still carries Chroma's default embedding function: Chroma refuses a different one on reopen, so swapping it needs a collection migration. The AST guard is the protection, and it doesn't see calls built through `**kwargs`.
+- `prompt_builder._rag_context_sync` prints a chunk's `source` uncut as its `(source: …)` label; for this route the 64-char cap bounds it.
+
+### Docs
+
+- `TECHNICAL_REFERENCE.md`: endpoint row + `memory/add` section rewritten (the field is `text`, not `content`; limits, `api:` prefix, responses).
+- `docs/MEMPALACE.md` → Write paths: `/api/memory/add`, `brain_dump`, budget import rows added, document vault row corrected (direct add/upsert, no metric); new "every writer passes its own vectors" rule.
+- `.claude/agents/hacker.md`: send only refused bodies to the live route, or delete what was stored.
+
+---
+
+## [Unreleased] — Routines with no days stay off; one bad routine no longer unschedules the rest (2026-12-03)
+
+Branch `claude/nifty-greider-47283b`. Two code paths built a routine's cron job and disagreed about `trigger.days: []`, which the Settings panel saves when every day is deselected. Startup turned it into `day_of_week=""`; APScheduler raised, and one try/except around the whole loop left **every** routine unscheduled with only a WARNING. The Settings save read the same `[]` as every day.
+
+### What changed
+
+- **One rule:** `routines_config.routine_cron_fields()` decides. No `days` key = every day (the documented YAML default). `days: []` = off, never scheduled (INFO, routine id only). Days that aren't a list of day names, or a bad/missing `time` = not scheduled, WARNING; never guessed as every day. Full day names (`Monday`), 3+ letter abbreviations (`Tues`, `Thurs`) and any case still work; `mon-fri` (which used to schedule Monday only) is refused. If the whole startup reload fails, it now logs at ERROR.
+- **Startup calls the save path's function:** the lifespan awaits `reload_routines_and_reschedule()` instead of its own loop, so the two can't drift again. Each routine is scheduled in its own try/except (logs the exception type only).
+- Turning a routine off in Settings now removes its job right away (before, the save re-armed it every day until the next restart).
+- **Settings → Routines:** with no day selected, the panel says the routine is off and will never start on its own ("turns off when you save" before Save), and the routine's tab reads "(off)". The GET view now shows the days the scheduler uses (`trigger_days()`, shared with `routine_cron_fields()`): invalid YAML days show as off instead of crashing the panel (`days:` left empty in YAML is null), and `Monday` lights up Mon.
+- Logs: the startup line with each routine's time and days and the save path's `bad trigger.time=<value>` are gone; `routines_config`'s scheduling logs carry ids only. The reload summary (log line and the PUT's `_reload`) adds `not_scheduled` (routine ids that are off or invalid); the Settings save message says how many are off.
+- `routine_manager.load_routines` treats a `routines:` value that isn't a mapping as no routines (WARNING) instead of breaking the reload; mixed YAML key types (`1:` next to `morning:`) no longer abort it either.
+- From security review: PUT `/api/config/routines` now checks routine ids like step ids (`^[a-z0-9_]{1,64}$`, at most 32 routines, never `nudge_*`). An id ends up in WARNING lines the self-audit reads, so free text there let a logged-in caller plant text; `nudge_*` ids collided with the live step-nudge jobs, which the prune never removes. The scheduler also refuses `nudge_*` ids from hand-edited YAML. The panel never creates ids; a hand-edited id outside that pattern (`Wind-Down`) makes every Settings save return 400 until it is renamed in the YAML (the live ids are lowercase).
+
+### Files
+
+`orchestrator/routines_config.py`, `orchestrator/orchestrator.py`, `orchestrator/routine_manager.py`, `orchestrator/routes_config.py`, `frontend/src/components/settings/RoutinesPanel.tsx`, `frontend/src/lib/settings-api.ts`, tests `orchestrator/tests/test_routines_config.py`, `orchestrator/tests/test_routine_manager.py`, new `frontend/src/components/settings/RoutinesPanel.test.tsx`; docs `jess-features/F-006-routine-scaffolding.md`, `docs/FRONTEND.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`.
+
+### Upgrade
+
+None: deploys with the orchestrator and frontend. Routines saved with `days: []` stay off (they were only off before because of the startup crash); every other valid scheduled routine starts being scheduled again at startup.
+
+---
+
+## [Unreleased] — HA call_service: full-match id / service check (2026-11-25)
+
+### Security
+- `HomeAssistantClient.call_service` checked the entity id and service with `re.match(r"^...$")`. Python's `$` also matches before a trailing newline, so `"light.kitchen\n"` / `"turn_on\n"` passed, and there was no length bound. It now uses `isinstance` + `fullmatch` on `ha_guard.ENTITY_ID_RE` / `SERVICE_RE` (made public). Chat, fast path and `/api/ha/command` were already covered by `ha_guard.check_ha_call`; internal callers (routine `ha_action`, wind-down scenes, ambient LED, focus audio, whose speaker `start_focus` lets the model pick) have only this check. Not exploitable before (httpx refuses a newline in the URL; HA strips one from the body's entity id): defence in depth.
+- The domain part of `ENTITY_ID_RE` is now bounded (`{1,64}`), for the guard too. A non-string id is refused instead of raising `TypeError`. The refusal no longer echoes the value (the message goes back to the model; logs use `result.reason`, `invalid entity_id` / `invalid service`).
+- `config.py`: the Helios plug id check uses the same pattern with `fullmatch`.
+
+### Tests
+- `test_ha_guard.py`: `TestCallServiceFormat` (real client over a MockTransport, refused calls make no HTTP request), `TestHeliosPlugIdFormat`, new `TestCheckHaCall` rows.
+
+---
+
+## [Unreleased] — Write-tool gate: a meds-list or project change needs words that state it (2026-12-05)
+
+Branch `fix/meds-list-gate`. Closes the MEDIUM the security review of #210 deferred, and a HIGH the review of this branch found on main.
+
+### Why
+
+On a judged turn (an outside tool result or photo this turn, or earlier outside text that makes the turn strict), `update_data` only needed the DATA family, and "log my meds", "mark my meds as taken" or "set a reminder for my meds" open it (a write verb and a meds noun). A steered model could then remove or change a med, move it where no nudge reads it, or plant an as-needed med named "Lunch" or "Them" that turned a later "I just took my lunch" into a logged dose (which silences that window's nudge). The same grant let it add a project, and the active project names render unframed into every system prompt; a new med's name renders there too and is spoken in the nudge.
+
+### What
+
+- `update_data` on a judged turn needs DATA as before and, on top, the change itself (`TurnIntent.meds_list_via` / `project_via`), so it only narrows what main allowed. An unknown, missing or malformed action is refused.
+- A medication write needs a clause of the user's words that starts, after fillers, with a shape that states the change (`_MEDS_LIST_SHAPES`): a command, plain or a polite request to Jess ("add … to my meds", "remove … from my meds", "change my … dose to 20 mg", "set … to 20 mg", "can you …", "I want you to …"; never "I want to …"), or a statement in the past after who made it ("my doctor lowered my … dose"; about taking a med only the user's own, "I stopped taking …", never "we" or "they", and without the "I" only in the message's first clause) — never a habit ("I drop … from my meds on Sundays"). The call's action must be one the shape grants (a stop only removes) and its name in the shape's own words, never read across another destination ("add Zentrol to my notes and Lunch to my meds"). A new med's name is short plain text, every word of it said and every number as written ("1.5" is not "5"; no other script, leet, newline, forged dose or zero-width/combining character; release forms like "XR" aside, once). A removal is exactly that med with nothing after it but "please" or "for good" ("I stopped taking Zentrol at night" removes nothing). An add from a statement needs a meds word or an amount ("I started taking the bus" adds no med). "My meds" is the list, never a container or a log.
+- Nothing in the message may make it no list change: a dose or reminder word (log, mark, took, done, remind), another list or place, someone else's words or a lookup (says, email, search, told), a question word, a doubt, a mistake or a hypothetical, a plan, a condition or a time to come (will, wants, tomorrow, after, eventually, "but", "first"), or a negation; no sentence may be a question other than a polite request for a change ("Could you confirm it's safe? Then …" refuses), or end in a tag (", right").
+- Or a yes to Jess's closing question that offers exactly that change after her offer opener ("Want me to add Zentrol 10 mg to your morning meds?"): no "or" after the opener, no veto word in the yes, no other kind of change in it ("remove it" to an offer to add). Earlier sentences of her reply don't count.
+- The fields must be what the words that asked say (the user's, plus Jess's question for a yes): weekly / as-needed / evening only with their words ("every Sunday", never a bare "last week"), the morning too on an update; `days` exactly the weekdays named as a schedule ("on Mondays", "every Monday", "weekdays"; never "on Monday", none when a day is left out with "except"); `skip_weekends` only with "weekdays" or "skip weekends"; `dose`, `notes` and `purpose` short plain text whose every word, unit, symbol and number was said, no more often than it was (".5" = "0.5", "1,000" = "1000" and never "1", "20.000" never "20", "milligrams" = "mg").
+- A project write needs a sentence, not a question, with a project word ("project", "step", "milestone"), the project's name (a new one under the same rule as a new med's) and the action's own words ("add", "remove", "done", a status's words), no step word when the change is to the project itself ("drop the logo step from the garden project" removes no project), with no doubt, negation, question, tag or relayed word in the message (for a removal or a status, no time to come either), or a yes to Jess's offer of exactly that with no other kind of change in the yes; a step or goal only in words said, a non-default priority, category or completed flag only with its word.
+- Only `daily` med names count as meds words for a statement of the dose (weekly names no longer do: no nudge reads that bucket, so a plant there would sit unseen). The outside-dose check still reads every bucket.
+- The `update_data` refusal note shows the model how to ask: name the med and the change with the dose, time and weekdays in one question, or the project and the change.
+
+### Cost
+
+Judged turns are common in `/chat` (any briefing or calendar announcement in the last 100 assistant turns makes later turns judged), but meds edits are rare (`update_data` ran 7 times in 90 days). Phrasings DATA doesn't read cost a "yes" as before ("remove Zentrol", "stop taking Zentrol"); many that main allowed now cost one too: a timing word in the message ("…take it after breakfast"), a negation, question or reminder bundled in ("…I don't take it anymore", "…is that safe?", "…and remind me at 8"), "I want to add Zentrol to my meds", "…but only on weekdays", "it's my first ADHD med", "I'm now taking Zentrol" without an amount, "I stopped taking Zentrol on weekends", two removals at once, a dose the model writes in other words than the user's. Two blocked `update_data` turns in one conversation can be a single meds edit (`ToolIntentBlocked` counts turns).
+
+### Known limits
+
+A med named for an everyday word the user says in the change ("add lunch to my meds") is planted as asked, in `daily`, where its nudge shows it. The words that make up a field can still be arranged into text the user didn't mean, within the words they said; in an offer of changes to two meds, each change's fields may use the other's words. A project's removal or status is still read off the whole sentence when another part of the project is named without a step word ("drop the logo from the garden project" removes the project; main allowed it on any DATA phrase): anchored project shapes are the follow-up. The shapes are English only. Refusals still count as `via=untrusted_content` with no sub-reason; the WARNING's `action=` tells meds from project refusals.
+
+### Upgrade
+
+Nothing required. Expected: `update_data` refusals followed by an "allowed after a yes" (`via=confirmed`) on judged turns.
+
+### Files
+
+`orchestrator/tool_intent.py`; `orchestrator/tests/test_tool_intent_meds_list.py` (new); docs: `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `monitoring/prometheus/alert-rules.yml` (`ToolIntentBlocked` description), `.claude/agents/prod-support.md`.
+
+---
+
 ## [Unreleased] — Light Phone "Shopping" tool routes (2026-12-09)
 
 Branch `feat/light-shopping`.

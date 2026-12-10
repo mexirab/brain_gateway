@@ -804,7 +804,7 @@ async def _run(job: Dict[str, Any], payload: Dict[str, Any]) -> None:
     except Exception as e:
         # DB locked / disk full: no card. The row stays queued; the next start
         # (or restart) closes it as lost.
-        logger.error("[MUSIC] Closing %s as %s failed: %s", job["id"], outcome, type(e).__name__)
+        logger.error("[MUSIC] Closing %s as %s failed: %s at %s", job["id"], outcome, exc_brief(e), exc_where(e))
 
 
 async def resume_pending() -> int:
