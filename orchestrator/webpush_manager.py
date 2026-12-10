@@ -27,7 +27,7 @@ import os
 import re
 import threading
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from orchestrator.config import settings
@@ -148,8 +148,12 @@ def has_subscribers() -> bool:
     return settings.webpush_enabled and _healthy_count > 0
 
 
-def endpoint_error(endpoint: Any) -> Optional[str]:
-    """None when the endpoint is an allow-listed push-service URL, else why not."""
+def endpoint_error(endpoint: Any, allowed_suffixes: Tuple[str, ...] = ALLOWED_PUSH_HOST_SUFFIXES) -> Optional[str]:
+    """None when the endpoint is an allow-listed push-service URL, else why not.
+
+    ``allowed_suffixes`` defaults to the browser push services; the Light Phone
+    bridge (light_push.py) passes its own list (LIGHT_PUSH_ALLOWED_HOSTS).
+    """
     if not isinstance(endpoint, str) or not endpoint or len(endpoint) > _MAX_ENDPOINT_LEN:
         return "bad_endpoint"
     # urlsplit and urllib3 (what requests actually connects with) disagree on
@@ -175,7 +179,7 @@ def endpoint_error(endpoint: Any) -> Optional[str]:
     if parts.scheme != "https" or parts.username or parts.password or port not in (None, 443):
         return "bad_endpoint"
     # ".x" entries match subdomains only; bare entries match the exact host.
-    if not any(host.endswith(s) if s.startswith(".") else host == s for s in ALLOWED_PUSH_HOST_SUFFIXES):
+    if not any(host.endswith(s) if s.startswith(".") else host == s for s in allowed_suffixes):
         return "push_service_not_allowed"
     return None
 
@@ -362,7 +366,13 @@ async def send_to_all(title: str, body: str, url: str = "/chat", tag: Optional[s
     return counts
 
 
-_GENERIC_BODY = {"reminder": "Reminder waiting", "selfcare": "Check-in waiting", "message": "Message from Jess"}
+_GENERIC_BODY = {
+    "reminder": "Reminder waiting",
+    "selfcare": "Check-in waiting",
+    "message": "Message from Jess",
+    "media": "Your picture or video is ready",
+    "music": "Your song is ready",
+}
 # kind="message" cards always use these (never the text, whatever
 # WEBPUSH_SHOW_TEXT says): a briefing names meds and calendar events.
 _MESSAGE_BODY = {
@@ -370,7 +380,31 @@ _MESSAGE_BODY = {
     "evening_briefing": "Evening wrap-up ready",
     "missed_recap": "Some reminders didn't reach you",
     "self_audit": "Jess system check ready",
+    "media_failed": "A picture or video didn't work",
+    "music_failed": "A song didn't work",
+    "light_pairing": "A new Light Phone wants to pair",
 }
+
+
+def lock_screen_text(item: Dict[str, Any], show_text: bool) -> str:
+    """What a notification for an inbox card may say on a lock screen.
+
+    Shared by Web Push and the Light Phone banner (``routes_light._banner``),
+    so both follow one privacy rule: briefings and medication nudges never
+    show their text, whatever ``show_text`` says.
+    """
+    # Medication nudges name the drug — never put that on a lock screen.
+    private = item.get("kind") == "selfcare" and item.get("ref") == "medication"
+    if item.get("kind") == "message":
+        body = _MESSAGE_BODY.get(item.get("ref"), _GENERIC_BODY["message"])
+    elif item.get("kind") in ("media", "music"):
+        # Fixed text from inbox.add_media_item / add_music_item ("Your song is ready").
+        body = item.get("text") or _GENERIC_BODY[item["kind"]]
+    elif show_text and not private:
+        body = item.get("text")
+    else:
+        body = _GENERIC_BODY.get(item.get("kind"), "Jess")
+    return (body or "Jess")[:240]
 
 
 def fire_inbox_push(item: Dict[str, Any]) -> None:
@@ -380,14 +414,7 @@ def fire_inbox_push(item: Dict[str, Any]) -> None:
     if _subscriber_count == 0:
         WEBPUSH_SEND_TOTAL.labels(result="no_subscribers").inc()
         return
-    # Medication nudges name the drug — never put that on a lock screen.
-    private = item.get("kind") == "selfcare" and item.get("ref") == "medication"
-    if item.get("kind") == "message":
-        body = _MESSAGE_BODY.get(item.get("ref"), _GENERIC_BODY["message"])
-    elif settings.webpush_show_text and not private:
-        body = item.get("text")
-    else:
-        body = _GENERIC_BODY.get(item.get("kind"), "Jess")
-    task = asyncio.create_task(send_to_all("Jess", (body or "Jess")[:240], url="/chat", tag=item.get("id")))
+    body = lock_screen_text(item, settings.webpush_show_text)
+    task = asyncio.create_task(send_to_all("Jess", body, url="/chat", tag=item.get("id")))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)

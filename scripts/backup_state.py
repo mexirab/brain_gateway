@@ -107,6 +107,9 @@ METRICS_PATH = os.environ.get("JESS_BACKUP_METRICS_PATH", "").strip()
 # voice_match: the voiceprints are biometric (kept on this box only, never in
 # rotated archives on two machines; re-enroll after a restore) and the model
 # re-downloads (`python -m orchestrator.voice_match fetch`).
+# generated_media: make_media pictures/videos (big; the originals stay on the
+# ComfyUI box, and Jess prunes her copies after COMFYUI_KEEP_DAYS).
+# generated_music: make_music songs (same reasoning; MUSIC_KEEP_DAYS).
 EXCLUDE_DIRS = {
     "hf_cache",
     "backups",
@@ -115,6 +118,8 @@ EXCLUDE_DIRS = {
     "exercise_library.old",
     "pantry_photos",
     "voice_match",
+    "generated_media",
+    "generated_music",
 }
 EXCLUDE_DIR_PREFIXES = ("app-backup-",)
 

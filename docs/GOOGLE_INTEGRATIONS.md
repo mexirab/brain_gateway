@@ -2,7 +2,7 @@
 
 ## Google Calendar
 
-Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calendar_sources.py` (with self-hosted CalDAV and the work-calendar push; see `docs/CALENDAR.md`). Read while `CALENDAR_GOOGLE_ENABLED=true`; written by `create_calendar_event` only when CalDAV is off. `GoogleCalendarClient.list_window` pages through results; the OAuth token refresh runs off the event loop.
+Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calendar_sources.py` (with self-hosted CalDAV and the work-calendar push; see `docs/CALENDAR.md`). Read while `CALENDAR_GOOGLE_ENABLED=true`; written by `create_calendar_event` only when CalDAV is off. `GoogleCalendarClient.list_window` pages through results. With `CALENDAR_GOOGLE_ENABLED=false` the Google Calendar client is never built, so startup doesn't touch the Google token.
 
 **Status:** Fully deployed and configured on Jupiter. OAuth2 token generated and mounted.
 
@@ -44,9 +44,11 @@ Google Calendar via OAuth2 — one of the sources merged by `orchestrator/calend
 
 **Key files:** `orchestrator/google_calendar.py`, `orchestrator/google_auth.py`, `orchestrator/google_setup.py`
 
+**OAuth token (Calendar and Gmail, `google_auth.py`):** building a client only reads `google_token.json` from disk. An expired token is refreshed at the first Google call, in a worker thread the event loop waits on for at most 15 s (`REFRESH_TIMEOUT_SECONDS`), one refresh at a time per client. Never call `creds.refresh()` on the event loop: on 2026-12-04 a blocking refresh at startup froze the orchestrator for 14 s while DNS stalled. A refresh that times out or is refused raises `GoogleTokenError` (fixed text, exception type only), so a dead token shows up as a failure ("couldn't reach your Google calendar", `Gmail error: [google] token refresh …`), never as "not configured" or an empty day. The file is rewritten (atomically, 0600) only if Google hands back a new refresh token; the weekly host cron `scripts/refresh_google_token.py` keeps the refresh token in use. Logs: INFO `[GOOGLE_AUTH] Token refreshed successfully in <s>`, WARNING `[GOOGLE_AUTH] Token refresh failed after <s>: <Type>` / `Token refresh timed out after 15s`. After re-running `google_setup.py`, restart the orchestrator: running clients keep the credentials they loaded.
+
 ## Gmail
 
-Read-only Gmail access via OAuth2. Tools: `check_email`, `search_email`.
+Read-only Gmail access via OAuth2 (`gmail.readonly`: nothing can send, delete, label or mark mail read). Tools: `check_email`, `search_email`, `read_email`.
 
 **Setup (after Calendar is already configured):**
 1. Google Cloud Console -> enable **Gmail API** (same project as Calendar)
@@ -58,15 +60,20 @@ Read-only Gmail access via OAuth2. Tools: `check_email`, `search_email`.
 **Tools:**
 - `check_email` — check inbox for recent/unread emails. Optional query, unread_only filter
 - `search_email` — search with Gmail query syntax (`from:`, `subject:`, `has:attachment`, `newer_than:`, etc.)
+- `read_email` — open one email from those results by its `[id: …]` and read the full text, 6000 characters per call (the model pages with `offset`). Read-only: it stays unread
 
-**Proactive features (APScheduler):**
-- Email polling: every 30 min, announces new unread emails (Primary inbox only — skips promotions/social/forums/updates) via TTS
+Both list tools show subject, sender, date and Gmail's preview, never the body (they fetch `format=metadata`): at most 15 emails per call and ~6500 characters of entries, the rest summarized as "N more not shown". Emails Gmail listed but couldn't load are named ("N more couldn't be loaded"), and if none loaded the tool reports an error, never an empty inbox. Schemas and limits: `TECHNICAL_REFERENCE.md` → Tool Schemas → check_email / search_email / read_email.
 
-**Config (env vars):**
-- `EMAIL_POLL_INTERVAL` — minutes between polls (default: 30, defensive parsing with fallback)
-- `EMAIL_POLL_ENABLED` — true/false (default: true)
+**Body text (`google_gmail._extract_body`):** walks the MIME tree, skips attachments, takes text/plain unless it is a short stub and the HTML says more, else the HTML converted to visible text (no CSS/scripts, one line per block), else any other inline text/* part. Decoded with the part's charset (`us-ascii` is read as utf-8, which it often really is; a sender-chosen charset that is slow or not a text codec falls back to utf-8). Kept up to 50,000 characters; a longer email is flagged (`EmailMessage.body_truncated`) and `read_email` tells Jess the rest is only in Gmail. The email-to-calendar job (`EMAIL_TO_CALENDAR_ENABLED`, dormant by default) uses the same extraction, first 1500 characters.
 
-**Key files:** `orchestrator/google_gmail.py`
+**Hostile mail:** every subject, sender and body is written by whoever sent it, and the parsing runs on the orchestrator's event loop. So raw parts are cut at ~2 MB before decoding and decoded text at 500 KB before the HTML parser, and every pass is linear: a crafted email costs well under a second (regression tests in `orchestrator/tests/test_google_gmail.py`). `read_email` frames the body between `BEGIN EMAIL <random tag>` / `END EMAIL <tag>` and boundary-escapes it; metadata is one line, 200 characters max.
+
+**Known limits:**
+- Text hidden with CSS (`display:none`) is still extracted, so Jess can read lines the user never sees.
+- Only `home_assistant` calls are gated in code after an email is read (`ha_intent`). Other state-changing tools (`update_memory`, `set_reminder`, `brain_dump`, `create_calendar_event`, `shopping_list`) rely on the prompt's EXTERNAL CONTENT rule, a soft control: a crafted email can try to make Jess save a memory or set a reminder. Full bodies give it more room than the old previews did.
+- `<pre>` blocks in HTML-only mail lose their line breaks.
+
+**Key files:** `orchestrator/google_gmail.py`, handlers in `orchestrator/tool_handlers.py` (`tool_check_email`, `tool_search_email`, `tool_read_email`)
 
 **OAuth2 scopes (all three in google_auth.py):**
 - `calendar.readonly` — read calendar events

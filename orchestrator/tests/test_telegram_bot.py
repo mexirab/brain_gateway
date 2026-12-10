@@ -17,7 +17,7 @@ import orchestrator.vision_handler as vh
 from orchestrator import helios_power, shared, state_store, telegram_bot  # noqa: F401
 from orchestrator.config import settings
 from orchestrator.metrics import TELEGRAM_MEDIA_TOTAL, TELEGRAM_SEND_TOTAL
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import capture_logs, metric_value
 
 API_BASE = "https://tg.test"
 TOKEN = "123456:test-token"
@@ -324,10 +324,87 @@ async def test_poll_once_error_keeps_offset_and_signals(tg_on, client, response,
         assert await telegram_bot._poll_once(client, 3) == (3, hint)
 
 
-def test_redact_strips_bot_token(tg_on):
-    msg = f"ConnectError for url https://tg.test/bot{TOKEN}/getUpdates"
-    assert TOKEN not in telegram_bot._redact(msg)
-    assert "<bot-token>" in telegram_bot._redact(msg)
+# ----- failures log the exception class, never its text -----
+# httpx quotes the request URL, and Telegram's URLs carry the bot token.
+
+
+class _LeakyClient:
+    """Every request raises a ConnectError quoting its URL and the token;
+    getFile answers ok, so _download_file reaches its own GET."""
+
+    async def post(self, url, **kwargs):
+        if url.endswith("/getFile"):
+            return _tg_ok({"file_path": "voice/1.oga"})
+        raise httpx.ConnectError(f"All connection attempts failed: {url} token={TOKEN}")
+
+    async def get(self, url, **kwargs):
+        raise httpx.ConnectError(f"All connection attempts failed: {url} token={TOKEN}")
+
+
+@pytest.mark.parametrize(
+    "call, expected, line",
+    [
+        pytest.param(
+            lambda c: telegram_bot._tg_call(c, "sendMessage", {"chat_id": CHAT_ID, "text": "hi"}),
+            {"ok": False, "error": "ConnectError"},
+            "[TELEGRAM] sendMessage failed: ConnectError at ",
+            id="tg-call",
+        ),
+        pytest.param(
+            lambda c: telegram_bot._download_file(c, "f1", 1000),
+            None,
+            "[TELEGRAM] file download failed: ConnectError at ",
+            id="download",
+        ),
+        pytest.param(
+            lambda c: telegram_bot._transcribe(c, b"audio", "audio/ogg"),
+            None,
+            "[TELEGRAM] STT failed: ConnectError at ",
+            id="stt",
+        ),
+        pytest.param(
+            lambda c: telegram_bot._synthesize_speech(c, "hello"),
+            None,
+            "[TELEGRAM] TTS failed: ConnectError at ",
+            id="tts",
+        ),
+        pytest.param(
+            lambda c: telegram_bot._send_voice_reply(c, CHAT_ID, b"mp3"),
+            False,
+            "[TELEGRAM] sendVoice failed: ConnectError at ",
+            id="send-voice",
+        ),
+    ],
+)
+async def test_request_failure_is_logged_class_only(tg_on, monkeypatch, call, expected, line):
+    monkeypatch.setattr(settings, "stt_url", "http://stt.test:8003", raising=False)
+    monkeypatch.setattr(settings, "tts_url", TTS_URL, raising=False)
+    with capture_logs("orchestrator.telegram_bot") as logs:
+        assert await call(_LeakyClient()) == expected
+    assert line in logs.text
+    assert TOKEN not in logs.text and "connection attempts" not in logs.text
+    logs.assert_no_traceback()
+
+
+async def test_poll_error_is_logged_class_only(tg_on, monkeypatch):
+    class _Asyncio:  # telegram_bot's view of asyncio: the retry sleep ends the loop
+        CancelledError = asyncio.CancelledError
+
+        @staticmethod
+        async def sleep(_seconds):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(telegram_bot, "_load_offset", lambda: 0)
+    monkeypatch.setattr(
+        telegram_bot, "_poll_once", AsyncMock(side_effect=httpx.ConnectError(f"{BOT}/getUpdates failed"))
+    )
+    monkeypatch.setattr(telegram_bot, "asyncio", _Asyncio)
+    with capture_logs("orchestrator.telegram_bot") as logs, pytest.raises(asyncio.CancelledError):
+        await telegram_bot.telegram_poll_loop()
+    assert "[TELEGRAM] Poll error: ConnectError at " in logs.text
+    assert "; retrying in 1s" in logs.text
+    # Not just the token: the root handler's redaction filter would mask that alone.
+    assert TOKEN not in logs.text and "getUpdates failed" not in logs.text
 
 
 def test_allowlist_supports_comma_list(tg_on, monkeypatch):
@@ -694,6 +771,15 @@ async def test_photo_vision_failure_is_not_relayed(photo_downloaded, monkeypatch
 
     assert _media_total("photo", "vision_failed") == before + 1
     relay.assert_not_awaited()  # sentinel never reaches Jess
+
+
+async def test_photo_vision_failure_is_logged_class_only(photo_downloaded, monkeypatch):
+    monkeypatch.setattr(vh, "analyze_image", AsyncMock(side_effect=RuntimeError(f"vision said {TOKEN}")))
+    _patch_relay(monkeypatch)
+    with capture_logs("orchestrator.telegram_bot") as logs:
+        await telegram_bot._handle_photo_impl(_DummyClient(), CHAT_ID, _photo_msg())
+    assert "[TELEGRAM] Vision analysis failed: RuntimeError at " in logs.text
+    assert TOKEN not in logs.text and "vision said" not in logs.text
 
 
 async def test_photo_bracket_shaped_description_is_framed_not_dropped(photo_downloaded, monkeypatch):

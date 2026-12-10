@@ -376,9 +376,13 @@ def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
     w_cols = {r[1] for r in conn.execute("PRAGMA table_info(workouts)")}
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     conn.close()
-    assert "requires" in ex_cols
+    assert {"requires", "measure", "is_custom"} <= ex_cols
     assert {"location_id", "program_id", "program_day", "is_deload"} <= w_cols
     assert {"workout_locations", "workout_programs"} <= tables
+    conn = sqlite3.connect(path)
+    set_cols = {r[1] for r in conn.execute("PRAGMA table_info(workout_sets)")}
+    conn.close()
+    assert {"target_seconds", "seconds", "rest_seconds"} <= set_cols
 
     # Existing rows survive; the catalog row gets its requires from the upsert,
     # a row the seed doesn't know keeps the column default.
@@ -389,6 +393,11 @@ def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
     assert len(w["sets"]) == 1
     assert state_store.get_exercise("Back Squat")["requires"] == ["barbell", "squat_rack"]
     assert state_store.get_exercise("ZZZ_Legacy_Only")["requires"] == []
+    # Timed catalog rows come from the seed; unknown rows keep the defaults.
+    assert state_store.get_exercise("Plank")["measure"] == "seconds"
+    legacy = state_store.get_exercise("ZZZ_Legacy_Only")
+    assert (legacy["measure"], legacy["is_custom"]) == ("reps", False)
+    assert w["sets"][0]["seconds"] is None and w["sets"][0]["rest_seconds"] is None
 
     # Idempotent: a second init on the migrated DB is a no-op.
     state_store.init_db()
@@ -560,3 +569,114 @@ def test_init_db_adds_deload_columns_to_program_builder_schema(tmp_path, monkeyp
 
     state_store.init_db()  # idempotent
     assert state_store.get_active_program()["deload_every_weeks"] == 6
+
+
+# ---------------------------------------------------------------------------
+# Timed sets + the user's own exercises
+# ---------------------------------------------------------------------------
+
+
+def test_seed_marks_timed_and_cardio_rows(tmp_db):
+    assert state_store.get_exercise("Plank")["measure"] == "seconds"
+    assert state_store.get_exercise("Push-Up")["measure"] == "reps"
+    cardio = state_store.get_exercises(movement_pattern="conditioning")
+    assert {"Jumping Jacks", "High Knees"} <= {e["name"] for e in cardio}
+    assert all(e["measure"] == "seconds" and e["requires"] == [] and e["primary_muscle"] == "cardio" for e in cardio)
+
+
+def test_seed_names_are_unique_ignoring_case():
+    names = [e["name"].lower() for e in EXERCISES]
+    assert len(names) == len(set(names))
+
+
+def test_get_exercise_falls_back_to_any_case(tmp_db):
+    assert state_store.get_exercise("plank")["name"] == "Plank"
+    assert state_store.get_exercise("PUSH-UP")["name"] == "Push-Up"
+    assert state_store.get_exercise("nope") is None
+
+
+def test_custom_exercise_create_and_case_insensitive_uniqueness(tmp_db):
+    ex = state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps")
+    assert (ex["is_custom"], ex["movement_pattern"], ex["requires"]) == (True, "custom", ["machines"])
+    assert state_store.create_custom_exercise("pec deck", "chest", "machine", ["machines"], True, "reps") is None
+    assert state_store.create_custom_exercise("PLANK", "core", "bodyweight", [], False, "seconds") is None
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_delete_custom_exercise_keeps_catalog_and_history(tmp_db):
+    state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps")
+    wid = state_store.create_workout("custom", False)
+    state_store.log_completed_set(wid, "Pec Deck", 100.0, 8)
+
+    assert state_store.delete_custom_exercise("Plank") is None
+    assert state_store.get_exercise("Plank") is not None
+    assert state_store.delete_custom_exercise("PEC DECK") == "Pec Deck"
+    assert state_store.get_exercise("Pec Deck") is None
+    assert [s["exercise_name"] for s in state_store.get_workout(wid)["sets"]] == ["Pec Deck"]
+
+
+def test_seed_takes_over_a_custom_row_with_the_same_name(tmp_db):
+    state_store.create_custom_exercise("Sissy Squat", "quads", "bodyweight", [], True, "reps")
+    seeded = {
+        "name": "Sissy Squat",
+        "primary_muscle": "quads",
+        "equipment": "bodyweight",
+        "movement_pattern": "squat",
+        "measure": "reps",
+    }
+    assert state_store.seed_exercises([seeded]) == 1
+    ex = state_store.get_exercise("Sissy Squat")
+    assert (ex["is_custom"], ex["movement_pattern"]) == (False, "squat")
+    assert state_store.seed_exercises([seeded]) == 0
+
+
+def test_timed_set_planned_and_logged_in_seconds(tmp_db):
+    wid = state_store.create_workout("full_body", True)
+    sid = state_store.add_planned_set(wid, "Plank", ["core"], 1, None, None, target_seconds=30, rest_seconds=45)
+    row = state_store.log_completed_set(wid, "Plank", None, None, set_id=sid, seconds=42)
+    assert (row["target_seconds"], row["seconds"], row["rest_seconds"]) == (30, 42, 45)
+    assert (row["weight_lbs"], row["reps"], row["completed"]) == (None, None, True)
+    session = state_store.get_exercise_sessions("Plank")[0]
+    assert (session["sets"][0]["seconds"], session["sets"][0]["target_seconds"]) == (42, 30)
+
+
+def test_adhoc_timed_set_insert(tmp_db):
+    wid = state_store.create_workout("custom", False)
+    row = state_store.log_completed_set(wid, "Wall Sit", None, None, seconds=60)
+    assert (row["seconds"], row["reps"], row["muscle_groups"]) == (60, None, ["quads", "glutes"])
+
+
+def test_custom_exercise_cap_is_checked_inside_the_insert(tmp_db):
+    state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps", max_custom=1)
+    with pytest.raises(state_store.CustomExerciseLimitReached):
+        state_store.create_custom_exercise("Hack Squat", "quads", "machine", ["machines"], True, "reps", max_custom=1)
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_concurrent_saves_of_one_name_in_different_case_store_one_row(tmp_db):
+    import threading
+
+    names = ["case var", "CASE VAR", "Case Var", "case VAR", "cAsE vAr", "Case var", "CASE var", "case Var"]
+    barrier = threading.Barrier(len(names))
+    results = []
+
+    def save(name):
+        barrier.wait()
+        results.append(state_store.create_custom_exercise(name, "core", "bodyweight", [], False, "reps"))
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in names]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(r is not None for r in results) == 1
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_log_completed_set_refuses_a_set_id_from_another_workout(tmp_db):
+    a = state_store.create_workout("full_body", True)
+    b = state_store.create_workout("full_body", True)
+    sid = state_store.add_planned_set(a, "Bench Press", ["chest"], 1, 5, 135.0)
+    assert state_store.log_completed_set(b, "Bench Press", 100.0, 5, set_id=sid) == {}
+    assert state_store.log_completed_set(a, "Squat", 100.0, 5, set_id=sid) == {}
+    assert state_store.get_workout(a)["sets"][0]["completed"] is False

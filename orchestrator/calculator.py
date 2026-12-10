@@ -899,9 +899,10 @@ def _name_tokens(name: str) -> set[str]:
     return set(_LETTERS.findall(name.lower())) | set(_LETTERS.findall(_CAMEL.sub(r"\1_\2", name).lower()))
 
 
-def medication_name_tokens(meds: object) -> frozenset[str]:
-    """Distinctive words (4+ letters, not GENERIC_NAME_WORDS) of the user's
-    medication names, from a data_manager.get_medications() dict."""
+def medication_names(meds: object) -> list[str]:
+    """The user's medication names, lowercase with accents folded
+    ("Méthylphénidate" -> "methylphenidate"), from a
+    data_manager.get_medications() dict."""
     names: list[str] = []
 
     def collect(items: Iterable[Any]) -> None:
@@ -918,9 +919,15 @@ def medication_name_tokens(meds: object) -> frozenset[str]:
         for key in ("weekly", "as_needed"):
             if isinstance(meds.get(key), list):
                 collect(meds[key])
-    # Fold accents ("Méthylphénidate" -> "methylphenidate"): variable names are ASCII.
-    folded = [unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode().lower() for n in names]
-    return frozenset(t for n in folded for t in _LETTERS.findall(n) if len(t) >= 4 and t not in GENERIC_NAME_WORDS)
+    return [unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode().lower() for n in names]
+
+
+def medication_name_tokens(meds: object) -> frozenset[str]:
+    """Distinctive words (4+ letters, not GENERIC_NAME_WORDS) of the user's
+    medication names, from a data_manager.get_medications() dict."""
+    return frozenset(
+        t for n in medication_names(meds) for t in _LETTERS.findall(n) if len(t) >= 4 and t not in GENERIC_NAME_WORDS
+    )
 
 
 def _where(line: int | None) -> str:

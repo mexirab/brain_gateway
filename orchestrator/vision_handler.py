@@ -14,6 +14,8 @@ from typing import Optional
 import httpx
 
 from orchestrator import brain_slot, shared
+from orchestrator.llm_backend import thinking_off_kwargs
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     TOOL_RESULT_MARKUP_NEUTRALIZED,
     VISION_IMAGE_SIZE,
@@ -314,7 +316,7 @@ async def analyze_image(
         "temperature": 0.3,
     }
     if not thinking:
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload["chat_template_kwargs"] = thinking_off_kwargs()
 
     t0 = time.time()
     try:
@@ -363,7 +365,9 @@ async def analyze_image(
 
     except Exception as e:
         VISION_REQUEST_COUNT.labels(status="error").inc()
-        logger.error("[VISION] Unexpected error: %s", e, exc_info=True)
+        # Class + raise site only: the request carried MODEL_API_KEY, which
+        # httpx can quote in its message (and the traceback repeats it).
+        logger.error("[VISION] Unexpected error: %s at %s", exc_brief(e), exc_where(e))
         return _FAIL_FAILED
 
 

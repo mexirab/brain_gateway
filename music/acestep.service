@@ -1,0 +1,47 @@
+# ACE-Step 1.5 music generation on Saturn's RTX 3090 (2026-12-08), the box behind
+# Jess's make_music tool. Repo copy of the live unit (music/acestep.service; the
+# real card UUID stays on the box). Install + setup: docs/MUSIC.md.
+# Source: ACE-Step-1.5 main ca1e85f (2026-08-29), git archive of the offline model archive's
+# software/ace-step__ACE-Step-1.5.git; venv from its uv.lock (uv sync --frozen, Python 3.11).
+# Weights copied from the archive's music/ folder into ~/acestep/ACE-Step-1.5/checkpoints:
+#   DiT  acestep-v15-xl-turbo (4B, 8 steps)   songwriter LM  acestep-5Hz-lm-4B (vLLM)
+# Listens on loopback only; reach it through Tailscale Serve (https, tailnet-only):
+#   sudo tailscale serve --bg --https=7860 http://127.0.0.1:7860
+# The Gradio UI has no login, so never bind it to the LAN.
+# Shares the 3090 with Saturn's ComfyUI (disabled 2026-12-08; make_media runs on Helios).
+# Conflicts= below: starting comfyui stops acestep and the other way round.
+# REST API for Jess (make_music, 2026-12-08): /release_task, /query_result, /v1/audio,
+# bearer key from /etc/acestep.env (root 600, ACESTEP_API_KEY=...; same value as
+# MUSIC_API_KEY in Jupiter's .env). launch.py adds --enable-api --api-key inside the
+# process, so the key never shows in `ps`. /health and the Gradio UI itself stay open
+# to the tailnet. Jess's copies under gradio_outputs/api_* are pruned daily (crontab).
+# Stop: sudo systemctl stop acestep   off at boot: sudo systemctl disable acestep
+[Unit]
+Description=ACE-Step 1.5 music generation (Saturn RTX 3090)
+After=network-online.target
+Conflicts=comfyui.service
+
+[Service]
+Type=simple
+User=labadmin
+WorkingDirectory=/home/labadmin/acestep/ACE-Step-1.5
+# Pin the card by UUID (`nvidia-smi -L`), never by index: on Saturn index 0 is the 3080
+Environment=CUDA_VISIBLE_DEVICES=GPU-<your-card-uuid>
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+Environment=GRADIO_ANALYTICS_ENABLED=False
+Environment=DO_NOT_TRACK=1
+# ACE-Step logs the style, the lyrics and the songwriter's prompt at INFO (loguru,
+# default stderr handler). Warnings and errors only, so they never reach the journal.
+Environment=LOGURU_LEVEL=WARNING
+EnvironmentFile=/etc/acestep.env
+ExecStart=/home/labadmin/acestep/ACE-Step-1.5/.venv/bin/python /home/labadmin/acestep/launch.py --server-name 127.0.0.1 --port 7860 --init_service true --config_path acestep-v15-xl-turbo --init_llm true --lm_model_path acestep-5Hz-lm-4B --backend vllm --device cuda
+Restart=on-failure
+RestartSec=10
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

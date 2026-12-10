@@ -19,8 +19,9 @@ import httpx
 
 from orchestrator import state_store
 from orchestrator.bearer_auth import is_public_segment
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.user_profile import get_profile
-from orchestrator.voice_style import style_for_announcement
+from orchestrator.voice_style import base_announcement_type, style_for_announcement
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +227,7 @@ async def _announce_voice(
     ignore_dnd: play even under Do Not Disturb. ONLY for the reply to
     something the user just asked out loud (voice satellite, decision D4 —
     you asked, so you want the answer); proactive announcements never set it.
+    Vacation mode is checked first and ignores it: nothing plays.
 
     style: TTS style note to use instead of the announcement-type default
     (the voice satellite passes the reply style, as the dashboard does).
@@ -266,9 +268,20 @@ async def _announce_voice(
 
     t0 = _time.time()
 
+    # Vacation mode — the owner is away and someone else is in the house:
+    # nothing reaches the speakers, not even a reply the voice satellite was
+    # asked for (ignore_dnd doesn't apply). Rules: vacation_mode.py docstring.
+    from orchestrator import vacation_mode
+
+    if vacation_mode.is_on():
+        logger.info(f"[VACATION] Suppressed announcement ({announcement_type}, {len(text)} chars)")
+        _count_suppressed(announcement_type, "vacation_mode")
+        return {"success": True, "suppressed": True, "reason": "vacation_mode"}
+
     # Do Not Disturb — suppress all announcements when user said goodnight
     if shared.DND_ACTIVE and not ignore_dnd:
         logger.info(f"[DND] Suppressed announcement ({announcement_type}, {len(text)} chars)")
+        _count_suppressed(announcement_type, "dnd_active")
         return {"success": True, "suppressed": True, "reason": "dnd_active"}
 
     # Mid-conversation guard — if the user is in an active voice session with
@@ -284,6 +297,7 @@ async def _announce_voice(
             announcement_type,
             len(text),
         )
+        _count_suppressed(announcement_type, "voice_session_active")
         return {"success": True, "suppressed": True, "reason": "voice_session_active"}
 
     try:
@@ -360,7 +374,10 @@ async def _announce_voice(
                     return try_speaker, None
                 error = f"HA returned {ha_response.status_code} for {try_speaker}"
             except Exception as speaker_err:
-                error = f"Connection error for {try_speaker}: {speaker_err}"
+                # Class only: the request carried HA_TOKEN, and httpx can quote
+                # it ("Illegal header value b'Bearer <token> '"). This text is
+                # stored in announcement history and returned to callers.
+                error = f"Connection error for {try_speaker}: {type(speaker_err).__name__}"
             logger.warning(f"play_media failed: {error}")
             return None, error
 
@@ -477,7 +494,12 @@ async def _announce_voice(
                                         f"[VOLUME] volume_set returned {vol_resp.status_code} for {try_speaker}"
                                     )
                         except Exception as vol_err:  # noqa: BLE001
-                            logger.warning(f"[VOLUME] floor check failed for {try_speaker}: {vol_err}")
+                            logger.warning(
+                                "[VOLUME] floor check failed for %s: %s at %s",
+                                try_speaker,
+                                exc_brief(vol_err),
+                                exc_where(vol_err),
+                            )
 
                 cast_results = await asyncio.gather(*[_cast(client, s) for s in broadcast_speakers])
             except BaseException as exc:
@@ -522,12 +544,12 @@ async def _announce_voice(
 
     except Exception as e:
         latency_ms = int((_time.time() - t0) * 1000)
-        # Include exception type because some common failures (httpx.ReadTimeout,
-        # httpx.ReadError) have empty str(), which otherwise logs as the useless
-        # "Voice announcement failed: " with no signal. logger.exception also
-        # attaches the traceback so we can see which call path failed.
-        err_repr = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-        logger.exception("Voice announcement failed (%s)", err_repr)
+        # Class (+ HTTP status) and raise site only, never str(e) or a
+        # traceback: the TTS and HA requests carry bearer keys that httpx can
+        # quote in its message, and err_repr is stored in announcement history
+        # and returned to callers.
+        err_repr = exc_brief(e)
+        logger.error("[ANNOUNCE] Voice announcement failed (%s): %s at %s", announcement_type, err_repr, exc_where(e))
         _record_announcement(text, announcement_type, None, False, err_repr, latency_ms, persist=record_history)
         return {"success": False, "error": err_repr}
 
@@ -562,7 +584,7 @@ async def _speaker_state(client: httpx.AsyncClient, headers: Dict[str, str], ent
     try:
         resp = await client.get(f"{HA_URL}/api/states/{quote(entity_id, safe='')}", headers=headers, timeout=10)
     except Exception as e:  # noqa: BLE001
-        logger.debug(f"[ANNOUNCE] state check failed for {entity_id}: {e}")
+        logger.debug("[ANNOUNCE] state check failed for %s: %s at %s", entity_id, exc_brief(e), exc_where(e))
         return None
     if resp.status_code == 404:
         return "missing"
@@ -621,11 +643,20 @@ def seed_announcement_metrics() -> None:
         logger.warning("[ANNOUNCE] Could not seed speaker metrics", exc_info=True)
 
 
+def _count_suppressed(announcement_type: str, reason: str) -> None:
+    try:
+        from orchestrator.metrics import ANNOUNCE_SUPPRESSED_TOTAL
+
+        ANNOUNCE_SUPPRESSED_TOTAL.labels(type=base_announcement_type(announcement_type), reason=reason).inc()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _count_fallback(announcement_type: str) -> None:
     try:
         from orchestrator.metrics import ANNOUNCE_FALLBACK_TOTAL
 
-        ANNOUNCE_FALLBACK_TOTAL.labels(type=announcement_type).inc()
+        ANNOUNCE_FALLBACK_TOTAL.labels(type=base_announcement_type(announcement_type)).inc()
     except Exception:  # noqa: BLE001
         pass
 
@@ -640,7 +671,9 @@ def _record_announcement(
     *,
     persist: bool = True,
 ) -> None:
-    """Record announcement to DB (unless persist=False) and metrics (fire-and-forget)."""
+    """Record announcement to DB (unless persist=False) and metrics (fire-and-forget).
+    The DB row keeps the exact type (the write-tool gate reads it); the metric
+    counts an alias type as its base ("routine_event" → "routine")."""
     try:
         if persist:
             state_store.record_announcement(
@@ -652,7 +685,7 @@ def _record_announcement(
                 latency_ms=latency_ms,
             )
     except Exception as e:
-        logger.warning(f"Failed to record announcement: {e}")
+        logger.warning("[ANNOUNCE] Failed to record announcement: %s at %s", exc_brief(e), exc_where(e))
 
     try:
         from orchestrator.metrics import TTS_ANNOUNCEMENTS_TOTAL, TTS_ERRORS_TOTAL, TTS_LATENCY
@@ -660,7 +693,7 @@ def _record_announcement(
         # Sanitize speaker label to prevent Prometheus cardinality explosion from untrusted input
         safe_speaker = re.sub(r"[^a-zA-Z0-9_:.\-]", "_", speaker or "none")[:50]
         TTS_ANNOUNCEMENTS_TOTAL.labels(
-            type=announcement_type,
+            type=base_announcement_type(announcement_type),
             speaker=safe_speaker,
             success="true" if success else "false",
         ).inc()
@@ -671,7 +704,10 @@ def _record_announcement(
         if not success and error:
             if "HA returned" in error:
                 error_type = "ha_error"
-            elif "Connection" in error:
+            elif "Connect" in error:
+                # "Connection error for <speaker>: …", or a ConnectError /
+                # ConnectTimeout class name (error text is class-only). Keeps
+                # them out of "tts_error", which TTSSynthesisFailing counts.
                 error_type = "connection"
             else:
                 error_type = "tts_error"
@@ -728,7 +764,8 @@ async def _send_notification(text: str) -> Dict[str, Any]:
                 return service, True, None
             return service, False, f"{service}: HA returned {response.status_code}"
         except Exception as e:
-            return service, False, f"{service}: {e}"
+            # Class only: the request carried HA_TOKEN (see _announce_voice).
+            return service, False, f"{service}: {type(e).__name__}"
 
     successes = []
     errors = []
@@ -743,8 +780,8 @@ async def _send_notification(text: str) -> Dict[str, Any]:
                 errors.append(err)
 
     except Exception as e:
-        logger.error(f"Mobile notification failed: {e}")
-        return {"success": False, "error": str(e)}
+        logger.error("[NOTIFY] Mobile notification failed: %s at %s", exc_brief(e), exc_where(e))
+        return {"success": False, "error": exc_brief(e)}
 
     if successes:
         logger.info(f"Sent notification to {len(successes)} phone(s) ({len(text)} chars)")
@@ -890,8 +927,10 @@ async def deliver_via_ntfy(reminder_id: str, text: str, priority: Optional[int] 
         return {"success": False, "status_code": resp.status_code, "body": resp.text[:200]}
     except Exception as e:
         NTFY_PUSH_TOTAL.labels(result="fail", kind="reminder").inc()
-        logger.error(f"[NTFY] Push failed: {type(e).__name__}: {e}")
-        return {"success": False, "error": f"{type(e).__name__}: {e}"}
+        # Class only: the request headers carry the ntfy token and the signed
+        # Done/Snooze URLs, which httpx can quote in its message.
+        logger.error("[NTFY] Push failed: %s at %s", exc_brief(e), exc_where(e))
+        return {"success": False, "error": exc_brief(e)}
 
 
 def selfcare_action_for_reminder(reminder: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -991,5 +1030,5 @@ async def deliver_ack_confirm(title: str, message: str, reminder_id: Optional[st
         return {"success": False, "status_code": resp.status_code}
     except Exception as e:
         NTFY_PUSH_TOTAL.labels(result="fail", kind="confirm").inc()
-        logger.error(f"[NTFY-CONFIRM] Push failed{rid_hint}: {type(e).__name__}: {e}")
-        return {"success": False, "error": f"{type(e).__name__}: {e}"}
+        logger.error("[NTFY-CONFIRM] Push failed%s: %s at %s", rid_hint, exc_brief(e), exc_where(e))
+        return {"success": False, "error": exc_brief(e)}

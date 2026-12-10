@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
+import logging
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
+from typing import Any, Iterator
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,3 +60,83 @@ def metric_value(metric, sample: str = "", **labels: str) -> float:
             if s.name in wanted and all(s.labels.get(k) == str(v) for k, v in labels.items()):
                 total += s.value
     return total
+
+
+class JsonLoadsSpy:
+    """What ``json.loads`` was handed while ``spy_json_loads`` was installed."""
+
+    def __init__(self) -> None:
+        self.inputs: list[str | bytes | bytearray] = []
+
+    def saw(self, needle: str | bytes) -> bool:
+        """True when an input contains ``needle``. A str needle also matches
+        bytes inputs as UTF-8, so a test notices code that parses the raw
+        body (``json.loads(bytes)``) instead of the checked text."""
+        raw = needle.encode() if isinstance(needle, str) else needle
+        for s in self.inputs:
+            if isinstance(s, str):
+                if isinstance(needle, str) and needle in s:
+                    return True
+            elif raw in bytes(s):
+                return True
+        return False
+
+
+def spy_json_loads(monkeypatch: pytest.MonkeyPatch) -> JsonLoadsSpy:
+    """Record every ``json.loads`` input for one test; the real parser still runs.
+
+    Proves a too-deep document is refused BEFORE the parser sees it
+    (orchestrator/json_depth.py). A test that only checks the refusal would
+    still pass if the code caught RecursionError after a deep parse, and on
+    Python 3.11 that outcome hangs on garbage-collector timing.
+    """
+    spy = JsonLoadsSpy()
+    real = json.loads
+
+    def loads(s: str | bytes | bytearray, *args: Any, **kwargs: Any) -> Any:
+        spy.inputs.append(s)
+        return real(s, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
+    return spy
+
+
+class LogCapture(logging.Handler):
+    """Records from one module logger; see ``capture_logs``."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+        self.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    @property
+    def text(self) -> str:
+        """Every line as a handler would write it, tracebacks included."""
+        return "\n".join(self.format(r) for r in self.records)
+
+    def assert_no_traceback(self) -> None:
+        assert all(r.exc_info is None and r.exc_text is None for r in self.records)
+
+
+@contextmanager
+def capture_logs(logger_name: str) -> Iterator[LogCapture]:
+    """Capture one module logger at DEBUG with a handler on that logger itself.
+
+    Use it instead of caplog for "X is never logged" checks: importing
+    ``orchestrator.orchestrator`` (``fixtures_loop.run_loop`` patches it)
+    reconfigures root logging and drops caplog's handler mid-test, so a
+    negative check through caplog can pass vacuously. Pair every negative
+    assertion with a positive one (the line you expect was captured).
+    """
+    log = logging.getLogger(logger_name)
+    handler, old_level = LogCapture(), log.level
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    try:
+        yield handler
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(old_level)

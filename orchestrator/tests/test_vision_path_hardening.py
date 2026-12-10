@@ -126,6 +126,21 @@ async def test_image_cache_keys_whole_uri_and_newest_is_last(loop_vision_on):
         assert list(shared._vision_image_cache.values())[-1] == a["image_url"]["url"]
 
 
+async def test_image_cache_records_when_each_photo_was_seen(loop_vision_on):
+    """make_media uses a start photo only while it is recent: every cached
+    photo has a time, refreshed when it is sent again, dropped with it."""
+    photos = [_img(f"photo {i}") for i in range(6)]
+    with patched_vision(AsyncMock(return_value="a photo")):
+        for photo in photos:
+            await vision_brain()._process_vision([{"role": "user", "content": [photo]}], {})
+        assert set(shared._vision_image_times) == set(shared._vision_image_cache)
+        assert len(shared._vision_image_cache) == 5  # the first photo and its time are gone
+        newest = list(shared._vision_image_cache)[-1]
+        shared._vision_image_times[newest] = 0.0  # seen long ago
+        await vision_brain()._process_vision([{"role": "user", "content": [photos[-1]]}], {})
+        assert shared._vision_image_times[newest] > 0.0
+
+
 # ----- analyze_image failures -----
 
 
@@ -302,3 +317,20 @@ def test_strip_photo_content_list_with_framed_text_part():
     out = _strip_photo_content(m)
     assert out["content"] == "check this"
     assert "1234" not in out["content"]
+
+
+# ----- thinking-off kwargs (Qwen4's template 500s on enable_thinking alone) -----
+
+
+@pytest.mark.parametrize("thinking", [False, True], ids=["thinking_off", "thinking_on"])
+async def test_thinking_switch_on_the_wire(loop_vision_on, thinking):
+    resp = MagicMock()
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = {"choices": [{"message": {"content": "a red square"}}]}
+    client = _client(resp)
+    await analyze_image("data:image/jpeg;base64,/9j/4AAQ", "describe", http_client=client, thinking=thinking)
+    payload = client.post.await_args.kwargs["json"]
+    if thinking:
+        assert "chat_template_kwargs" not in payload
+    else:
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "off"}

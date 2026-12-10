@@ -15,7 +15,7 @@ You wrote or changed the code, so you know what it should do: test that behavior
 - **Fixtures**:
   - `conftest.py`: `tmp_db` (copy of a state_store DB template built once per session), `mode_router`, plus autouse resets.
   - `fixtures_<area>.py` (`loop`, `ha_voice`, `delivery`, `selfcare`, `pantry`, `memory`, `ops`, `coder`): shared fixtures listed in `__all__`, named with the area prefix (`delivery_ntfy_on`, `memory_palace`). conftest imports them suite-wide and refuses a name clash. Read the module docstring before writing a fixture that may already exist. Plain helpers in these modules are imported by name.
-  - `_helpers.py`: `load_script(path, name)` imports a host script by file path (`scripts/…`, `monitoring/…`, no `.py` needed); `metric_value(metric, sample="", **labels)` reads a Prometheus metric (sums matching series, name every label when the test is about which series moved).
+  - `_helpers.py`: `load_script(path, name)` imports a host script by file path (`scripts/…`, `monitoring/…`, no `.py` needed); `metric_value(metric, sample="", **labels)` reads a Prometheus metric (sums matching series, name every label when the test is about which series moved); `spy_json_loads(monkeypatch)` records every `json.loads` input, so a deep-JSON test can assert the parser never ran (`.saw(needle)`) instead of hoping a RecursionError was caught cleanly.
 
 ## What to test
 

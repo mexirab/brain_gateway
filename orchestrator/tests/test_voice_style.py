@@ -409,6 +409,29 @@ def test_style_for_announcement_follows_saved_defaults():
     assert voice_style.style_for_announcement("reminder") == voice_style.PRESETS["firm"]
 
 
+def test_routine_event_speaks_like_a_routine_step():
+    """A routine step that names a calendar event is its own type only for the
+    write-tool gate: same built-in style, same saved choice, no Settings row."""
+    assert voice_style.style_for_announcement("routine_event") == voice_style.PRESETS["encouraging"]
+    voice_style.save_defaults({"announcements": {"routine": "calm"}})
+    assert voice_style.style_for_announcement("routine_event") == voice_style.PRESETS["calm"]
+    assert "routine_event" not in voice_style.ANNOUNCEMENT_TYPES
+    with pytest.raises(ValueError):
+        voice_style.save_defaults({"announcements": {"routine_event": "calm"}})
+
+
+@pytest.mark.parametrize(
+    "atype,base", [("routine_event", "routine"), ("routine", "routine"), ("calendar", "calendar"), (None, ""), ("", "")]
+)
+def test_base_announcement_type(atype, base):
+    assert voice_style.base_announcement_type(atype) == base
+
+
+def test_every_alias_points_at_a_listed_type():
+    for alias, base in voice_style.ANNOUNCEMENT_TYPE_ALIASES.items():
+        assert base in voice_style.ANNOUNCEMENT_TYPES and alias not in voice_style.ANNOUNCEMENT_TYPES
+
+
 # ---------------------------------------------------------------------------
 # LocalHTTPBackend
 # ---------------------------------------------------------------------------

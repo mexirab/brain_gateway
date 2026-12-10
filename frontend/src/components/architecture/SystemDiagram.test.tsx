@@ -13,7 +13,7 @@ describe('SystemDiagram (current deployment)', () => {
     const { container } = render(<SystemDiagram />);
     const text = container.textContent ?? '';
     expect(screen.getByText('Parakeet STT')).toBeTruthy();
-    expect(screen.getByText('Qwen3.8-Flash-Next')).toBeTruthy();
+    expect(screen.getByText('Qwen4-35B-A3B')).toBeTruthy();
     expect(text).not.toMatch(/TURBO/);
     expect(text).toMatch(/llama\.cpp/);
     expect(text).not.toMatch(/Whisper|YNAB|RAG Docs|Telegram/);

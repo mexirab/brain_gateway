@@ -27,7 +27,7 @@ from prometheus_client import REGISTRY
 
 from orchestrator import prompt_builder, shared, tool_definitions, web_search
 from orchestrator import research_helper as rh
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import metric_value, spy_json_loads
 
 QUESTION = "How do I read a cookie in Next.js middleware?"
 _OPEN_RE = re.compile(r"^BEGIN UNTRUSTED RESEARCH RESULT \[id ([0-9a-f]{8})\]")
@@ -1002,14 +1002,33 @@ async def test_library_docs_formats_validates_and_cites(monkeypatch):
 
 
 @respx.mock
-async def test_library_docs_survives_odd_json():
+async def test_library_docs_survives_odd_json(monkeypatch):
+    spy = spy_json_loads(monkeypatch)
     respx.get(rh.CONTEXT7_SEARCH_URL).mock(
         return_value=httpx.Response(200, json={"infoSnippets": {"not": "a list"}, "codeSnippets": "nope"})
     )
     assert "No documentation" in await rh._library_docs({"query": "q"}, rh._Lookup())
+    assert spy.saw('"infoSnippets"')
     nested = "[" * 50_000 + "]" * 50_000
     respx.get(rh.CONTEXT7_SEARCH_URL).mock(return_value=httpx.Response(200, content=nested.encode()))
     assert "unreadable" in await rh._library_docs({"query": "q2"}, rh._Lookup())
+    # Refused before json.loads runs (json_depth), not caught as RecursionError after.
+    assert not spy.saw("[" * 1000)
+
+
+@respx.mock
+async def test_library_docs_deep_404_body_unparsed(monkeypatch):
+    spy = spy_json_loads(monkeypatch)
+    respx.get(rh.CONTEXT7_SEARCH_URL).mock(return_value=httpx.Response(404, content=b"[" * 50_000))
+    assert "unavailable" in await rh._library_docs({"query": "q"}, rh._Lookup())
+    assert not spy.saw("[" * 1000)
+
+
+def test_parse_args_refuses_deep_json_unparsed(monkeypatch):
+    spy = spy_json_loads(monkeypatch)
+    assert rh._parse_args("[" * 50_000) is None
+    assert rh._parse_args('{"query": "q"}') == {"query": "q"}
+    assert spy.inputs == ['{"query": "q"}']
 
 
 # ----------------------------------------------------------------- wiring

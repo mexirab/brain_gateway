@@ -472,8 +472,8 @@ def build() -> dict:
             unit="none",
             span_nulls=False,
             description="Tokens per second while actually generating (decode) and prefilling (prompt), "
-            "averaged over 15 min of busy time — idle time is excluded. Baseline (Qwen3.8-Flash-Next on "
-            "5090 + PRO 5000 with MTP, since 2026-10-24): ~135-180 decode, ~30-85 while TTS speaks on the shared GPU1; prefill ~2000-2200 on large cold prompts, much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the "
+            "averaged over 15 min of busy time — idle time is excluded. Baseline (Qwen4-35B-A3B-Unbound Q4_K_M on "
+            "the 5090 alone with MTP, since 2026-12-08): ~200-330 decode on short prompts, ~210 on prose; the Qwen4 Q8 before it ~180-220. Prefill is much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the "
             "model fell back to CPU (see BrainOnCPU).",
         ),
         timeseries(
@@ -494,7 +494,7 @@ def build() -> dict:
             description="Share of MTP draft tokens the main model accepted (--spec-draft-n-max 2). "
             "'pos N' = share of draft steps that accepted at least N+1 tokens (pos 1 = both accepted; "
             "pos0 + pos1 = mean tokens accepted per step), so the overall line is not their average. The pos "
-            "lines read low for ~1h after a Helios wake (first sample missed); trust the overall line. Healthy: ~0.55-0.9 (Flash-Next: ~0.6 on prose, ~0.9 on code). A collapse means sampling drifted (temperature > 1, "
+            "lines read low for ~1h after a Helios wake (first sample missed); trust the overall line. Healthy: ~0.5-0.9 (Flash-Next: ~0.6 on prose, ~0.9 on code; Qwen4: ~0.5-0.65 on prose). A collapse means sampling drifted (temperature > 1, "
             "repeat_penalty != 1) or the weights/template changed; if output also garbles, the first lever "
             "is --spec-type none on the llama-server-primary unit.",
         ),
@@ -593,8 +593,8 @@ def build() -> dict:
             'and increase(llamacpp:tokens_predicted_total{job="llama-primary"}[15m]) >= 1',
             unit="none",
             thresholds=[(None, "red"), (30, "yellow"), (80, "green")],
-            description="Mean tok/s while generating. ~135-180 on Flash-Next (5090 + PRO 5000), ~30-85 while "
-            "TTS speaks on the shared GPU1; under 30 with the GPUs empty = "
+            description="Mean tok/s while generating. ~200-330 on Qwen4-Unbound (RTX 5090 alone, 64K, since "
+            "2026-12-08; the Q8 on both GPUs before it ~190-220, Flash-Next ~135-180); under 30 with the GPUs empty = "
             "running on CPU -> BrainOnCPU. 'No data' = idle or asleep.",
         ),
         stat(
@@ -808,6 +808,59 @@ def build() -> dict:
 
     tools_row_2 = [
         timeseries(
+            "Writes refused after untrusted content (/1h)",
+            [
+                (
+                    'sum by (tool) (increase(bgw_tool_intent_decision_total{result="blocked",via!="safety_net"}[1h])) '
+                    "> 0",
+                    "blocked {{tool}}",
+                ),
+                (
+                    'sum(increase(bgw_tool_intent_decision_total{result="allowed",via=~"confirmed|confirmed_next_turn"}'
+                    "[1h])) or vector(0)",
+                    "allowed after a yes",
+                ),
+                (
+                    'sum(increase(bgw_tool_intent_decision_total{result="allowed",via=~"request|user_url"}[1h])) '
+                    "or vector(0)",
+                    "allowed (user asked)",
+                ),
+                (
+                    'sum(increase(bgw_tool_intent_decision_total{result="allowed",via="acknowledged"}[1h])) '
+                    "or vector(0)",
+                    "allowed (ack)",
+                ),
+                (
+                    'sum(increase(bgw_tool_intent_decision_total{result="shadow",via!="safety_net"}[1h])) or vector(0)',
+                    "would block (shadow mode)",
+                ),
+                (
+                    'sum(increase(bgw_tool_intent_decision_total{result=~"blocked|shadow",via="safety_net"}[1h])) '
+                    "or vector(0)",
+                    "safety net's own selfcare log refused",
+                ),
+            ],
+            unit="none",
+            description="The write-tool gate (tool_intent): after a tool result from outside the trusted list "
+            "(web page, mail, document, sheet, photo, memory, task list...) this turn, in a conversation that "
+            "carries an announcement of outside text (calendar, briefing, a routine step naming an event...), "
+            "answered or not, or in a reply to Jess's reply from a turn that read outside content, a memory / "
+            "reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios "
+            "sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs "
+            "from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never "
+            "ran and the model was told to ask. 'safety net's own selfcare log refused' = the loop's automatic "
+            "selfcare log (the model called no tool) refused on such a turn, or would be in shadow mode: not a model call "
+            "and not a blocked turn; the allowed series include the net's allowed logs. A burst can mean injected content; 'allowed after a yes' climbing "
+            "with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers "
+            "Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, "
+            "selfcare or plain routine announcement logged the selfcare action it names or marked the routine's "
+            "current step done (one write a turn), on a turn only an earlier outside announcement (calendar, "
+            "briefing, a routine step naming an event...) made strict. Loki: "
+            'logger="orchestrator.tool_intent" lines name the trigger tool (or photo / announcement / '
+            "prior_reply / earlier_announcement). With "
+            "TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
+        ),
+        timeseries(
             "calculate: outcomes (/1h)",
             [("sum by (result) (increase(bgw_calculate_total[1h]))", "{{result}}")],
             unit="none",
@@ -819,7 +872,7 @@ def build() -> dict:
             "contains an everyday word).",
         ),
     ]
-    row, y = grid_row(tools_row_2, y, heights=[8])
+    row, y = grid_row(tools_row_2, y, heights=[8] * len(tools_row_2))
     panels.extend(row)
 
     # -------------------------------------------------------- Memory (Palace + RAG)
@@ -1327,6 +1380,45 @@ def build() -> dict:
     row, y = grid_row(vwstts_row_2, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
+    # Vacation mode (vacation_mode.py): while it's on, flat TTS / speaker /
+    # wind-down panels are by design, not an outage.
+    vwstts_row_3 = [
+        stat(
+            "Vacation Mode",
+            "bgw_vacation_mode",
+            graph_mode="none",
+            color_mode="background",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "0": {"text": "off", "color": "green", "index": 0},
+                        "1": {"text": "ON: speakers silent", "color": "orange", "index": 1},
+                    },
+                }
+            ],
+            description="On = Jess makes no announcements on the house speakers and reminders go to the "
+            "phone only, until the owner switches it off (dashboard Settings, Vacation Mode). Quiet TTS "
+            "and speaker panels are expected while it's on.",
+        ),
+        timeseries(
+            "Announcements Held Back by Reason (/day)",
+            [("sum by (reason) (increase(bgw_announcement_suppressed_total[1d]))", "{{reason}}")],
+            unit="none",
+            description="Announcements kept off the speakers on purpose: vacation_mode, dnd_active (sleep "
+            "mode), voice_session_active (the user was talking to Jess). Never failures. Series start on "
+            "first use, so the first one after a restart doesn't show.",
+        ),
+        timeseries(
+            "Announcements Held Back by Type (/day)",
+            [("sum by (type) (increase(bgw_announcement_suppressed_total[1d]))", "{{type}}")],
+            unit="none",
+            stack=True,
+        ),
+    ]
+    row, y = grid_row(vwstts_row_3, y, heights=[6, 6, 6])
+    panels.extend(row)
+
     # -------------------------------------------------------- Reminders + Fast Path
     r, y = row_divider("Reminders + Fast Path", y)
     panels.append(r)
@@ -1525,6 +1617,132 @@ def build() -> dict:
     row, y = grid_row(research_row, y, heights=[8, 8, 8])
     panels.extend(row)
 
+    # ------------------------------------------------- Pictures + Videos (make_media)
+    # make_media (media_maker.py, off by default): ComfyUI on the GPU box draws
+    # them; a watcher collects the file and posts an inbox card. Refusals before
+    # the box (busy / no_photo / unsafe / invalid / off) count here too: the
+    # tool returns them as text. Duration includes the wait in ComfyUI's queue,
+    # which other apps share.
+    r, y = row_divider("Pictures + Videos (make_media)", y)
+    panels.append(r)
+    media_row = [
+        timeseries(
+            "Jobs by Kind / Outcome (24h)",
+            [("sum by (kind, outcome) (increase(bgw_media_jobs_total[24h])) > 0", "{{kind}} {{outcome}}")],
+            unit="none",
+            description=(
+                "started/done = jobs; timeout/lost/error/bad_file = a started job that failed; "
+                "unreachable/rejected/rejected_models = ComfyUI didn't take it (rejected_models: a model file "
+                "named in .env is missing on the box); busy/no_photo/unsafe/invalid/off = refused before the "
+                "box. No data = COMFYUI_ENABLED is off or nothing was asked for."
+            ),
+        ),
+        timeseries(
+            "Queue → Stored p50 / p95 (24h)",
+            [
+                (
+                    "histogram_quantile(0.5, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+                    "{{kind}} p50",
+                ),
+                (
+                    "histogram_quantile(0.95, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+                    "{{kind}} p95",
+                ),
+            ],
+            unit="s",
+            description=(
+                "Measured on the 3090 with an idle queue: picture ~1 min, video 1 s ~2 min, 5 s ~11 min. "
+                "Deadlines: picture 20 min, video 60 min (then outcome=timeout)."
+            ),
+        ),
+    ]
+    row, y = grid_row(media_row, y, heights=[8, 8])
+    panels.extend(row)
+
+    # ------------------------------------------------- Songs (make_music)
+    # make_music (music_maker.py, off by default): ACE-Step on Saturn's 3090
+    # writes and sings the song inside one request; Jess downloads the mp3 and
+    # posts an inbox card. Refusals before the box (busy / unsafe / invalid /
+    # off) count here too: the tool returns them as text.
+    r, y = row_divider("Songs (make_music)", y)
+    panels.append(r)
+    music_row = [
+        timeseries(
+            "Song Jobs by Outcome (24h)",
+            [("sum by (outcome) (increase(bgw_music_jobs_total[24h])) > 0", "{{outcome}}")],
+            unit="none",
+            description=(
+                "started/done = jobs; timeout/lost/error/bad_file = a started job that failed (lost = an "
+                "orchestrator restart cut it off); unreachable/rejected_key = ACE-Step didn't answer or refused "
+                "the key, either before the job (refused in chat) or during it (a failure card); rejected_key: "
+                "MUSIC_API_KEY differs from the box's /etc/acestep.env; busy/unsafe/invalid/off = refused before "
+                "the box. The failed step + HTTP status are in the [MUSIC] log line. No data = MUSIC_ENABLED is "
+                "off or nothing was asked for."
+            ),
+        ),
+        timeseries(
+            "Request → Stored p50 / p95 (24h)",
+            [
+                ("histogram_quantile(0.5, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))", "p50"),
+                ("histogram_quantile(0.95, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))", "p95"),
+            ],
+            unit="s",
+            description=(
+                "Measured on the 3090 (XL turbo + 4B songwriter): 30 s of audio ~15 s, 60 s ~17 s; a second "
+                "song waits for the first. Deadline 15 min (then outcome=timeout)."
+            ),
+        ),
+    ]
+    row, y = grid_row(music_row, y, heights=[8, 8])
+    panels.extend(row)
+
+    # ------------------------------------------------- Paperless (documents)
+    # Paperless bridge (F-012, off by default): paperless_save + the dashboard
+    # upload route push files; paperless_search / paperless_read read the
+    # archive. Every failure reaches the model as text, so these counters are
+    # the only signal. Tag / correspondent / type names are looked up and sent
+    # as ids; a name that doesn't resolve uploads the file without it.
+    r, y = row_divider("Paperless (documents)", y)
+    panels.append(r)
+    paperless_row = [
+        timeseries(
+            "Uploads by Result / Reason (24h)",
+            [("sum by (result, reason) (increase(bgw_paperless_upload_total[24h])) > 0", "{{result}} {{reason}}")],
+            unit="none",
+            description=(
+                "ok = Paperless accepted the file (OCR runs after); fail = http_4xx/http_5xx/timeout/"
+                "connect_error/other (PaperlessUploadFailing); skipped = disabled/missing_url/missing_token/"
+                "file_too_large. No data = PAPERLESS_ENABLED is off or nothing was uploaded."
+            ),
+        ),
+        timeseries(
+            "Upload Names by Field / Result (24h)",
+            [
+                (
+                    "sum by (field, result) (increase(bgw_paperless_upload_names_total[24h])) > 0",
+                    "{{field}} {{result}}",
+                ),
+                ("sum by (result) (increase(bgw_paperless_uploads_with_names_total[24h])) > 0", "uploads {{result}}"),
+            ],
+            unit="none",
+            description=(
+                "Tag / correspondent / document-type names on uploads. applied = sent as an id; unknown = "
+                "Paperless has no such name or Jess's Paperless user can't see it; lookup_failed = the lookup "
+                "errored (PaperlessNameLookupFailing); too_many = tags past the 10-tag cap. 'uploads' series "
+                "count uploads that carried names: applied (one or more matched), none_known, lookup_failed "
+                "(PaperlessNamesNeverResolve: 2+ none_known uploads in 7 days, none applied)."
+            ),
+        ),
+        timeseries(
+            "Archive Reads by Op / Result (24h)",
+            [("sum by (op, result) (increase(bgw_paperless_read_total[24h])) > 0", "{{op}} {{result}}")],
+            unit="none",
+            description="paperless_search (search) and paperless_read (get) calls by result.",
+        ),
+    ]
+    row, y = grid_row(paperless_row, y, heights=[8, 8, 8])
+    panels.extend(row)
+
     # ------------------------------------------------- Coder Box (jess-coder)
     # Sandboxed Qwen Code boxes (docs/CODER.md, off by default) reach the brain
     # only through the coder gate (coder_gate.py). Chat goes first: wait = time a
@@ -1653,7 +1871,8 @@ def build() -> dict:
             [("sum by (device, result) (increase(bgw_satellite_turn_total[6h]))", "{{device}} {{result}}")],
             unit="none",
             description=(
-                "duplicate = another device heard the same wake word first and answered; this one stayed quiet."
+                "duplicate = another device heard the same wake word first and answered; this one stayed quiet. "
+                "vacation = vacation mode ended the turn silently (no STT, brain or reply)."
             ),
         ),
         timeseries(
@@ -1671,7 +1890,8 @@ def build() -> dict:
             unit="none",
             description=(
                 "A wake followed by nothing said is almost always a false wake. In voice-match rooms a TV "
-                "or game wake ends as not_recognized (not a known voice) instead — a guest does too."
+                "or game wake ends as not_recognized (not a known voice) instead — a guest does too. "
+                "In vacation mode turns end before STT, so this ratio means nothing while it's on."
             ),
         ),
         timeseries(
@@ -1816,6 +2036,211 @@ def build() -> dict:
         ),
     ]
     row, y = grid_row(telegram_row, y, heights=[8, 8, 8])
+    panels.extend(row)
+
+    # -------------------------------------------------------- Light Phone
+    # The other away-from-home surface: the Light Phone III bridge (/light/v1,
+    # published off the tailnet through Funnel; docs/LIGHT_PHONE.md, default-off
+    # LIGHT_ENABLED). Alerts: LightBridgeOff (the bridge stat's red),
+    # LightPhoneSilent (the age stat's 12h red), LightPushFailing,
+    # LightAuthLockout. Usage is tens of turns a day at most,
+    # so the turn/push panels use 6h windows; refusals are bursty, so 1h. Every
+    # Light series is pre-created at 0, so the count panels drop zero series
+    # (`> 0`, like the make_media / Paperless rows): 20 flat voice lines would
+    # bury the one that moved. No data on a count panel = nothing in the window.
+    # With the bridge off the device stats read 0 and the age stat shows No
+    # data. The bridge stat tells off-in-.env from the bridge switching ITSELF
+    # off at startup (config validator, edge network check or init failure),
+    # which LightPhoneSilent can't see: that is LightBridgeOff.
+    # span_nulls=False everywhere here: a quiet night must show as a gap, not a
+    # line drawn across it.
+    r, y = row_divider("Light Phone", y)
+    panels.append(r)
+
+    light_stats = [
+        # configured + effective as one number (both 0/1, set at startup):
+        # 0 = off in .env, 1 = on, 2 = on in .env but off (LightBridgeOff).
+        # effective without configured can't happen (it would read -1, unmapped).
+        stat(
+            "Light Bridge",
+            '2 * max(bgw_light_enabled{state="configured"}) - max(bgw_light_enabled{state="effective"})',
+            text_mode="value",
+            color_mode="background",
+            graph_mode="none",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "0": {"text": "OFF IN .ENV", "color": "blue", "index": 0},
+                        "1": {"text": "ON", "color": "green", "index": 1},
+                        "2": {"text": "TURNED ITSELF OFF", "color": "red", "index": 2},
+                    },
+                }
+            ],
+            thresholds=[(None, "blue")],
+            description="Whether the Light Phone bridge serves /light/v1. OFF IN .ENV = "
+            "LIGHT_ENABLED=false (expected if you don't use the phone). TURNED ITSELF OFF = .env "
+            "has LIGHT_ENABLED=true but the orchestrator switched the bridge off at startup, so the "
+            "phone gets 404 on every call and LightPhoneSilent can't fire: LightBridgeOff. The "
+            "cause is one ERROR line: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' "
+            "(a refused Light setting, the orchestrator not on light-edge-net, or an init "
+            "failure). Fix it, then docker compose up -d --force-recreate orchestrator. Set "
+            "once at startup. No data = orchestrator down.",
+        ),
+        stat(
+            "Since the Light Phone Last Called",
+            "(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0",
+            unit="dtdurations",
+            decimals=1,
+            graph_mode="none",
+            thresholds=[(None, "green"), (6 * 3600, "orange"), (12 * 3600, "red")],
+            description="How long since an approved Light Phone last called /light/v1 (any call: "
+            "status, sync, chat, voice). The tool polls about every 15 min while the phone is on, "
+            "but Android's Doze can space that hours apart on a phone lying still, and the phone "
+            "may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it "
+            "fires 30 min later). One timestamp for all phones: a second phone that keeps calling "
+            "hides a silent one. 'No data' = no approved phone, or the bridge is off (the "
+            "Light Bridge stat says which kind of off).",
+        ),
+        stat(
+            "Approved Light Phones",
+            "bgw_light_devices_approved",
+            graph_mode="none",
+            thresholds=[(None, "yellow"), (1, "green")],
+            description="Approved phones, push or not (LightPhoneSilent's gate). 0 with "
+            "LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the "
+            "phone was removed or never approved (python3 scripts/light_pair.py --list), or the "
+            "bridge switched itself off at startup (Light Bridge stat red, LightBridgeOff).",
+        ),
+        stat(
+            "Push-Capable Light Phones",
+            "bgw_light_devices",
+            graph_mode="none",
+            thresholds=[(None, "blue")],
+            description="Approved phones with a working push endpoint. 0 is normal while LightOS "
+            "gives the phone no push endpoint (it still polls). A drop after a push came back "
+            "'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
+        ),
+    ]
+    row, y = grid_row(light_stats, y, heights=[5, 5, 5, 5])
+    panels.extend(row)
+
+    light_turns = [
+        timeseries(
+            "Light Chat Turns (6h)",
+            [("sum by (result) (increase(bgw_light_chat_turns_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="done = answered while the phone waited; late = answered after it stopped "
+            "waiting (a push wake when the phone has push, else the reply arrives at the next "
+            "/sync, ~15 min); asleep = brain asleep and no wake (off, or it couldn't be sent); "
+            "asleep_timeout = a woken brain never came up; busy = 2 turns already running; "
+            "rate_limited / duplicate / error. A voice turn's think stage counts here too. "
+            "No data = no turns in 6h.",
+        ),
+        timeseries(
+            "Light Voice Turns (6h)",
+            [
+                (
+                    "sum by (kind, result) (increase(bgw_light_voice_turns_total[6h])) > 0",
+                    "{{kind}} / {{result}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="kind: turn = the phone spoke; speak = 'Hear it' on a typed reply. "
+            "empty = nothing heard. stt_down, by the WARNING's reason: wake_off = speech-to-text "
+            "unreachable and wake off; wake_failed = the wake call failed; wake_timeout = woken "
+            "but not ready in time; stt_error = reachable but the transcription failed. "
+            "brain_error = the chat turn was refused, timed out (chat_timeout), or ended asleep / "
+            "asleep_timeout / error (the apology is still spoken). tts_down = the voice failed, "
+            "the text reply still stands. bad_audio / busy / rate_limited / duplicate / error. "
+            "Each failed job logs one WARNING '[LIGHT] Voice job … ended <result> (<reason>)'. "
+            "No data = no voice turns in 6h.",
+        ),
+        timeseries(
+            "Light Shortcuts Run (6h)",
+            [("sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="Home Assistant shortcuts from the phone. refused = ha_guard said no; "
+            "unknown = no such shortcut; unknown_entity = HA doesn't know a device in it; "
+            "ha_error = the HA call failed; config_error = HA not configured. No data = none run "
+            "in 6h.",
+        ),
+        timeseries(
+            "Light Turn Time p95 (6h)",
+            [
+                (
+                    "histogram_quantile(0.95, sum by (le) (rate(bgw_light_chat_duration_seconds_bucket[6h])))",
+                    "chat turn",
+                ),
+                (
+                    "histogram_quantile(0.95, sum by (le, stage) (rate(bgw_light_voice_stage_seconds_bucket[6h])))",
+                    "voice {{stage}}",
+                ),
+            ],
+            unit="s",
+            span_nulls=False,
+            description="Chat turn = message in to reply ready; it includes voice turns' think "
+            "stage. Voice stages: transcribe (includes a Helios wake, so 1-3 min after a sleep is "
+            "normal), think (the chat turn), speak (all TTS segments together). Gaps = no turns "
+            "in the window.",
+        ),
+    ]
+    row, y = grid_row(light_turns, y, heights=[8, 8, 8, 8])
+    panels.extend(row)
+
+    light_edge = [
+        timeseries(
+            "Light Push Wake-ups (6h)",
+            [("sum by (result) (increase(bgw_light_push_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="One per device per wake. Sent: ok; gone = the endpoint was dropped "
+            "(404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: "
+            "debounced; no_devices (no phone has push: the live phone today); stale = during the "
+            "debounce the phone was removed, unapproved or lost its push endpoint. "
+            "LightPushFailing fires on failures with no ok in 6h.",
+        ),
+        timeseries(
+            "Light Auth Refusals (1h)",
+            [
+                ("sum by (reason) (increase(bgw_light_auth_failures_total[1h])) > 0", "{{reason}}"),
+                ("sum(increase(bgw_light_lockouts_total[1h])) > 0", "lockouts"),
+                ("sum(increase(bgw_light_edge_blocked_total[1h])) > 0", "edge: path outside /light/v1"),
+            ],
+            unit="none",
+            span_nulls=False,
+            description="Refused /light/v1 requests. missing / bad_token = no or wrong LIGHT_TOKEN: "
+            "Funnel is public, so some of this is the internet; locked_out = a bad token during a "
+            "lockout; lockouts = more than 20 bad tokens in a minute (LightAuthLockout). "
+            "bad_device (a bad X-Light-Device header) and rate_limited (a phone over its "
+            "per-minute budget) need the real token, so they are never internet noise. A steady "
+            "bad_token at the poll rate (~4/h) while the age stat grows = the phone holds a "
+            "rotated token: re-pair it. The edge line should never appear: light-edge forwarded "
+            "a path outside /light/v1. No data = nothing refused in the hour.",
+        ),
+        timeseries(
+            "Request Bodies Refused Before Auth, All Routes (1h)",
+            [
+                (
+                    "sum by (surface, reason) (increase(bgw_request_body_refused_total[1h])) > 0",
+                    "{{surface}} / {{reason}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="RequestSizeLimitMiddleware refusals, before any auth. surface: light = "
+            "any /light/ path (from Funnel, the LAN or the tailnet), api = every other route. "
+            "reason: length_required (411: no length where one is needed, or any "
+            "Transfer-Encoding on /light/), too_large (413), bad_length (400). No alert on "
+            "purpose: anyone on the internet can drive surface=light. A steady light / "
+            "length_required line right after a phone update = the app started sending chunked "
+            "bodies. No data = nothing refused in the hour.",
+        ),
+    ]
+    row, y = grid_row(light_edge, y, heights=[8, 8, 8])
     panels.extend(row)
 
     # -------------------------------------------------------- Sleep Wind-Down
@@ -2180,8 +2605,19 @@ def build() -> dict:
             description="Cumulative drops per family since orchestrator start. "
             "Which family is being lost points at where to look first.",
         ),
+        # Same kind of silent loss for logs: redaction.RedactSecretsFilter
+        # replaced a line it could not render or scrub with a withheld notice.
+        stat(
+            "Log Lines Withheld (7d)",
+            "sum(increase(bgw_log_lines_withheld_total[7d])) or vector(0)",
+            unit="none",
+            thresholds=[(None, "green"), (1, "orange")],
+            description="Log lines the redacting filter could not render or scrub, written as "
+            "'[log line withheld: ...]: <Class> (<module>:<line>)' instead. Usually a format-args "
+            'bug at that line; find it in Loki with |= "log line withheld". 0 is healthy.',
+        ),
     ]
-    row, y = grid_row(scheduler_reliability_row, y, heights=[8, 8, 8])
+    row, y = grid_row(scheduler_reliability_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
     # Daily self-audit (F-014). Silently dead from ~June to 2026-10-02 (wrong

@@ -225,7 +225,7 @@ class Config:
         self.subnet = self.env.get("CODER_SUBNET") or "10.213.250.0/24"
         self.box_range = self.env.get("CODER_BOX_RANGE") or "10.213.250.128/25"
         self.gate = self.env.get("CODER_GATE_ADDRESS") or "10.213.250.2"
-        self.context_window = self.env.get("CODER_CONTEXT_WINDOW") or "131072"
+        self.context_window = self.env.get("CODER_CONTEXT_WINDOW") or "65536"
         # Overrides for a lab gate on another network (docs/CODER.md -> Testing).
         self.network = os.environ.get("JESS_CODER_NETWORK", NETWORK)
         self.image = os.environ.get("JESS_CODER_IMAGE", IMAGE)

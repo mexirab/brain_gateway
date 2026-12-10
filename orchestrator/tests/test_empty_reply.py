@@ -12,8 +12,8 @@ Tests for the 2026-10-14 empty-reply fix (branch fix/voice-empty-replies):
   ``test_client_message_strip_paths.py``);
 - ``VOICE_THINKING_ENABLED``: what the empty-reply retry changes for each
   setting, and that the switch is read per turn. The voice payload on the
-  wire (off = byte-identical to the pre-switch literal, on = 2048 tokens and
-  no ``chat_template_kwargs``) is pinned in ``test_llm_backend.py``.
+  wire (off = 1024 tokens + ``llm_backend.thinking_off_kwargs()``, on = 2048
+  tokens and no ``chat_template_kwargs``) is pinned in ``test_llm_backend.py``.
 """
 
 import copy
@@ -46,8 +46,8 @@ LONG_PROSE = (
 )
 FOCUS_BLOCK = '<tool_call>{"name":"focus_status","arguments":{}}</tool_call>'
 
-# The voice payload with the switch off (the pre-switch literal) and on.
-_OLD_VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False}}
+# The voice payload with the switch off (1024 + thinking_off_kwargs()) and on.
+_OFF_VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"}}
 _THINKING_VOICE_EXTRA = {"max_tokens": 2048}
 _LOOP_LOGGER = "orchestrator.unified_loop"
 _STILL_EMPTY_WARNING = "[UNIFIED] Empty reply after retry — user got no answer (finish_reason={})"
@@ -341,7 +341,7 @@ async def test_voice_switch_is_read_per_turn_not_at_import(monkeypatch):
     await _run(off_model, is_voice=True)
 
     assert on_seen == [_THINKING_VOICE_EXTRA]
-    assert off_seen == [_OLD_VOICE_EXTRA]
+    assert off_seen == [_OFF_VOICE_EXTRA]
 
 
 @PATHS
@@ -350,7 +350,7 @@ async def test_voice_switch_is_read_per_turn_not_at_import(monkeypatch):
     [
         (
             False,
-            [_OLD_VOICE_EXTRA, {"max_tokens": 1024}],
+            [_OFF_VOICE_EXTRA, {"max_tokens": 1024}],
             "[UNIFIED] Empty reply (finish_reason=length) — retrying once with thinking",
             "[UNIFIED] Voice mode: max_tokens=1024, thinking=off",
         ),
@@ -386,7 +386,7 @@ async def test_voice_empty_reply_retry_payload_and_log(
     [
         (
             False,
-            [_OLD_VOICE_EXTRA, _OLD_VOICE_EXTRA, {"max_tokens": 1024}],
+            [_OFF_VOICE_EXTRA, _OFF_VOICE_EXTRA, {"max_tokens": 1024}],
             "[UNIFIED] Empty reply (finish_reason=stop) — retrying once with thinking (text only)",
         ),
         (

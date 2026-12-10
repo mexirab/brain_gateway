@@ -815,6 +815,14 @@ class Satellite:
 
         # Room audio may not be the owner's words: never feed auto_learn (D8).
         skip_auto_learn_var.set(True)
+        from orchestrator import vacation_mode
+
+        if vacation_mode.is_on():
+            # The owner is away (vacation_mode.py): a guest's question never
+            # wakes Helios or gets an answer on the room speaker. Silent, and
+            # it doesn't count against the rate limit.
+            self._free_rate_slot(run)
+            return "vacation"
         if self._voice_match is not None:
             # Before Helios, STT and the brain: a TV false wake costs only CPU here.
             t = time.monotonic()
@@ -855,12 +863,15 @@ class Satellite:
         t = time.monotonic()
         outcome = await self._speak(spoken)
         run.stages["speak"] = int((time.monotonic() - t) * 1000)
+        if outcome == "vacation":
+            return outcome
         if outcome != "ok":
             self._send_error(ERR_FAILED)
             return outcome
         # Only a reply that started playing goes into the follow-up history.
         # (A progressive reply whose later sentences failed to synthesize
         # stops early but is remembered whole — bgw_tts_progressive_total.)
+        self._fingerprint(reply, spoken)
         self._remember(transcript, spoken)
         return "ok"
 
@@ -1107,6 +1118,19 @@ class Satellite:
             return ""
         return reply_text(response)
 
+    def _fingerprint(self, reply: str, spoken: str) -> None:
+        """The history keeps the spoken copy (no URLs, capped), which no
+        fingerprint the loop took of the reply matches: record it for the
+        write-tool gate too — as Jess's own reply (never a reminder an ack
+        answers) and, when the reply relayed outside text, as a strict one
+        (the next turn is judged: tool_intent prior_reply)."""
+        try:
+            from orchestrator import tool_intent
+
+            tool_intent.remember_reply(spoken, strict=tool_intent.is_strict_reply(reply))
+        except Exception as e:  # noqa: BLE001 — a gate bug must not end the turn
+            logger.error("[SATELLITE] %s: reply fingerprint failed (%s)", self._node, type(e).__name__)
+
     def _remember(self, transcript: str, spoken: str) -> None:
         self._history.extend([{"role": "user", "content": transcript}, {"role": "assistant", "content": spoken}])
         if len(self._history) > HISTORY_MAX_MESSAGES:
@@ -1116,7 +1140,7 @@ class Satellite:
     async def _speak(self, spoken: str) -> str:
         """One play_media on the room's speaker, in the reply's voice style (D1, D3, D4, D6).
 
-        Returns ok | speaker_unavailable | tts_failed.
+        Returns ok | speaker_unavailable | tts_failed | vacation.
         """
         from orchestrator.reminder_manager import _announce_voice
         from orchestrator.voice_style import current_reply_style
@@ -1144,6 +1168,10 @@ class Satellite:
             return "tts_failed"
         if result.get("success") and not result.get("suppressed"):
             return "ok"
+        if result.get("reason") == "vacation_mode":
+            # Switched on mid-turn: not a failure, and no error sound.
+            logger.info("[SATELLITE] %s: reply not played: vacation mode", self._node)
+            return "vacation"
         if result.get("unavailable"):
             logger.warning("[SATELLITE] %s: reply not played: room speaker unavailable in HA", self._node)
             return "speaker_unavailable"

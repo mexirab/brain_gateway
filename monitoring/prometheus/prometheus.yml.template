@@ -113,7 +113,7 @@ scrape_configs:
           node: 'jupiter'
 
   # ============================================
-  # PRIMARY LLM SERVER METRICS (llama-server --metrics, Helios GPU0 + GPU1 since 2026-10-24)
+  # PRIMARY LLM SERVER METRICS (llama-server --metrics, Helios RTX 5090 alone since 2026-12-08)
   # ============================================
   # llamacpp:* counters: requests_deferred / requests_processing (the --parallel 1
   # queue — the one failure mode the 2026-10-02 llama.cpp cutover introduced),
@@ -174,7 +174,7 @@ scrape_configs:
           service: 'stt'
           node: 'helios'
 
-      # Primary LLM (llama-server-primary on Helios, split across GPU0 + GPU1). /health: 503 while
+      # Primary LLM (llama-server-primary on Helios, RTX 5090 alone). /health: 503 while
       # loading, 200 when ready, and the one path that answers without the API key.
       - targets: ['http://${NODE_HELIOS_IP}:8080/health']
         labels:

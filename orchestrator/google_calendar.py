@@ -10,7 +10,6 @@ Usage:
     resp = await client.list_window(start, end)
 """
 
-import asyncio
 import logging
 import os
 from datetime import datetime, timedelta
@@ -20,7 +19,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from orchestrator.calendar_types import CalendarEvent, CalendarResponse  # noqa: F401 — re-exported
-from orchestrator.google_auth import get_credentials
+from orchestrator.google_auth import GoogleAuth, load_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -41,28 +40,19 @@ class GoogleCalendarClient:
 
     def __init__(self, http_client: Optional[httpx.AsyncClient] = None):
         self._http = http_client
-        self._creds = get_credentials()
-        self.is_configured = self._creds is not None
+        # Reads the saved token only: an expired one is refreshed per request,
+        # off the event loop (google_auth.GoogleAuth.headers).
+        self._auth = GoogleAuth(load_credentials())
+        self.is_configured = self._auth.is_configured
         if self.is_configured:
             logger.info("[CALENDAR] Google Calendar client initialized")
         else:
             logger.info("[CALENDAR] Google Calendar not configured — tools disabled")
 
-    def _auth_headers(self) -> dict:
-        """Get authorization headers, refreshing token if needed."""
-        if not self._creds:
-            return {}
-        if self._creds.expired and self._creds.refresh_token:
-            from google.auth.transport.requests import Request
-
-            self._creds.refresh(Request())
-        return {"Authorization": f"Bearer {self._creds.token}"}
-
     async def _get(self, path: str, params: dict = None) -> dict:
         """Make authenticated GET request to Calendar API."""
         url = f"{CALENDAR_API}{path}"
-        # Token refresh is a blocking HTTP call — keep it off the event loop.
-        headers = await asyncio.to_thread(self._auth_headers)
+        headers = await self._auth.headers()  # refresh: worker thread, bounded
         if self._http:
             resp = await self._http.get(url, headers=headers, params=params, timeout=15)
         else:
@@ -74,8 +64,7 @@ class GoogleCalendarClient:
     async def _post(self, path: str, json_data: dict) -> dict:
         """Make authenticated POST request to Calendar API."""
         url = f"{CALENDAR_API}{path}"
-        # Token refresh is a blocking HTTP call — keep it off the event loop.
-        headers = await asyncio.to_thread(self._auth_headers)
+        headers = await self._auth.headers()  # refresh: worker thread, bounded
         headers["Content-Type"] = "application/json"
         if self._http:
             resp = await self._http.post(url, headers=headers, json=json_data, timeout=15)

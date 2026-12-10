@@ -323,3 +323,16 @@ async def test_alert_key_of_markup_title_is_stable_across_reads(env, monkeypatch
     keys = [calendar_sources.alert_key(e) for e in first.events]
     assert len(set(keys)) == 2
     assert keys == [calendar_sources.alert_key(e) for e in second.events]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_google_client_is_built_only_while_the_flag_is_on(env, monkeypatch, enabled):
+    """With CALENDAR_GOOGLE_ENABLED off (the live setting), startup's get_calendar()
+    and health() never build the Google client, so nothing reads or refreshes
+    the Google token (a blocking refresh there froze startup on 2026-12-04)."""
+    factory = MagicMock(return_value=env.google)
+    monkeypatch.setattr(calendar_sources, "get_google_client", factory)
+    monkeypatch.setattr(shared, "CALENDAR_GOOGLE_ENABLED", enabled)
+    calendar_sources.get_calendar(http_client=MagicMock())
+    calendar_sources.health()
+    assert factory.called is enabled

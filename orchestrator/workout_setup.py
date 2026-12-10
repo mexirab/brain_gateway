@@ -1,6 +1,7 @@
 """
-Workout program builder setup — workout locations (what gear each place has)
-and the weekly training program.
+Workout program builder setup — workout locations (what gear each place has),
+the weekly training program, and the user's own exercises (a machine or a
+variation the built-in list doesn't have).
 
 One validation layer shared by the dashboard routes (`routes_workout.py`) and
 the `workout_setup` chat tool, so both paths enforce the same rules. Every
@@ -17,7 +18,14 @@ import unicodedata
 from typing import Any, Dict, List, Optional
 
 from orchestrator import state_store
-from orchestrator.exercises_seed import EQUIPMENT_TOKENS, LOCATION_TEMPLATES
+from orchestrator.exercises_seed import (
+    EQUIPMENT_TOKENS,
+    EXERCISE_EQUIPMENT,
+    LOCATION_TEMPLATES,
+    MEASURES,
+    MUSCLES,
+    exercise_requires,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +39,12 @@ _MAX_NAME_LEN = 60
 _MAX_KETTLEBELLS = 12
 _MAX_LOAD_LBS = 300.0
 _MAX_STEP_LBS = 50.0
+MAX_CUSTOM_EXERCISES = 200
+# Own-exercise names: letters/digits in any script, spaces and plain
+# punctuation. No brackets/markup: the name is echoed into tool results.
+_EXERCISE_NAME_RE = re.compile(r"\w[\w '’().,/&+\-]*")
+# Main muscles whose own exercises default to a compound lift (3×8, longer rest).
+_COMPOUND_MUSCLES = frozenset({"chest", "back", "quads", "hamstrings", "glutes"})
 
 
 def _err(msg: str) -> Dict[str, Any]:
@@ -59,6 +73,47 @@ def clean_name(raw: Any) -> Optional[str]:
     if not name or len(name) > _MAX_NAME_LEN:
         return None
     return name
+
+
+# Default-ignorable letters that render blank ("Plankㅤ", "ㅤ"): Hangul fillers,
+# Khmer inherent vowels. Variation selectors are marks, which the name regex refuses.
+_INVISIBLE_LETTERS = frozenset("\u115f\u1160\u17b4\u17b5\u3164\uffa0")
+# Scripts that have look-alikes of Latin letters ("Рlank" with a Cyrillic Р).
+_LATIN_LOOKALIKE_SCRIPTS = frozenset({"CYRILLIC", "GREEK"})
+
+
+def normalize_exercise_name(raw: Any) -> Optional[str]:
+    """clean_name plus NFKC (fullwidth / math-bold letters → plain) and no blank-looking letters.
+
+    So "Ｐｌａｎｋ" or "𝐏𝐥𝐚𝐧𝐤" is "Plank" (and matches the built-in one).
+    """
+    name = clean_name(raw)
+    if not name:
+        return None
+    name = unicodedata.normalize("NFKC", name)
+    return clean_name("".join(" " if ch in _INVISIBLE_LETTERS else ch for ch in name))
+
+
+def valid_exercise_name(raw: Any) -> Optional[str]:
+    """An exercise name safe to store and echo, or None.
+
+    Letters/digits in any one script, spaces and plain punctuation (no
+    brackets or markup: names are echoed into tool results), at most 60
+    characters, and no Latin mixed with Cyrillic/Greek look-alikes.
+    """
+    name = normalize_exercise_name(raw)
+    if not name or not _EXERCISE_NAME_RE.fullmatch(name):
+        return None
+    scripts = {unicodedata.name(ch, "?").split(" ")[0] for ch in name if ch.isalpha()}
+    if "LATIN" in scripts and scripts & _LATIN_LOOKALIKE_SCRIPTS:
+        return None
+    return name
+
+
+EXERCISE_NAME_RULE = (
+    f"max {_MAX_NAME_LEN} characters: letters, numbers, spaces and - ' ( ) . , / & +, "
+    "without mixing Latin and Cyrillic/Greek letters"
+)
 
 
 def clean_equipment(raw: Any) -> tuple[Optional[List[str]], List[str]]:
@@ -305,3 +360,69 @@ def clear_program(changed_by: str = "user") -> Dict[str, Any]:
     _audit(before, None, changed_by)
     logger.info("[WORKOUT] Program cleared: id=%d", before["id"])
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# The user's own exercises
+# ---------------------------------------------------------------------------
+
+
+def add_custom_exercise(
+    name: Any,
+    primary_muscle: Any,
+    equipment: Any,
+    measure: Any = "reps",
+    is_compound: Any = None,
+    changed_by: str = "user",
+) -> Dict[str, Any]:
+    """Save one of the user's own exercises so it can be added to workouts and logged.
+
+    equipment is what the load is (bodyweight, dumbbell, barbell, kettlebell,
+    cable, machine); it decides which locations offer the exercise, the same
+    way as for the built-in list. measure: reps or seconds (holds, cardio).
+    is_compound defaults by main muscle (chest/back/legs/glutes = compound).
+    The planner never picks these on its own.
+    """
+    clean = valid_exercise_name(name)
+    if not clean:
+        return _err(f"name is required ({EXERCISE_NAME_RULE})")
+    muscle = str(primary_muscle or "").strip().lower()
+    if muscle not in MUSCLES:
+        return _err(f"muscle must be one of: {', '.join(MUSCLES)}")
+    equip = str(equipment or "").strip().lower()
+    if equip not in EXERCISE_EQUIPMENT:
+        return _err(f"equipment must be one of: {', '.join(EXERCISE_EQUIPMENT)}")
+    meas = str(measure or "reps").strip().lower()
+    if meas not in MEASURES:
+        return _err(f"measure must be one of: {', '.join(MEASURES)}")
+    compound = is_compound if isinstance(is_compound, bool) else (muscle in _COMPOUND_MUSCLES and meas == "reps")
+    try:
+        ex = state_store.create_custom_exercise(
+            clean,
+            muscle,
+            equip,
+            exercise_requires({"equipment": equip}),
+            compound,
+            meas,
+            max_custom=MAX_CUSTOM_EXERCISES,
+        )
+    except state_store.CustomExerciseLimitReached:
+        return _err(f"at most {MAX_CUSTOM_EXERCISES} of your own exercises")
+    if ex is None:
+        return _err(f"'{clean}' is already in the exercise list")
+    _audit(None, {"exercise": ex}, changed_by)
+    logger.info("[WORKOUT] Own exercise added: equipment=%s measure=%s", equip, meas)
+    return {"ok": True, "exercise": ex}
+
+
+def remove_custom_exercise(name: Any, changed_by: str = "user") -> Dict[str, Any]:
+    """Delete one of the user's own exercises (built-in ones can't be removed). History is kept."""
+    clean = normalize_exercise_name(name)
+    if not clean:
+        return _err("name is required")
+    removed = state_store.delete_custom_exercise(clean)
+    if not removed:
+        return _err("exercise not found")
+    _audit({"exercise": removed}, None, changed_by)
+    logger.info("[WORKOUT] Own exercise removed")
+    return {"ok": True, "removed": removed}

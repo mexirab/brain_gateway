@@ -12,9 +12,10 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from orchestrator import shared
+from orchestrator import shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
-from orchestrator.log_config import content_shape
+from orchestrator.llm_backend import thinking_off_kwargs
+from orchestrator.log_config import content_shape, exc_brief, exc_where
 from orchestrator.metrics import (
     CHAT_STREAM_OUTCOME,
     EMPTY_REPLY_TOTAL,
@@ -360,7 +361,13 @@ async def _stream_model_round(
     except Exception as e:  # noqa: BLE001 — downgraded by design, see docstring
         error = e
         if emitted or tool_parts:
-            logger.warning("[%s] Stream ended early after %d emitted chars: %s", label, emitted, e)
+            logger.warning(
+                "[%s] Stream ended early after %d emitted chars: %s at %s",
+                label,
+                emitted,
+                type(e).__name__,
+                exc_where(e),
+            )
 
     tail = gate.flush()
     if tail and error is None:
@@ -434,6 +441,16 @@ def _xml_fallback_allowed(content: str, finish_reason: Optional[str]) -> bool:
     return len(prose) <= _XML_FALLBACK_MAX_PROSE_CHARS
 
 
+def _call_name(tool_call: Any) -> Optional[str]:
+    """A model tool call's name, or None when the model shaped the call so it
+    can't be read (not an object, a list or number as the name). Such a call
+    is dropped, never raised on: a loop error after a write sends the whole
+    turn, writes already run included, to the fallback model."""
+    function = tool_call.get("function") if isinstance(tool_call, dict) else None
+    name = function.get("name", "") if isinstance(function, dict) else None
+    return name if isinstance(name, str) else None
+
+
 def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set, label: str) -> List[Dict[str, Any]]:
     """Drop calls already executed in earlier rounds, collapse identical
     (name, args) repeats within this round, and cap the batch at
@@ -442,12 +459,16 @@ def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set
     new_tool_calls: List[Dict[str, Any]] = []
     seen_this_round: set = set()
     for tool_call in tool_calls:
-        function = tool_call.get("function", {})
-        tool_name = function.get("name", "")
-        args_str = function.get("arguments", "{}")
+        tool_name = _call_name(tool_call)
+        if tool_name is None:
+            logger.warning("[%s] Dropping a tool call that can't be read (%s)", label, type(tool_call).__name__)
+            continue
+        args_str = tool_call["function"].get("arguments", "{}")
         try:
             arguments = json.loads(args_str)
-        except (json.JSONDecodeError, TypeError) as e:
+        # ValueError covers JSONDecodeError and an integer over Python's
+        # digit limit; RecursionError, nesting past the recursion limit.
+        except (ValueError, TypeError, RecursionError) as e:
             logger.warning(
                 "[%s] Malformed arguments for %s (%d chars, %s, %s)",
                 label,
@@ -457,7 +478,11 @@ def _filter_new_tool_calls(tool_calls: List[Dict[str, Any]], executed_calls: set
                 getattr(e, "msg", type(e).__name__),
             )
             arguments = {}
-        call_key = (tool_name, json.dumps(arguments, sort_keys=True))
+        try:
+            call_key = (tool_name, json.dumps(arguments, sort_keys=True))
+        except (TypeError, ValueError, RecursionError) as e:
+            logger.warning("[%s] Dropping unreadable tool call (%s)", label, type(e).__name__)
+            continue
         if call_key in executed_calls:
             logger.info("[%s] Skipping repeat tool call: %s", label, tool_name)
             continue
@@ -493,21 +518,28 @@ def parse_xml_tool_calls(content: str) -> List[Dict[str, Any]]:
     for i, match in enumerate(matches):
         try:
             parsed = json.loads(match)
-            tool_name = parsed.get("name", "")
+            tool_name = parsed.get("name", "") if isinstance(parsed, dict) else None
+            if not isinstance(tool_name, str):
+                # Not a call object, or a name that isn't text: model-shaped
+                # markup that would raise further down (and a loop error sends
+                # the turn, writes already run included, to the fallback model).
+                logger.warning("[UNIFIED] Skipping malformed XML tool call (%s)", type(parsed).__name__)
+                continue
             arguments = parsed.get("arguments", {})
+            if isinstance(arguments, dict):
+                arguments = json.dumps(arguments)
+            elif not isinstance(arguments, str):
+                arguments = "{}"
 
             tool_calls.append(
                 {
                     "id": f"call_{i}",
                     "type": "function",
-                    "function": {
-                        "name": tool_name,
-                        "arguments": json.dumps(arguments) if isinstance(arguments, dict) else arguments,
-                    },
+                    "function": {"name": tool_name, "arguments": arguments},
                 }
             )
-        except json.JSONDecodeError as e:
-            logger.warning("[UNIFIED] Failed to parse XML tool call: %s", e)
+        except (ValueError, RecursionError) as e:  # ValueError covers JSONDecodeError
+            logger.warning("[UNIFIED] Failed to parse XML tool call: %s", type(e).__name__)
             continue
 
     return tool_calls
@@ -599,16 +631,62 @@ def _last_user_turn_has_photo(messages: list) -> bool:
     return bool(_IMAGE_ANALYSIS_RE.search(content))
 
 
+def _photo_texts(messages: list) -> List[str]:
+    """The photo analyses in the user messages the model reads: someone
+    else's words (a note, a screenshot) inside the user's turns."""
+    texts: List[str] = []
+    for msg in messages:
+        content = msg.get("content") if msg.get("role") == "user" else None
+        text = _text_parts(content) if isinstance(content, list) else content
+        match = _IMAGE_ANALYSIS_RE.search(text) if isinstance(text, str) else None
+        if match:
+            texts.append(match.group(0))
+    return texts
+
+
 def _assistant_text_before_last_user(messages: list) -> str:
     """Text of the assistant message right before the last user message, or
-    "" — what a bare "yes" is answering."""
+    "" — what a bare "yes" is answering (the last item of
+    ``_assistant_texts_before_last_user``)."""
+    run = _assistant_texts_before_last_user(messages)
+    return run[-1] if run else ""
+
+
+def _assistant_texts_before_last_user(messages: list) -> List[str]:
+    """Texts of the assistant messages between the previous user message and
+    the last one, oldest first — what the user is replying to. The dashboard
+    resends announcements as assistant turns, several in a row when the user
+    didn't answer in between."""
     i = _last_user_index(messages)
-    if not i or messages[i - 1].get("role") != "assistant":
-        return ""
-    content = messages[i - 1].get("content")
+    if not i:
+        return []
+    run: List[str] = []
+    for msg in reversed(messages[:i]):
+        if msg.get("role") != "assistant":
+            break
+        run.append(_assistant_text(msg))
+    run.reverse()
+    return run
+
+
+def _assistant_text(msg: dict) -> str:
+    content = msg.get("content")
     if isinstance(content, list):
         return _text_parts(content)
     return content if isinstance(content, str) else ""
+
+
+def _assistant_texts_before_run(messages: list) -> List[str]:
+    """Texts of the assistant messages before the run
+    ``_assistant_texts_before_last_user`` returns, oldest first: the earlier
+    history the model still reads."""
+    i = _last_user_index(messages)
+    if not i:
+        return []
+    j = i
+    while j > 0 and messages[j - 1].get("role") == "assistant":
+        j -= 1
+    return [_assistant_text(m) for m in messages[:j] if m.get("role") == "assistant"]
 
 
 def _detect_selfcare_action(text: str) -> dict | None:
@@ -674,7 +752,7 @@ async def run_unified_tool_loop(
 
             stream_backend = get_stream_capable_backend(model_url, model_name)
         except Exception as e:
-            logger.warning("[%s] Stream backend resolution failed: %s", label, e)
+            logger.warning("[%s] Stream backend resolution failed: %s at %s", label, exc_brief(e), exc_where(e))
         if stream_backend is None:
             logger.info("[%s] Backend not stream-capable — buffered rounds", label)
             CHAT_STREAM_OUTCOME.labels(outcome="not_stream_capable").inc()
@@ -683,6 +761,13 @@ async def run_unified_tool_loop(
     # a paragraph break before their first emission so multi-round answers
     # ("let me check… <tools run> …here's the answer") read as one message.
     emitted_total = 0
+    # The same text as the client got it, for the reply fingerprints below
+    # (StreamGate and clean_response differ at the edges).
+    emitted_parts: List[str] = []
+    # tool_intent's strict flag for content this turn and its refusal count
+    # (set below, before any round runs; read by _remember_reply).
+    write_untrusted = False
+    tool_blocks = 0
 
     def _make_emitter():
         state = {"sep": emitted_total > 0}
@@ -692,21 +777,47 @@ async def run_unified_tool_loop(
             if state["sep"]:
                 state["sep"] = False
                 emitted_total += 2
+                emitted_parts.append("\n\n")
                 await on_delta("\n\n")
             emitted_total += len(text)
+            emitted_parts.append(text)
             await on_delta(text)
 
         return _emit
 
-    async def _finalize(text: str, *, already_streamed: bool) -> str:
+    def _remember_reply(text: str, *, canned: bool = False) -> str:
+        """Fingerprint the reply as returned and as streamed, for tool_intent:
+        every reply (what the model wrote never counts as a reminder an ack
+        answers), and as a strict reply when the turn read outside content (a
+        tool result outside tool_intent's trusted list, or a photo): it may
+        relay it, so the turn that answers it is strict too (prior_reply).
+        Also when the gate refused a call this turn: the reply asks the user,
+        and the yes that answers it must be judged (a yes to Jess's question
+        about that change), not run unjudged because the text that steered
+        the model is now two replies back. A canned string counts only with
+        model text streamed before it."""
+        shown = "".join(emitted_parts)
+        texts = {shown, "" if canned else text}
+        if canned and shown == text:
+            texts = set()
+        try:
+            for t in texts:
+                if t:
+                    tool_intent.remember_reply(t, strict=write_untrusted or tool_blocks > 0)
+        except Exception as e:  # noqa: BLE001 — a gate bug must not eat the answer
+            logger.error("[%s] Reply fingerprint failed (%s)", label, type(e).__name__)
+        return text
+
+    async def _finalize(text: str, *, already_streamed: bool, canned: bool = False) -> str:
         """Return the final text, emitting it first if it never went through
-        the stream (buffered-fallback rounds, error apologies, max-rounds)."""
+        the stream (buffered-fallback rounds, error apologies, max-rounds).
+        ``canned``: the loop's own fixed words, not the model's."""
         if on_delta is not None and not already_streamed and text:
             try:
                 await _make_emitter()(text)
             except Exception as e:  # noqa: BLE001 — emission must not eat the answer
-                logger.warning("[%s] Final emit failed: %s", label, e)
-        return text
+                logger.warning("[%s] Final emit failed: %s at %s", label, exc_brief(e), exc_where(e))
+        return _remember_reply(text, canned=canned)
 
     async def _forced_final(instruction: str, fallback: str) -> str:
         """One tool-less model call for the closing words: the model only
@@ -733,8 +844,8 @@ async def run_unified_tool_loop(
             return await _finalize(clean_response(final_content), already_streamed=False)
         except Exception as e:
             LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
-            logger.error("[%s] Final response failed: %s", label, e)
-            return await _finalize(fallback, already_streamed=False)
+            logger.error("[%s] Final response failed: %s at %s", label, exc_brief(e), exc_where(e))
+            return await _finalize(fallback, already_streamed=False, canned=True)
 
     # Voice mode: reduce max_tokens for shorter responses (faster TTS) and
     # disable thinking. Added for Qwen3.6 on vLLM (2026-04), whose default
@@ -758,7 +869,7 @@ async def run_unified_tool_loop(
         voice_max_tokens = 2048 if voice_thinking else 1024
         voice_extra = {"max_tokens": voice_max_tokens}
         if not voice_thinking:
-            voice_extra["chat_template_kwargs"] = {"enable_thinking": False}
+            voice_extra["chat_template_kwargs"] = thinking_off_kwargs()
         logger.info(
             "[%s] Voice mode: max_tokens=%d, thinking=%s", label, voice_max_tokens, "on" if voice_thinking else "off"
         )
@@ -774,13 +885,37 @@ async def run_unified_tool_loop(
     # "respond naturally" user turns: every round's home_assistant calls are
     # judged against them (ha_intent — "did the user actually ask?").
     turn_user_text = _last_user_text(messages)
+    turn_assistant_run = _assistant_texts_before_last_user(messages)
     turn_assistant_before = _assistant_text_before_last_user(messages)
     ha_assessment: Optional[Assessment] = None  # assessed on the turn's first home_assistant call
     # Someone else's text is already in play: a tool returning it ran this
     # turn, or the user's message carries a photo (its analysis is untrusted).
+    # The HA gate judges this turn only (ha_intent docstring); the write gate
+    # below also counts an earlier photo a client resent.
     untrusted_seen = _last_user_turn_has_photo(messages)
+    photo_texts = _photo_texts(messages)
     ha_blocks = 0
-    ha_blocked_rounds = 0
+    # Other write tools after untrusted content, and look_it_up URLs
+    # (tool_intent): judged against the same user words, worked out lazily.
+    # Its own strict flag for content this turn (a photo, or a tool outside
+    # its slightly longer trusted list), the earlier text that makes the turn
+    # strict (an announcement, a reply that relayed outside text — worked out
+    # on the turn's first gated call: None = not yet, "" = none), and the
+    # first of these causes, named in its refusal log.
+    tool_turn = tool_intent.TurnIntent(
+        turn_user_text, turn_assistant_before, turn_assistant_run, _assistant_texts_before_run(messages)
+    )
+    for photo in photo_texts:
+        tool_turn.note_outside_text(photo)
+    # A photo in an earlier user turn (an API client resending its image
+    # history, Telegram's rolling window) is as much in play as this turn's:
+    # the model reads both (pentest 2026-12-08: two turns on, a bare "go
+    # ahead" was never judged). It grants no ack.
+    write_untrusted = untrusted_seen or bool(photo_texts)
+    earlier_trigger: Optional[str] = None
+    write_trigger = "photo" if untrusted_seen else "earlier_photo" if write_untrusted else "-"
+    tool_blocks = 0
+    blocked_rounds = 0
 
     # Iteration budget, separate from max_rounds: the empty-reply retry adds a
     # round instead of consuming one (an empty LAST round must not fall into
@@ -825,7 +960,7 @@ async def run_unified_tool_loop(
                 CHAT_STREAM_OUTCOME.labels(outcome="died_mid_emission").inc()
                 TOOL_ROUNDS.observe(round_num + 1)
                 logger.error("[%s] Stream died mid-answer — returning partial (%d chars)", label, sr["emitted"])
-                return clean_response(sr["content"])
+                return _remember_reply(clean_response(sr["content"]))
             else:
                 # finish_reason is carried through so the TOOL_CALL_SOURCE
                 # classification below can log it — a dropped call shows up as
@@ -880,9 +1015,9 @@ async def run_unified_tool_loop(
                 LLM_CALL_LATENCY.labels(model=model_name, purpose="unified_loop").observe(time.time() - _llm_t0)
             except Exception as e:
                 LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
-                logger.error("[%s] Call failed: %s", label, e)
+                logger.error("[%s] Call failed: %s at %s", label, exc_brief(e), exc_where(e))
                 return await _finalize(
-                    "Sorry, I couldn't complete that action. Please try again.", already_streamed=False
+                    "Sorry, I couldn't complete that action. Please try again.", already_streamed=False, canned=True
                 )
 
             choice = llm_resp.get("choices", [{}])[0]
@@ -1053,12 +1188,37 @@ async def run_unified_tool_loop(
             if "selfcare_log" in valid_tool_names and effective_round == 0:
                 user_text = _last_user_text(messages)
                 auto_action = _detect_selfcare_action(user_text)
+                if auto_action and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off":
+                    # A write nobody called: on a judged turn (a photo, or
+                    # earlier outside text) it goes through the gate like the
+                    # model's own call, so a steered model can't log meds by
+                    # calling nothing ("I took it easy" after an announcement).
+                    # The detail is the net's own words, so it isn't judged.
+                    # Counted as the net's (source), not a blocked turn, and
+                    # the reply isn't made strict: the model asked nothing.
+                    if earlier_trigger is None and not write_untrusted:
+                        earlier_trigger = tool_turn.strict_trigger() or ""
+                        if earlier_trigger:
+                            write_trigger = earlier_trigger
+                    if (write_untrusted or earlier_trigger) and tool_intent.check_call(
+                        tool_turn,
+                        "selfcare_log",
+                        {"action": auto_action["action"]},
+                        label,
+                        after_untrusted=True,
+                        first_block=False,
+                        trigger=write_trigger,
+                        ack_grant=bool(earlier_trigger) and not write_untrusted,
+                        source="safety_net",
+                    ):
+                        auto_action = None
                 if auto_action:
                     logger.info("[%s] Auto-calling selfcare_log (model skipped it): %s", label, auto_action)
                     try:
                         await execute_tool("selfcare_log", auto_action)
                     except Exception as e:
-                        logger.warning("[%s] Auto selfcare_log failed: %s", label, e)
+                        # Class + location only: exception text can quote the user's words or a secret.
+                        logger.warning("[%s] Auto selfcare_log failed: %s at %s", label, exc_brief(e), exc_where(e))
 
             return await _finalize(result, already_streamed=streamed_this_round)
 
@@ -1066,10 +1226,18 @@ async def run_unified_tool_loop(
         # repeated within this round) and cap the batch size.
         new_tool_calls = _filter_new_tool_calls(tool_calls, executed_calls, label)
 
-        # All calls are repeats — force a final response
+        # All calls are repeats (or unreadable) — force a final response
         if not new_tool_calls:
-            logger.info("[%s] All tool calls are repeats, forcing final response", label)
             messages.append({"role": "assistant", "content": content})
+            if all(_call_name(tc) is None for tc in tool_calls):
+                # Nothing ran: the closing words must not confirm an action.
+                logger.info("[%s] No readable tool call, forcing final response", label)
+                return await _forced_final(
+                    "That tool call could not be read and nothing was done. Do NOT call any tools again. "
+                    "Tell the user briefly that it didn't go through and ask them to try again.",
+                    "Sorry, that didn't go through. Please try again.",
+                )
+            logger.info("[%s] All tool calls are repeats, forcing final response", label)
             return await _forced_final(
                 "You already have the results above. Do NOT call any tools again. Summarize the information in a brief, natural response.",
                 "I found some results but couldn't summarize them. Please try again.",
@@ -1080,11 +1248,13 @@ async def run_unified_tool_loop(
 
         # Build assistant message with tool_calls for the conversation
         assistant_msg = {"role": "assistant", "content": content or None}
-        # Only include tool_calls that will actually be executed (not skipped duplicates)
-        # to avoid dangling tool_calls with no matching tool result messages
+        # Only include tool_calls that will actually be executed (not skipped
+        # duplicates or unreadable calls) to avoid dangling tool_calls with no
+        # matching tool result messages. Native calls: the filtered list holds
+        # the message's own call objects, in order (an id match would let a
+        # dropped call that reuses a kept call's id back in).
         if message.get("tool_calls"):
-            executed_ids = {tc.get("id") for tc in new_tool_calls}
-            assistant_msg["tool_calls"] = [tc for tc in message["tool_calls"] if tc.get("id") in executed_ids]
+            assistant_msg["tool_calls"] = list(new_tool_calls)
         messages.append(assistant_msg)
 
         # Parse and validate all calls first, then execute. A batch made up
@@ -1093,15 +1263,17 @@ async def run_unified_tool_loop(
         # tool keeps the original strict sequential order.
         has_terminal = False
         # (call_id, tool_name, arguments, preset_result) — a preset result
-        # (unknown tool, unrequested device call) is returned without executing.
+        # (unknown tool, unrequested device call or write) is returned
+        # without executing.
         parsed_calls: List[Tuple[str, str, Any, Optional[str]]] = []
+        blocked_this_round = 0
         for tool_call in new_tool_calls:
             function = tool_call.get("function", {})
             tool_name = function.get("name", "")
             args_str = function.get("arguments", "{}")
             try:
                 arguments = json.loads(args_str)
-            except (json.JSONDecodeError, TypeError):  # TypeError: XML fallback hands over a parsed list
+            except (ValueError, TypeError, RecursionError):  # as in _filter_new_tool_calls
                 arguments = {}
 
             call_id = tool_call.get("id", f"call_{round_num}")
@@ -1126,7 +1298,43 @@ async def run_unified_tool_loop(
                     ha_assessment, arguments, label, after_untrusted=untrusted_seen, first_block=ha_blocks == 0
                 ):
                     ha_blocks += 1
+                    blocked_this_round += 1
                     parsed_calls.append((call_id, tool_name, arguments, UNREQUESTED_RESULT))
+                    continue
+            else:
+                # A write after someone else's text was read this turn runs only
+                # if the user asked for that kind of change (tool_intent).
+                # Earlier outside text the model still reads makes the whole
+                # turn strict too, like a photo: an announcement that read out
+                # someone else's text (a calendar title in the briefing) —
+                # answered or not — or Jess's reply that relayed what a tool
+                # read; worked out on the turn's first gated call. Then a
+                # short ack right after a reminder, selfcare or plain routine
+                # announcement may still make the one write it names
+                # (ack_grant, TurnIntent.acknowledges).
+                if (
+                    not write_untrusted
+                    and earlier_trigger is None
+                    and tool_name in tool_intent.GATED_TOOLS
+                    and getattr(shared, "TOOL_INTENT_GATE", "enforce") != "off"
+                ):
+                    earlier_trigger = tool_turn.strict_trigger() or ""
+                    if earlier_trigger:
+                        write_trigger = earlier_trigger
+                refusal = tool_intent.check_call(
+                    tool_turn,
+                    tool_name,
+                    arguments,
+                    label,
+                    after_untrusted=write_untrusted or bool(earlier_trigger),
+                    first_block=tool_blocks == 0,
+                    trigger=write_trigger,
+                    ack_grant=bool(earlier_trigger) and not write_untrusted,
+                )
+                if refusal is not None:
+                    tool_blocks += 1
+                    blocked_this_round += 1
+                    parsed_calls.append((call_id, tool_name, arguments, refusal))
                     continue
 
             parsed_calls.append((call_id, tool_name, arguments, None))
@@ -1142,7 +1350,9 @@ async def run_unified_tool_loop(
             try:
                 result = await execute_tool(tool_name, arguments)
             except Exception as e:
-                logger.error("[%s] Tool %s failed: %s", label, tool_name, e, exc_info=True)
+                # Class + location, no exc_info: exception text (and a traceback's
+                # last line, which repeats it) can quote the user's words or a secret.
+                logger.error("[%s] Tool %s failed: %s at %s", label, tool_name, exc_brief(e), exc_where(e))
                 result = f"The {tool_name} tool encountered an error. Please try again."
             finally:
                 shared.voice_turn_var.reset(voice_token)
@@ -1154,7 +1364,17 @@ async def run_unified_tool_loop(
             tool_results = [await _run_one(*pc) for pc in parsed_calls]
         if any(pc[3] is None and pc[1] not in TRUSTED_RESULT_TOOLS for pc in parsed_calls):
             untrusted_seen = True
-        blocked_this_round = sum(1 for pc in parsed_calls if pc[3] == UNREQUESTED_RESULT)
+        # An outside result makes the rest of the turn's writes strict, and
+        # a dose phrase in it (or in a photo's analysis, noted above) makes
+        # the user's own dose statement cost a "yes" in later rounds: the
+        # user may have typed back a subject they saw elsewhere.
+        for pc, (_cid, _name, result) in zip(parsed_calls, tool_results, strict=True):
+            if pc[3] is None and pc[1] not in tool_intent.TRUSTED_RESULT_TOOLS:
+                tool_turn.note_outside_text(result)
+                if not write_untrusted:
+                    write_untrusted = True
+                    if not earlier_trigger:
+                        write_trigger = pc[1]
 
         # Add tool results to conversation
         # Use proper tool role messages if the model sent native tool_calls
@@ -1183,19 +1403,25 @@ async def run_unified_tool_loop(
                 }
             )
 
-        # Every call this round was a refused device call, and not for the
-        # first time: the model keeps trying instead of asking. End the turn
-        # with words (without tools) rather than burning rounds into the
-        # "ran into some complexity" apology.
+        # Every call this round was refused (a device call or a write nobody
+        # asked for), and not for the first time: the model keeps trying
+        # instead of asking. End the turn with words (without tools) rather
+        # than burning rounds into the "ran into some complexity" apology.
         if blocked_this_round and blocked_this_round == len(parsed_calls):
-            ha_blocked_rounds += 1
-            if ha_blocked_rounds >= 2:
-                logger.info("[%s] Device calls refused in %d rounds, forcing final response", label, ha_blocked_rounds)
-                return await _forced_final(
-                    "Nothing was changed on any device: the user didn't ask for that. Do NOT call any tools. "
-                    "Reply to the user's message; if a device change would help, ask first and name the device.",
-                    "Sorry, I couldn't finish that. Please try again.",
-                )
+            blocked_rounds += 1
+            if blocked_rounds >= 2:
+                logger.info("[%s] Calls refused in %d rounds, forcing final response", label, blocked_rounds)
+                if tool_blocks == 0:
+                    instruction = (
+                        "Nothing was changed on any device: the user didn't ask for that. Do NOT call any tools. "
+                        "Reply to the user's message; if a device change would help, ask first and name the device."
+                    )
+                else:
+                    instruction = (
+                        "Nothing was saved or changed: the user didn't ask for that. Do NOT call any tools. "
+                        "Reply to the user's message; if a change would help, ask first and name it."
+                    )
+                return await _forced_final(instruction, "Sorry, I couldn't finish that. Please try again.")
 
         # For terminal tools, allow one final round for natural language response
         # but prevent further tool calls
@@ -1221,4 +1447,5 @@ async def run_unified_tool_loop(
     return await _finalize(
         "I tried to complete that but ran into some complexity. Please try a simpler request.",
         already_streamed=False,
+        canned=True,
     )

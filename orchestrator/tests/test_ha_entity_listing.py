@@ -26,7 +26,7 @@ import pytest
 from orchestrator import shared, tool_handlers
 from orchestrator.ha_integration import Entity, ExecutionResult
 from orchestrator.metrics import HA_UNKNOWN_ENTITY
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import capture_logs, metric_value
 from orchestrator.tests.fixtures_ha_voice import make_entity as ent
 from orchestrator.tool_definitions import (
     HA_LISTED_DOMAINS,
@@ -520,6 +520,27 @@ class TestToolHomeAssistant:
             success=False, action="turn_on", entity_id="light.kitchen", message="HA said no"
         )
         assert await tool_handlers.tool_home_assistant("light.kitchen", "turn_on") == "Failed: HA said no"
+
+    # Real call_service against the fake HA: what reaches the model vs the log.
+    async def test_ha_error_body_reaches_the_model_not_the_log(self, make_client, monkeypatch):
+        client, fake = await make_client()
+        monkeypatch.setattr(tool_handlers, "ha_client", client)
+        fake.status, fake.body = 400, "extra keys not allowed @ data['flash_body_marker']"
+        with capture_logs("orchestrator.tool_handlers") as logs:
+            out = await tool_handlers.tool_home_assistant("light.kitchen", "turn_on")
+        assert out == "Failed: HA API error: 400 - extra keys not allowed @ data['flash_body_marker']"
+        assert "[HA] light.turn_on failed: HA returned 400" in logs.text
+        assert "flash_body_marker" not in logs.text
+
+    async def test_transport_failure_says_failed_once(self, make_client, monkeypatch):
+        client, fake = await make_client()
+        monkeypatch.setattr(tool_handlers, "ha_client", client)
+        fake.fail = True  # ConnectError("boom")
+        with capture_logs("orchestrator.tool_handlers") as logs:
+            out = await tool_handlers.tool_home_assistant("light.kitchen", "turn_off")
+        assert out == "Failed: ConnectError"
+        assert "[HA] light.turn_off failed: ConnectError" in logs.text
+        assert "boom" not in logs.text
 
     async def test_unknown_entity_suggests(self, ha):
         client, _ = ha
