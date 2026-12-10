@@ -880,17 +880,18 @@ _IMPORTS_GATE_RE = re.compile(
 
 def test_only_the_chat_loop_imports_the_gate():
     """Fast path / NLP, /api/ha/command, routines, wind-down, focus audio and
-    the tool handler itself call HA without consulting ha_intent."""
+    the tool handler itself call HA without consulting ha_intent. The
+    write-tool gate (tool_intent) reuses its text helpers and never calls HA."""
     pkg = pathlib.Path(__file__).resolve().parent.parent
     importers = sorted(p.name for p in pkg.glob("*.py") if _IMPORTS_GATE_RE.search(p.read_text(encoding="utf-8")))
-    assert importers == ["unified_loop.py"]
+    assert importers == ["tool_intent.py", "unified_loop.py"]
 
 
 # ===========================================================================
 # Edges: loop turn readers, forced final, untrusted ordering, check_call, detector internals
 # ===========================================================================
 
-VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False}}
+VOICE_EXTRA = {"max_tokens": 1024, "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"}}
 REPEATS_INSTRUCTION = (
     "You already have the results above. Do NOT call any tools again. "
     "Summarize the information in a brief, natural response."

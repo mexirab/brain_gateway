@@ -352,13 +352,26 @@ export interface WorkoutSet {
   completed: boolean;
   completed_at: string | null;
   notes: string | null;
+  /** Timed sets (plank, jumping jacks): planned and logged seconds instead of reps. */
+  target_seconds: number | null;
+  seconds: number | null;
+  /** Planned rest after this set, seconds. Null for unplanned sets. */
+  rest_seconds: number | null;
 }
+
+export type ExerciseMeasure = 'reps' | 'seconds';
 
 export interface WorkoutExerciseGroup {
   name: string;
   muscle_groups: string[];
   /** Why today's target is what it is ("+5 lb from last time"), from the planner. */
   note: string | null;
+  /** What the load is ('bodyweight', 'dumbbell', …); null when not in the catalog. */
+  equipment: string | null;
+  measure: ExerciseMeasure;
+  /** Planned rest between sets, seconds; null for an unplanned exercise. */
+  rest_seconds: number | null;
+  is_custom: boolean;
   sets: WorkoutSet[];
 }
 
@@ -413,12 +426,15 @@ export interface GenerateWorkoutResponse {
     muscle_groups: string[];
     equipment: string | null;
     is_compound: boolean;
+    measure: ExerciseMeasure;
+    rest_seconds: number;
     progression?: string;
     note?: string;
     sets: Array<{
       set_number: number;
       target_reps: number | null;
       target_weight_lbs: number | null;
+      target_seconds: number | null;
     }>;
   }>;
   error?: string;
@@ -446,6 +462,15 @@ export interface ExerciseCatalogEntry {
   is_compound: boolean;
   movement_pattern: string;
   requires: string[];
+  measure: ExerciseMeasure;
+  /** The user's own exercise (added by hand, never picked by the planner). */
+  is_custom: boolean;
+}
+
+export interface CreateExerciseResult {
+  ok: boolean;
+  exercise?: ExerciseCatalogEntry;
+  error?: string;
 }
 
 // ---------- Workout program builder ----------
@@ -558,14 +583,17 @@ export interface SelfcareTodayResponse {
 }
 
 // ---- Dashboard inbox (Done / Snooze cards in /chat) ---------------------
-/** `message` = informational (briefing digest, missed-reminder recap): Dismiss only. */
-export type InboxKind = 'reminder' | 'selfcare' | 'message';
+/** `message` = informational (briefing digest, missed-reminder recap): Dismiss only.
+ *  `media` = a picture / video Jess made (make_media): Dismiss only.
+ *  `music` = a song Jess made (make_music): Dismiss only. */
+export type InboxKind = 'reminder' | 'selfcare' | 'message' | 'media' | 'music';
 
 export interface InboxItem {
   id: string;
   kind: InboxKind;
   /** reminder id, the selfcare kind (medication | meal | water | movement),
-   *  or the message kind (morning_briefing | evening_briefing | missed_recap | self_audit). */
+   *  the message kind (morning_briefing | evening_briefing | missed_recap | self_audit | media_failed
+   *  | music_failed), the media id (GET /api/media/{id}) or the music id (GET /api/music/{id}). */
   ref: string;
   text: string;
   created_at: string;

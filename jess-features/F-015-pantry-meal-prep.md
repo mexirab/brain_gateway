@@ -292,7 +292,7 @@ Each phase is independently useful and shippable behind `PANTRY_ENABLED`.
 - [x] Tests: CRUD, event ledger, scan JSON parsing/merge, path confinement, barcode validation (`tests/test_pantry.py`, `test_pantry_scan.py`, `test_pantry_routes.py`)
 
 **Phase 1 as built — deviations from the spec above:**
-- **Vision needs `thinking=False`.** With reasoning on, the Qwen3.8 brain spent all 2048 `max_tokens` thinking on a busy shelf photo and returned empty content. `vision_handler.analyze_image` gained `thinking: bool = True`; scans pass `False` (`chat_template_kwargs: {enable_thinking: false}`). Use it for any structured extraction.
+- **Vision needs `thinking=False`.** With reasoning on, the Qwen3.8 brain spent all 2048 `max_tokens` thinking on a busy shelf photo and returned empty content. `vision_handler.analyze_image` gained `thinking: bool = True`; scans pass `False` (`chat_template_kwargs` = `llm_backend.thinking_off_kwargs()`). Use it for any structured extraction.
 - **Helios asleep:** the scan fails fast via `check_vision_health()` (fires `wake_helios()` when `HELIOS_WAKE_ENABLED`) instead of sitting `queued`; the user taps Retry once Helios is up.
 - **Matching:** same-location only (rapidfuzz `token_sort_ratio` ≥ 88); matched lines SET the item on commit (stock-take = truth); low-confidence lines start unticked.
 - **Uploads:** magic-byte JPEG/PNG/WebP (not extension), 411 without `Content-Length`, max 3 open scans (429), per-photo cap bounded by `VISION_MAX_IMAGE_SIZE`. Frontend downscales to 2048 px JPEG (strips EXIF/GPS, converts HEIC).

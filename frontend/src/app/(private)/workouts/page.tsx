@@ -1,22 +1,67 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Dumbbell, Sparkles, Check, Trash2, History, Plus, X, Info } from 'lucide-react';
+import { Dumbbell, Sparkles, Check, Trash2, History, Plus, X, Info, Timer } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Button, Card, Skeleton } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { ExerciseInfoModal } from '@/components/workouts/ExerciseInfoModal';
+import { CustomExerciseForm } from '@/components/workouts/CustomExerciseForm';
+import { HoldTimerButton } from '@/components/workouts/HoldTimerButton';
+import { RestTimer } from '@/components/workouts/RestTimer';
+import {
+  DEFAULT_REST_SECONDS,
+  describeSet,
+  formatRest,
+  keepScreenAwake,
+  loadRest,
+  nextPendingSet,
+  primeChime,
+  saveRest,
+  startRest,
+  suspendChime,
+  type RestState,
+} from '@/lib/workout-timer';
 import type {
   WorkoutTodayResponse,
   WorkoutToday,
   WorkoutHistorySession,
   WorkoutSet,
+  WorkoutExerciseGroup,
   ExerciseCatalogEntry,
   WorkoutLocation,
   WorkoutProgram,
 } from '@/lib/types';
 
-type SetInputs = Record<number, { weight: string; reps: string }>;
+type SetField = 'weight' | 'reps' | 'seconds';
+type SetInputs = Record<number, Record<SetField, string>>;
+
+const EMPTY_INPUT: Record<SetField, string> = { weight: '', reps: '', seconds: '' };
+/** Add-exercise picker value that opens the "create your own" form. */
+const NEW_EXERCISE = '__new__';
+
+function heldSeconds(startedAt: number): number {
+  return Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+}
+
+/** "Bodyweight · 30 s per set · rest 45 s between sets" under the exercise name. */
+function ExerciseSummary({ ex }: { ex: WorkoutExerciseGroup }) {
+  const parts: string[] = [];
+  if (ex.equipment === 'bodyweight') parts.push('Bodyweight');
+  if (ex.measure === 'seconds') {
+    const target = (ex.sets.find((s) => !s.completed) ?? ex.sets[0])?.target_seconds;
+    if (target) parts.push(`${target} s per set`);
+  }
+  if (ex.rest_seconds) parts.push(`rest ${formatRest(ex.rest_seconds)} between sets`);
+  if (parts.length === 0) return null;
+  const text = parts.join(' · ');
+  return (
+    <p className="text-xs text-content-muted mt-0.5 flex items-center gap-1">
+      {ex.rest_seconds ? <Timer size={11} className="shrink-0" aria-hidden /> : null}
+      {text[0].toUpperCase() + text.slice(1)}
+    </p>
+  );
+}
 
 function isActiveWorkout(w: WorkoutTodayResponse | null): w is WorkoutToday {
   return !!w && w.has_workout === true;
@@ -37,6 +82,41 @@ export default function WorkoutsPage() {
   // '' = no location chosen (whole catalog). Defaults to the most recently used.
   const [locationId, setLocationId] = useState<string>('');
   const [howTo, setHowTo] = useState<string | null>(null);
+  const [creatingExercise, setCreatingExercise] = useState(false);
+  const [rest, setRestState] = useState<RestState | null>(null);
+  // The one timed set (plank, jumping jacks) whose stopwatch is running.
+  const [hold, setHold] = useState<{ setId: number; startedAt: number } | null>(null);
+
+  const updateRest = useCallback((next: RestState | null) => {
+    setRestState(next);
+    saveRest(next);
+  }, []);
+
+  // A rest that was running before a reload picks up where it was.
+  useEffect(() => {
+    setRestState(loadRest());
+  }, []);
+
+  // Keep the phone from locking while a rest or hold runs: a locked iPhone
+  // stops the page, so the end would go unseen. The browser drops the lock
+  // whenever the page is hidden; take it again when it's back.
+  const timing = rest !== null || hold !== null;
+  useEffect(() => {
+    keepScreenAwake(timing);
+    if (!timing) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') keepScreenAwake(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [timing]);
+  useEffect(
+    () => () => {
+      keepScreenAwake(false);
+      suspendChime();
+    },
+    [],
+  );
 
   const fetchAll = useCallback(async () => {
     try {
@@ -59,6 +139,8 @@ export default function WorkoutsPage() {
                 '',
               reps:
                 s.reps?.toString() ?? s.target_reps?.toString() ?? '',
+              seconds:
+                s.seconds?.toString() ?? s.target_seconds?.toString() ?? '',
             };
           }
         }
@@ -99,7 +181,7 @@ export default function WorkoutsPage() {
 
   // The add-exercise picker only offers what today's location supports.
   const todayLocationId = isActiveWorkout(today) ? today.location_id : null;
-  useEffect(() => {
+  const loadCatalog = useCallback(() => {
     api
       .workoutExercises(todayLocationId)
       .then(setCatalog)
@@ -107,6 +189,9 @@ export default function WorkoutsPage() {
         console.warn('Exercise catalog load failed', e);
       });
   }, [todayLocationId]);
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
 
   const handleGenerate = async () => {
     setGenerating(true);
@@ -131,27 +216,88 @@ export default function WorkoutsPage() {
     }
   };
 
-  const handleLogSet = async (s: WorkoutSet, exerciseName: string) => {
+  const handleLogSet = async (s: WorkoutSet, ex: WorkoutExerciseGroup) => {
     const vals = inputs[s.id];
     if (!vals) return;
-    const weight = parseFloat(vals.weight);
-    const reps = parseInt(vals.reps, 10);
-    if (isNaN(weight) || isNaN(reps)) {
-      setError('Enter a valid weight and reps');
+    const timed = ex.measure === 'seconds';
+    // Bodyweight and timed moves have no weight to enter (a value is still
+    // taken as added load, e.g. a weighted dip). Everything else needs one.
+    const weightOptional = timed || ex.equipment === 'bodyweight';
+    let weight: number | null = null;
+    if (vals.weight.trim() !== '') {
+      weight = parseFloat(vals.weight);
+      if (isNaN(weight) || weight < 0) {
+        setError('Enter a valid weight in lb');
+        return;
+      }
+      if (weight === 0) {
+        if (!weightOptional) {
+          setError('Enter the weight in lb');
+          return;
+        }
+        weight = null;
+      }
+    } else if (!weightOptional) {
+      setError('Enter the weight in lb');
       return;
+    }
+    let reps: number | null = null;
+    let seconds: number | null = null;
+    if (timed) {
+      // Ticked while the stopwatch runs: the time on the clock is the set.
+      seconds = hold?.setId === s.id ? heldSeconds(hold.startedAt) : parseInt(vals.seconds, 10);
+      if (isNaN(seconds) || seconds < 1) {
+        setError('Enter how many seconds you held it');
+        return;
+      }
+    } else {
+      reps = parseInt(vals.reps, 10);
+      if (isNaN(reps) || reps < 1) {
+        setError('Enter the reps');
+        return;
+      }
+    }
+    primeChime(); // a tap: lets the rest timer's chime play on iOS
+    if (hold?.setId === s.id) {
+      // Kept in the box: if the save fails, a retry logs the time held, not the target.
+      updateInput(s.id, 'seconds', String(seconds));
+      setHold(null);
     }
     try {
       await api.logSet({
-        exercise: exerciseName,
+        exercise: ex.name,
         weight_lbs: weight,
         reps,
+        seconds,
         set_id: s.id,
         workout_id: s.workout_id,
       });
+      setError(null);
+      if (isActiveWorkout(today) && !today.ended_at) {
+        const next = nextPendingSet(today.exercises, s.id);
+        updateRest(
+          next
+            ? startRest(ex.rest_seconds ?? s.rest_seconds ?? DEFAULT_REST_SECONDS, describeSet(next))
+            : null,
+        );
+      }
       await fetchAll();
     } catch (e) {
       setError(friendlyError(e, 'Couldn’t log that set.'));
     }
+  };
+
+  const startHold = (s: WorkoutSet) => {
+    if (hold && hold.setId !== s.id) {
+      // Only one stopwatch at a time: the other set keeps what it reached.
+      updateInput(hold.setId, 'seconds', String(heldSeconds(hold.startedAt)));
+    }
+    setHold({ setId: s.id, startedAt: Date.now() });
+  };
+
+  const stopHold = (s: WorkoutSet, seconds: number) => {
+    updateInput(s.id, 'seconds', String(seconds));
+    setHold(null);
   };
 
   const handleDeleteSet = async (id: number) => {
@@ -167,6 +313,8 @@ export default function WorkoutsPage() {
     if (!isActiveWorkout(today)) return;
     try {
       await api.endWorkout(today.workout_id);
+      updateRest(null);
+      setHold(null);
       await fetchAll();
     } catch (e) {
       setError(friendlyError(e, 'Couldn’t end the workout.'));
@@ -181,6 +329,10 @@ export default function WorkoutsPage() {
         setError('Workout could not be deleted (already gone?)');
         await fetchAll();
         return;
+      }
+      if (isActiveWorkout(today) && workoutId === today.workout_id) {
+        updateRest(null);
+        setHold(null);
       }
       await fetchAll();
     } catch (e) {
@@ -203,14 +355,14 @@ export default function WorkoutsPage() {
     }
   };
 
-  const handleAddExercise = async () => {
-    if (!isActiveWorkout(today) || !addSelection) return;
+  const addExercise = async (name: string) => {
+    if (!isActiveWorkout(today) || !name) return;
     try {
       const res = await api.modifyWorkout(today.workout_id, {
-        add_exercises: [addSelection],
+        add_exercises: [name],
       });
       if (!res.ok) {
-        setError(`Could not add ${addSelection}`);
+        setError(`Could not add ${name}`);
         return;
       }
       const skipped = res.skipped_exercises?.[0];
@@ -227,19 +379,43 @@ export default function WorkoutsPage() {
     }
   };
 
-  const updateInput = (
-    id: number,
-    field: 'weight' | 'reps',
-    value: string,
-  ) => {
+  const handleAddExercise = () => addExercise(addSelection);
+
+  const handleExerciseCreated = async (ex: ExerciseCatalogEntry) => {
+    setCreatingExercise(false);
+    loadCatalog();
+    await addExercise(ex.name);
+  };
+
+  const handleDeleteOwnExercise = async (name: string) => {
+    if (!confirm(`Delete ${name} from your exercises? Sets you already logged are kept.`)) return;
+    try {
+      const res = await api.deleteExercise(name);
+      if (!res.ok) {
+        setError(`Could not delete ${name}`);
+        return;
+      }
+      setAddSelection('');
+      loadCatalog();
+    } catch (e) {
+      setError(friendlyError(e, 'Couldn’t delete that exercise.'));
+    }
+  };
+
+  const updateInput = (id: number, field: SetField, value: string) => {
     setInputs((prev) => ({
       ...prev,
-      [id]: { ...(prev[id] || { weight: '', reps: '' }), [field]: value },
+      [id]: { ...(prev[id] || EMPTY_INPUT), [field]: value },
     }));
   };
 
+  const ownExercises = catalog.filter((ex) => ex.is_custom);
+  const builtInExercises = catalog.filter((ex) => !ex.is_custom);
+  const selectedIsOwn = ownExercises.some((ex) => ex.name === addSelection);
+
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    // Extra bottom room while the rest bar is up, so it never hides the last set.
+    <div className={`max-w-3xl mx-auto space-y-6 ${rest ? 'pb-32 md:pb-24' : ''}`}>
       {/* Header */}
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-content-primary flex items-center gap-3">
@@ -357,6 +533,9 @@ export default function WorkoutsPage() {
                     </button>
                   </h3>
                   {ex.note && <p className="text-xs text-content-muted mt-0.5">{ex.note}</p>}
+                  {!today.ended_at && (
+                    <ExerciseSummary ex={ex} />
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] text-content-muted uppercase tracking-wide">
@@ -379,52 +558,94 @@ export default function WorkoutsPage() {
               </div>
               <div className="space-y-1.5">
                 {ex.sets.map((s) => {
-                  const vals = inputs[s.id] || { weight: '', reps: '' };
+                  const vals = inputs[s.id] || EMPTY_INPUT;
+                  const timed = ex.measure === 'seconds';
+                  const bodyweight = ex.equipment === 'bodyweight';
                   return (
                     <div
                       key={s.id}
-                      className={`flex items-center gap-2 text-sm ${
+                      className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 text-sm ${
                         s.completed ? 'opacity-60' : ''
                       }`}
                     >
                       <span className="w-6 text-xs text-content-muted">
                         {s.set_number}
                       </span>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        placeholder="lb"
-                        value={vals.weight}
-                        onChange={(e) =>
-                          updateInput(s.id, 'weight', e.target.value)
-                        }
-                        className="input w-20 text-sm"
-                        disabled={s.completed}
-                      />
-                      <span className="text-content-muted">×</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        placeholder="reps"
-                        value={vals.reps}
-                        onChange={(e) =>
-                          updateInput(s.id, 'reps', e.target.value)
-                        }
-                        className="input w-16 text-sm"
-                        disabled={s.completed}
-                      />
-                      {s.target_reps && !s.completed && (
-                        <span className="text-[10px] text-content-muted">
-                          target {s.target_reps}
-                          {s.target_weight_lbs
-                            ? ` @ ${s.target_weight_lbs}`
-                            : ''}
-                        </span>
+                      {bodyweight ? (
+                        // No weight box ("do I put in my body weight?" — no);
+                        // the header says "Bodyweight". Added load logged by chat shows here.
+                        s.weight_lbs ? (
+                          <span className="text-xs text-content-muted">+{s.weight_lbs} lb</span>
+                        ) : null
+                      ) : (
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          placeholder={timed ? '+lb' : 'lb'}
+                          aria-label={`Set ${s.set_number} weight in lb`}
+                          value={vals.weight}
+                          onChange={(e) =>
+                            updateInput(s.id, 'weight', e.target.value)
+                          }
+                          className="input w-20 text-sm"
+                          disabled={s.completed}
+                        />
+                      )}
+                      {timed ? (
+                        <>
+                          {!s.completed && (
+                            <HoldTimerButton
+                              setNumber={s.set_number}
+                              startedAt={hold?.setId === s.id ? hold.startedAt : null}
+                              target={s.target_seconds}
+                              disabled={!!today.ended_at}
+                              onStart={() => startHold(s)}
+                              onStop={(sec) => stopHold(s, sec)}
+                            />
+                          )}
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            placeholder="sec"
+                            aria-label={`Set ${s.set_number} seconds`}
+                            value={vals.seconds}
+                            onChange={(e) =>
+                              updateInput(s.id, 'seconds', e.target.value)
+                            }
+                            className="input w-16 text-sm"
+                            disabled={s.completed}
+                          />
+                          <span className="text-content-muted text-xs">s</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-content-muted">×</span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            placeholder="reps"
+                            aria-label={`Set ${s.set_number} reps`}
+                            value={vals.reps}
+                            onChange={(e) =>
+                              updateInput(s.id, 'reps', e.target.value)
+                            }
+                            className="input w-16 text-sm"
+                            disabled={s.completed}
+                          />
+                          {s.target_reps && !s.completed && (
+                            <span className="text-[10px] text-content-muted">
+                              target {s.target_reps}
+                              {s.target_weight_lbs
+                                ? ` @ ${s.target_weight_lbs}`
+                                : ''}
+                            </span>
+                          )}
+                        </>
                       )}
                       <div className="ml-auto flex items-center gap-1">
                         {!s.completed ? (
                           <button
-                            onClick={() => handleLogSet(s, ex.name)}
+                            onClick={() => handleLogSet(s, ex)}
                             className="p-1.5 rounded bg-success/20 text-success border border-success/30 hover:bg-success/30"
                             aria-label="log set"
                           >
@@ -452,7 +673,12 @@ export default function WorkoutsPage() {
 
           {!today.ended_at && (
             <div className="pt-1">
-              {!addPickerOpen ? (
+              {creatingExercise ? (
+                <CustomExerciseForm
+                  onCreated={handleExerciseCreated}
+                  onCancel={() => setCreatingExercise(false)}
+                />
+              ) : !addPickerOpen ? (
                 <Button
                   type="button"
                   variant="ghost"
@@ -468,16 +694,49 @@ export default function WorkoutsPage() {
                 <div className="flex items-center gap-2">
                   <select
                     value={addSelection}
-                    onChange={(e) => setAddSelection(e.target.value)}
-                    className="input flex-1 text-sm"
+                    onChange={(e) => {
+                      if (e.target.value === NEW_EXERCISE) {
+                        setAddSelection('');
+                        setCreatingExercise(true);
+                      } else {
+                        setAddSelection(e.target.value);
+                      }
+                    }}
+                    className="input flex-1 min-w-0 text-sm"
+                    aria-label="Exercise to add"
                   >
                     <option value="">Pick an exercise…</option>
-                    {catalog.map((ex) => (
-                      <option key={ex.name} value={ex.name}>
-                        {ex.name} ({ex.primary_muscle})
-                      </option>
-                    ))}
+                    <option value={NEW_EXERCISE}>+ Create your own…</option>
+                    {ownExercises.length > 0 && (
+                      <optgroup label="Your exercises">
+                        {ownExercises.map((ex) => (
+                          <option key={ex.name} value={ex.name}>
+                            {ex.name} ({ex.primary_muscle})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="All exercises">
+                      {builtInExercises.map((ex) => (
+                        <option key={ex.name} value={ex.name}>
+                          {ex.name} ({ex.primary_muscle})
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
+                  {selectedIsOwn && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      icon
+                      onClick={() => handleDeleteOwnExercise(addSelection)}
+                      aria-label={`Delete ${addSelection} from your exercises`}
+                      title="Delete from your exercises"
+                    >
+                      <Trash2 size={14} />
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="primary"
@@ -571,6 +830,7 @@ export default function WorkoutsPage() {
       )}
 
       <ExerciseInfoModal name={howTo} onClose={() => setHowTo(null)} />
+      {rest && <RestTimer rest={rest} onChange={updateRest} />}
     </div>
   );
 }

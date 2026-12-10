@@ -3,13 +3,25 @@ Context-Aware Routine Scaffolding (F-006).
 
 Walks users through morning/evening routines step by step via TTS.
 One step at a time, nudges on silence, adapts to calendar pressure.
+
+Announcement types: a step or wrap-up that reads out a calendar event's title
+(the first step when running late, a middle step with an event ahead, the
+wrap-up's calendar summary) is announced as ``ROUTINE_EVENT``, and so is
+everything the same session says after it (``_session_type``: the title stays
+in the chat history the model reads, so an "okay" to a later plain step must
+still be judged). Every other routine announcement (plain steps, nudges,
+pause / resume / stop) is ``ROUTINE``. Anyone who sends an invite writes those
+titles, so the write-tool gate (``tool_intent.UNTRUSTED_ANNOUNCEMENT_TYPES``)
+judges a reply to a ``routine_event`` announcement, while "okay" / "took it"
+after a plain step runs. Both speak, route and count the same
+(``voice_style.ANNOUNCEMENT_TYPE_ALIASES``).
 """
 
 import contextlib
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from orchestrator import shared
 from orchestrator.metrics import (
@@ -23,6 +35,13 @@ from orchestrator.reminder_manager import _announce_voice
 from orchestrator.shared import profile
 
 logger = logging.getLogger(__name__)
+
+# Announcement types (module docstring): plain routine text, from the user's
+# own routine config, vs routine text that carries a calendar event's title.
+ROUTINE = "routine"
+ROUTINE_EVENT = "routine_event"
+# What _get_calendar_summary_text says when nothing is on: our words, no title.
+_CLEAR_SCHEDULE = "Clear schedule ahead."
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -38,6 +57,9 @@ class RoutineStep:
     ha_action: Optional[Dict[str, Any]] = None
     fallback_label: Optional[str] = None
     fallback_threshold_minutes: Optional[int] = None
+    # Parsed but unused. A step announcement that ever speaks calendar text
+    # must be typed ROUTINE_EVENT (module docstring), or the write-tool gate
+    # trusts it.
     include_calendar_summary: bool = False
     calendar_days_ahead: int = 0
 
@@ -61,6 +83,9 @@ class RoutineSession:
     # env vars. None = fall back to the global default at fire time.
     nudge_max: Optional[int] = None
     auto_skip: Optional[bool] = None
+    # Set once this session reads out a calendar title: everything it says
+    # after is announced as ROUTINE_EVENT (_session_type).
+    named_event: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +210,7 @@ async def start_routine(routine_id: str, triggered_by: str = "user") -> str:
     # Announce first step
     step = steps[0]
     is_late = buffer_minutes is not None and buffer_minutes < 60
-    announcement = _build_step_announcement(
+    announcement, kind = _build_step_announcement(
         step=step,
         buffer_minutes=buffer_minutes,
         next_event_title=next_event,
@@ -194,7 +219,7 @@ async def start_routine(routine_id: str, triggered_by: str = "user") -> str:
         is_late=is_late,
         steps_remaining=len(steps),
     )
-    await _announce_voice(announcement, speaker=speaker, announcement_type="routine")
+    await _announce_voice(announcement, speaker=speaker, announcement_type=_session_type(kind))
 
     # Fire HA action for first step
     await _fire_step_ha_action(step)
@@ -211,8 +236,14 @@ async def start_routine(routine_id: str, triggered_by: str = "user") -> str:
     return announcement
 
 
-async def advance_step(action: str = "done") -> str:
-    """Handle routine actions: done, skip, pause, resume, stop, status."""
+async def advance_step(action: str = "done", *, log_step_selfcare: bool = True) -> str:
+    """Handle routine actions: done, skip, pause, resume, stop, status.
+
+    ``log_step_selfcare=False``: a done records no selfcare action for the
+    step. The forward bridge (``selfcare_log`` → this) passes it when the
+    step's own action is another than the one it logged — a meal log on a
+    "Breakfast and meds" step must not record medication.
+    """
     global _active_session
 
     if action in ("pause",):
@@ -247,15 +278,16 @@ async def advance_step(action: str = "done") -> str:
         # evening_meds step via routine_action("done") also suppresses the
         # scheduled selfcare nudge that would otherwise fire later. Reverse
         # direction of log_selfcare → advance_step.
-        try:
-            from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
+        if log_step_selfcare:
+            try:
+                from orchestrator.selfcare_manager import mark_selfcare_from_routine_step
 
-            mark_selfcare_from_routine_step(step)
-        except Exception as e:
-            # ERROR not warning: if this fires the selfcare/routine contract
-            # has drifted — structural bug, needs to page. Matches the log
-            # level on the reverse-direction bridge in selfcare_manager.
-            logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
+                mark_selfcare_from_routine_step(step)
+            except Exception as e:
+                # ERROR not warning: if this fires the selfcare/routine contract
+                # has drifted — structural bug, needs to page. Matches the log
+                # level on the reverse-direction bridge in selfcare_manager.
+                logger.error(f"[ROUTINE] Selfcare bridge failed: {e}", exc_info=True)
 
     # Cancel current nudge
     _cancel_nudge()
@@ -276,7 +308,7 @@ async def advance_step(action: str = "done") -> str:
     is_last = _active_session.current_step_index == len(_active_session.steps) - 1
     steps_remaining = len(_active_session.steps) - _active_session.current_step_index
 
-    announcement = _build_step_announcement(
+    announcement, kind = _build_step_announcement(
         step=next_step,
         buffer_minutes=buffer_minutes,
         next_event_title=next_event,
@@ -285,7 +317,7 @@ async def advance_step(action: str = "done") -> str:
         is_late=is_late,
         steps_remaining=steps_remaining,
     )
-    await _announce_voice(announcement, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(announcement, speaker=_active_session.speaker, announcement_type=_session_type(kind))
 
     # Fire HA action
     await _fire_step_ha_action(next_step)
@@ -303,7 +335,7 @@ async def _pause_routine() -> str:
     _active_session.paused = True
     _cancel_nudge()
     msg = "Routine paused. Say 'resume routine' when you're ready."
-    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type=_session_type(ROUTINE))
     return msg
 
 
@@ -316,7 +348,7 @@ async def _resume_routine() -> str:
     _active_session.paused = False
     step = _active_session.steps[_active_session.current_step_index]
     msg = f"Routine resumed. You're on: {step.label}. Let me know when you're done."
-    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type=_session_type(ROUTINE))
     _schedule_nudge(_active_session.nudge_delay_minutes)
     return msg
 
@@ -336,7 +368,7 @@ async def _stop_routine() -> str:
     _record_routine_progress()
 
     msg = f"{name} stopped. {completed} of {total} steps done."
-    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type=_session_type(ROUTINE))
 
     _active_session = None
     return msg
@@ -364,11 +396,13 @@ async def _complete_routine() -> str:
 
     if cal_summary:
         parts.append(cal_summary)
+    # The summary names today's events unless it's our own "clear" line.
+    kind = ROUTINE_EVENT if cal_summary and cal_summary != _CLEAR_SCHEDULE else ROUTINE
 
     parts.append("Have a good one.")
     msg = " ".join(parts)
 
-    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(msg, speaker=_active_session.speaker, announcement_type=_session_type(kind))
 
     # Record progress
     _record_routine_progress()
@@ -381,6 +415,43 @@ async def _complete_routine() -> str:
 
     _active_session = None
     return msg
+
+
+def _session_type(kind: str) -> str:
+    """The type to announce ``kind`` as in the active session: once the
+    session has read out a calendar title (``ROUTINE_EVENT``), every later
+    announcement is ``ROUTINE_EVENT`` too. The title stays in the chat history
+    the model reads, and the write-tool gate only reads the announcements
+    since the user's last message: a plain "Almost done. Last thing: …" after
+    an injected title, answered "okay", must still be judged."""
+    session = _active_session
+    if session is None:
+        return kind
+    if kind == ROUTINE_EVENT:
+        session.named_event = True
+    return ROUTINE_EVENT if session.named_event else kind
+
+
+def current_step() -> Optional[RoutineStep]:
+    """The active session's current step; None with no active session, a
+    paused one, or past the last step. Read by the write-tool gate
+    (``tool_intent``): what a ``routine_action`` done would mark."""
+    session = _active_session
+    if session is None or session.paused or not 0 <= session.current_step_index < len(session.steps):
+        return None
+    return session.steps[session.current_step_index]
+
+
+def current_step_labels() -> Tuple[str, ...]:
+    """The labels the active session's current step may be announced with
+    (its label, and its fallback label when it has one); () without a
+    current step (``current_step``). Read by the write-tool gate
+    (``tool_intent.TurnIntent.acknowledged``): a short ack answers a plain
+    routine step only while that step is the current one."""
+    step = current_step()
+    if step is None:
+        return ()
+    return tuple(label for label in (step.label, step.fallback_label) if label)
 
 
 def _record_routine_progress():
@@ -444,8 +515,10 @@ def _build_step_announcement(
     is_last: bool,
     is_late: bool,
     steps_remaining: int,
-) -> str:
-    """Build TTS-friendly step announcement."""
+) -> Tuple[str, str]:
+    """Build a TTS-friendly step announcement. Returns (text, announcement
+    type): ``ROUTINE_EVENT`` when the text names the next calendar event,
+    else ``ROUTINE``."""
     name = profile.user_name
     label = step.label
 
@@ -466,18 +539,22 @@ def _build_step_announcement(
                 f"{greet}, {name}. You're running a bit behind — "
                 f"{next_event_title} is coming up. "
                 f"First up: {label}. That's the priority."
-            )
-        return f"{greet}, {name}. First up: {label}. Let me know when you're done."
+            ), ROUTINE_EVENT
+        return f"{greet}, {name}. First up: {label}. Let me know when you're done.", ROUTINE
 
     if is_last:
-        return f"Almost done. Last thing: {label}."
+        return f"Almost done. Last thing: {label}.", ROUTINE
 
-    # Middle step
+    # Middle step. The event goes before "Next:", not after it: the write-tool
+    # gate matches a chat turn to every recent announcement that contains it,
+    # so a plain "Got it. Next: …" that is part of an earlier event version
+    # would count as outside text (still possible when the title itself holds
+    # those words: that only makes the plain step strict).
     prefix = "Got it."
     if buffer_minutes is not None and next_event_title:
-        return f"{prefix} Next: {label}. About {buffer_minutes} minutes before {next_event_title}."
+        return f"{prefix} About {buffer_minutes} minutes until {next_event_title}. Next: {label}.", ROUTINE_EVENT
 
-    return f"{prefix} Next: {label}."
+    return f"{prefix} Next: {label}.", ROUTINE
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +600,7 @@ async def _deliver_nudge() -> None:
     idx = min(_active_session.nudge_count - 1, len(_NUDGE_TEMPLATES) - 1)
     message = _NUDGE_TEMPLATES[idx].format(label=step.label)
 
-    await _announce_voice(message, speaker=_active_session.speaker, announcement_type="routine")
+    await _announce_voice(message, speaker=_active_session.speaker, announcement_type=_session_type(ROUTINE))
     logger.info(
         f"[ROUTINE] Nudge {_active_session.nudge_count} for step '{step.id}'",
         extra={"component": "routine"},
@@ -580,6 +657,13 @@ async def _fire_step_ha_action(step: RoutineStep) -> None:
     if shared.DND_ACTIVE:
         logger.info("[ROUTINE] DND active — skipping HA action for step %s", step.id)
         return
+    # A routine started from chat, or already running when vacation mode came
+    # on: don't switch lights on whoever is staying in the house.
+    from orchestrator import vacation_mode
+
+    if vacation_mode.is_on():
+        logger.info("[ROUTINE] Vacation mode — skipping HA action for step %s", step.id)
+        return
     try:
         entity_id = step.ha_action.get("entity_id", "")
         service = step.ha_action.get("service", "")
@@ -589,7 +673,7 @@ async def _fire_step_ha_action(step: RoutineStep) -> None:
             if result.success:
                 logger.info(f"[ROUTINE] HA action: {service} on {entity_id}", extra={"component": "routine"})
             else:
-                logger.warning(f"[ROUTINE] HA action failed: {result.message}")
+                logger.warning("[ROUTINE] HA action failed for step %s (%s): %s", step.id, service, result.reason)
     except Exception as e:
         logger.warning(f"[ROUTINE] HA action error: {e}", exc_info=True)
 
@@ -641,11 +725,11 @@ async def _get_calendar_summary_text(days_ahead: int = 0) -> str:
         hours = 12 if days_ahead == 0 else 36
         response = await client.get_upcoming(hours_ahead=hours)
         if not response.success or not response.events:
-            return "Clear schedule ahead."
+            return _CLEAR_SCHEDULE
 
         events = [e for e in response.events if not e.all_day][:3]
         if not events:
-            return "Clear schedule ahead."
+            return _CLEAR_SCHEDULE
 
         parts = []
         for e in events:

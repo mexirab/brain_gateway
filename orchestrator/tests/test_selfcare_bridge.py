@@ -122,7 +122,8 @@ class TestMaybeAdvanceRoutineForAction:
         ):
             await sc._maybe_advance_routine_for_action("medication")
 
-        mock_advance.assert_awaited_once_with("done")
+        # The logged action is the step's own: its record sets the generic key.
+        mock_advance.assert_awaited_once_with("done", log_step_selfcare=True)
         infos = [r for r in caplog.records if r.levelno == logging.INFO]
         assert any("Advancing routine step" in r.getMessage() for r in infos), (
             f"Expected 'Advancing routine step' INFO log; got: {[r.getMessage() for r in infos]}"
@@ -157,6 +158,36 @@ class TestMaybeAdvanceRoutineForAction:
         )
         # exc_info attached (LogRecord.exc_info is a 3-tuple when exc_info=True)
         assert any(r.exc_info is not None for r in errors), "Expected exc_info on ERROR record"
+
+    @pytest.mark.parametrize(
+        ("label", "logged", "marked"),
+        [
+            pytest.param("Breakfast and meds", "meal", False, id="meal-log-advances-without-the-step-action"),
+            pytest.param("Take your meds", "medication", True, id="meds-log-records-the-step-action"),
+            pytest.param("Breakfast and meds", None, True, id="a-routine-done-still-marks-the-step"),
+        ],
+    )
+    async def test_a_meal_log_on_a_breakfast_and_meds_step_records_no_meds(self, sc, rm, label, logged, marked):
+        """A meal log advances a combined "Breakfast and meds" step, whose own
+        action reads as medication (first match): the forward bridge must not
+        run the reverse one, or the meal would record a dose. A meds log on a
+        meds step still records the step's action (the generic medication
+        key), and a routine_action done (None) marks the step as before."""
+        _make_session(rm, [_make_step("step1", label), _make_step("shower", "Shower")])
+        async_quiet = ("_announce_voice", "_fire_step_ha_action")
+        with ExitStack() as stack:
+            for name in async_quiet:
+                stack.enter_context(patch.object(rm, name, new_callable=AsyncMock))
+            for name in ("_schedule_nudge", "_cancel_nudge"):
+                stack.enter_context(patch.object(rm, name))
+            stack.enter_context(patch.object(rm, "_get_calendar_buffer", new=AsyncMock(return_value=(None, None))))
+            mark = stack.enter_context(patch.object(sc, "mark_selfcare_from_routine_step"))
+            if logged:
+                await sc._maybe_advance_routine_for_action(logged)
+            else:
+                await rm.advance_step("done")
+        assert rm._active_session.completed_steps == ["step1"]
+        assert mark.called is marked
 
     async def test_current_index_past_end_is_noop(self, sc, rm):
         """current_step_index >= len(steps) → silently returns, no advance."""

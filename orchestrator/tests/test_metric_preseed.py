@@ -7,9 +7,11 @@ orchestrator restart from HighErrorRate / HighToolErrorRate
 (monitoring/prometheus/alert-rules.yml). These tests pin the pre-seeding:
 
 - orchestrator.metrics creates the three fixed bgw_request_errors_total label
-  sets and the four bgw_client_markup_neutralized_total {role, position}
-  series at 0 (checked exactly in a fresh interpreter, since other test files
-  increment them in this process).
+  sets, the four bgw_client_markup_neutralized_total {role, position} series,
+  the six bgw_request_body_refused_total {surface, reason} series and the two
+  bgw_light_enabled {state} gauges at 0
+  (checked exactly in a fresh interpreter, since other test files increment
+  them in this process).
 - register_tool creates bgw_tool_calls_total / bgw_tool_call_errors_total for
   its tool at 0, so every tool tool_handlers registers has both series.
 - Re-registering a tool keeps its count and warns; execute_tool runs sync and
@@ -49,6 +51,14 @@ PRESEEDED = (
         for r in ("user", "assistant")
         for p in ("latest", "history")
     ),
+    *(
+        ("bgw_request_body_refused_total", {"surface": s, "reason": r})
+        for s in ("light", "api")
+        for r in ("length_required", "too_large", "bad_length")
+    ),
+    # Gauges, set at startup (light_auth.start_bridge): both exist at 0 before it.
+    ("bgw_light_enabled", {"state": "configured"}),
+    ("bgw_light_enabled", {"state": "effective"}),
 )
 
 TEST_TOOL = "zz_test_tool"

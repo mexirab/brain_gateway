@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Dict, List
 
 from orchestrator import shared
+from orchestrator.exercises_seed import EXERCISE_EQUIPMENT, MUSCLES
 from orchestrator.ha_guard import HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.ha_integration import Entity
 from orchestrator.shared import _HA_TOOL_CACHE_TTL, ha_client
@@ -611,7 +612,7 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "check_email",
-            "description": "Check the user's Gmail inbox for recent or unread emails. Use when they ask about their email, new messages, or want to see what's in their inbox.",
+            "description": "Check the user's Gmail inbox for recent or unread emails. Use when they ask about their email, new messages, or want to see what's in their inbox. Shows subject, sender, date and a short preview, with each email's [id: ...] for read_email.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -633,7 +634,7 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "search_email",
-            "description": "Search the user's Gmail with specific criteria. Use Gmail search syntax: from:, to:, subject:, has:attachment, after:YYYY/MM/DD, before:YYYY/MM/DD, newer_than:2d, older_than:1w.",
+            "description": "Search the user's Gmail with specific criteria. Use Gmail search syntax: from:, to:, subject:, has:attachment, after:YYYY/MM/DD, before:YYYY/MM/DD, newer_than:2d, older_than:1w. Shows subject, sender, date and a short preview, with each email's [id: ...] for read_email.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -644,6 +645,32 @@ STATIC_TOOLS = [
                     "max_results": {"type": "integer", "description": "Maximum number of results (default: 10)"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_email",
+            "description": (
+                "Open one email and read its full text (read-only; it stays unread). Use when the user wants "
+                "the details of a specific email ('what does it say', 'read me that email', 'pull up the email "
+                "about X'): find it with check_email or search_email first, then pass the [id: ...] those show. "
+                "Long emails come in parts: call again with the offset it gives to read on."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {
+                        "type": "string",
+                        "description": "The email's id, exactly as shown in [id: ...] by check_email or search_email",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Character offset to continue a long email from (default 0)",
+                    },
+                },
+                "required": ["message_id"],
             },
         },
     },
@@ -1155,16 +1182,16 @@ STATIC_TOOLS = [
                     },
                     "correspondent": {
                         "type": "string",
-                        "description": "Optional sender/author name (e.g. 'IRS', 'Dr Smith Clinic').",
+                        "description": "Optional sender/author name that already exists in Paperless (e.g. 'IRS', 'Dr Smith Clinic').",
                     },
                     "document_type": {
                         "type": "string",
-                        "description": "Optional doc type label ('invoice', 'statement', 'medical', 'tax', etc.).",
+                        "description": "Optional doc type that already exists in Paperless ('invoice', 'statement', 'medical', 'tax', etc.).",
                     },
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional tag names. Missing tags are created by Paperless if the server setting allows; otherwise ignored.",
+                        "description": "Optional tag names that already exist in Paperless, up to 10. Unknown ones are skipped and reported, never created.",
                     },
                 },
                 "required": ["filename"],
@@ -1318,8 +1345,9 @@ STATIC_TOOLS = [
                 "View or change the user's weekly training program and their workout locations "
                 "(each gym/home and the equipment it has). Use for 'set me up on 4 days a week', "
                 "'my sessions are 45 minutes', 'add my work gym', 'my home gym has a pull-up bar now', "
-                "'my dumbbells go up to 50'. Call action=get first to see equipment names. Only change "
-                "things the user asked for."
+                "'my dumbbells go up to 50'. add_exercise saves the user's own exercise (a machine or "
+                "variation not in the list) so modify_workout can add it. Call action=get first to see "
+                "equipment names. Only change things the user asked for."
             ),
             "parameters": {
                 "type": "object",
@@ -1333,6 +1361,7 @@ STATIC_TOOLS = [
                             "add_location",
                             "update_location",
                             "remove_location",
+                            "add_exercise",
                         ],
                     },
                     "goal": {
@@ -1359,6 +1388,22 @@ STATIC_TOOLS = [
                         "type": "object",
                         "description": "Gear limits in lb: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (list). null clears one.",
                     },
+                    "exercise": {"type": "string", "description": "add_exercise: its name, as the user says it."},
+                    "muscle": {
+                        "type": "string",
+                        "enum": list(MUSCLES),
+                        "description": "add_exercise: main muscle worked.",
+                    },
+                    "equipment": {
+                        "type": "string",
+                        "enum": list(EXERCISE_EQUIPMENT),
+                        "description": "add_exercise: what the load is.",
+                    },
+                    "measure": {
+                        "type": "string",
+                        "enum": ["reps", "seconds"],
+                        "description": "add_exercise: seconds for holds and cardio moves, else reps (default).",
+                    },
                 },
                 "required": ["action"],
             },
@@ -1369,10 +1414,10 @@ STATIC_TOOLS = [
         "function": {
             "name": "log_set",
             "description": (
-                "Record one completed set of a strength exercise. Weights are in pounds (lb). "
+                "Record one completed set of an exercise. Weights are in pounds (lb). "
                 "Call this when the user says things like 'log 185 pound squat 5 reps', "
-                "'I did 3 sets of bench at 135', etc. For multiple sets say so in the response and "
-                "call this tool once per set."
+                "'I did 3 sets of bench at 135', '20 push-ups', 'held a plank for 45 seconds'. "
+                "For multiple sets say so in the response and call this tool once per set."
             ),
             "parameters": {
                 "type": "object",
@@ -1383,18 +1428,22 @@ STATIC_TOOLS = [
                     },
                     "weight_lbs": {
                         "type": "number",
-                        "description": "Weight used for this set, in pounds.",
+                        "description": "Weight used for this set, in pounds. Omit for bodyweight (push-ups, planks).",
                     },
                     "reps": {
                         "type": "integer",
                         "description": "Number of reps completed in this set.",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "description": "Timed exercises (plank, wall sit, jumping jacks): how long, in seconds. Instead of reps.",
                     },
                     "rpe": {
                         "type": "number",
                         "description": "Optional RPE 1-10 (rate of perceived exertion).",
                     },
                 },
-                "required": ["exercise", "weight_lbs", "reps"],
+                "required": ["exercise"],
             },
         },
     },
@@ -1454,7 +1503,7 @@ STATIC_TOOLS = [
                     "add_exercises": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Exercise names to add (must match catalog entries).",
+                        "description": "Exercise names to add (catalog or the user's own exercises).",
                     },
                 },
                 "required": ["workout_id"],
@@ -1624,6 +1673,98 @@ STATIC_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_media",
+            "description": (
+                "Make a new picture, or a short video (1-5 s), on the home image box when the user asks for one "
+                '("make me a picture of…", "draw…", "make a video of…", "animate this photo", "make more '
+                'pictures of my dog from this photo"). It runs in '
+                "the background: a picture takes about a minute, a 5-second video about 3 minutes. The result "
+                "shows up in the chat inbox. Say it's on its way; never describe it as done."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["picture", "video"]},
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "Your detailed English description from the user's request, in full sentences: the "
+                            "subject, how they look and what they do, the setting, the light, the style or kind of "
+                            "shot. Video: what moves and how the camera moves. Video from a photo: only what should "
+                            'happen. Picture from a photo: who or what to keep from it ("the cat and the dog from '
+                            'the photo") and the new scene. '
+                            'Adults: say "woman" / "man" with an adult age (girl / boy reads as a child).'
+                        ),
+                    },
+                    "shape": {
+                        "type": "string",
+                        "enum": ["portrait", "landscape", "square"],
+                        "description": (
+                            "Default portrait for people, landscape for scenes. Square is pictures only. From a "
+                            "photo, leave it out to keep the photo's shape (a video always keeps its orientation)."
+                        ),
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "description": "Video length, default 3.",
+                    },
+                    "from_photo": {
+                        "type": "boolean",
+                        "description": (
+                            "Start from the photo the user just shared in chat: a video animates it; a picture "
+                            "puts the pets, animals or things in it in a new scene (not people: refused)."
+                        ),
+                    },
+                },
+                "required": ["kind", "prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "make_music",
+            "description": (
+                "Make a new song, or an instrumental, on the home music box when the user asks for one "
+                '("make me a song about…", "write a song for…", "compose a lullaby", "make a jingle"). Write the '
+                "lyrics yourself from their idea unless they gave their own. It runs in the background, about a "
+                "minute. The song shows up in the chat inbox. Say it's on its way; never describe it as done."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style": {
+                        "type": "string",
+                        "description": (
+                            "One or two English sentences: genre, mood, tempo feel, instruments and the voice, "
+                            'e.g. "warm acoustic folk, fingerpicked guitar, soft female vocal, hopeful".'
+                        ),
+                    },
+                    "lyrics": {
+                        "type": "string",
+                        "description": (
+                            "The full lyrics, one sung line per line, in sections tagged [Verse], [Chorus], "
+                            "[Bridge], [Outro]. Short, singable lines. A 2-minute song is about two verses, the "
+                            "chorus twice and a bridge. Leave out for an instrumental."
+                        ),
+                    },
+                    "instrumental": {"type": "boolean", "description": "No vocals."},
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 240,
+                        "description": "Song length, default 120.",
+                    },
+                },
+                "required": ["style"],
+            },
+        },
+    },
 ]
 
 # Expert model tool — added dynamically when enabled
@@ -1703,6 +1844,14 @@ GRIST_TOOL_NAMES: frozenset[str] = frozenset({"spreadsheet"})
 # registered and self-gates. Not in the voice subset (a lookup takes ~1 min).
 RESEARCH_TOOL_NAMES: frozenset[str] = frozenset({"look_it_up"})
 
+# Pictures + videos (media_maker.py) — hidden unless COMFYUI_ENABLED (config.py
+# forces it off on incomplete config); the handler stays registered and self-gates.
+MEDIA_TOOL_NAMES: frozenset[str] = frozenset({"make_media"})
+
+# Songs (music_maker.py) — hidden unless MUSIC_ENABLED (config.py forces it off
+# on incomplete config); the handler stays registered and self-gates.
+MUSIC_TOOL_NAMES: frozenset[str] = frozenset({"make_music"})
+
 # Assembled tool-list cache. Rebuilt only when the HA tool cache refreshes
 # (every ~5 min) or a feature flag flips — get_all_tools/get_voice_tools are
 # called on every LLM round, including tool-continuation rounds. The cache key
@@ -1726,6 +1875,8 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "PAPERLESS_ENABLED", False),
         getattr(shared, "GRIST_ENABLED", False),
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
+        getattr(shared, "COMFYUI_ENABLED", False),
+        getattr(shared, "MUSIC_ENABLED", False),
     )
     if key != _tools_cache_key:
         static = STATIC_TOOLS
@@ -1745,6 +1896,10 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in GRIST_TOOL_NAMES]
         if not getattr(shared, "RESEARCH_HELPER_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in RESEARCH_TOOL_NAMES]
+        if not getattr(shared, "COMFYUI_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in MEDIA_TOOL_NAMES]
+        if not getattr(shared, "MUSIC_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in MUSIC_TOOL_NAMES]
         tools = [ha_tool] + static
         if shared.EXPERT_ENABLED and shared.JESS_ADVANCED:
             tools.append(_EXPERT_TOOL)
@@ -1815,6 +1970,13 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         # 27B rollback brain was not measured. ~725 chars of schema. Without
         # it, voice said "I can't look that up" 27/30 times.
         "web_search",
+        # "Make me a picture of…" is a natural spoken ask; the result lands in
+        # the chat inbox + a push, never in the reply. Hidden unless
+        # COMFYUI_ENABLED (filtered from the full list).
+        "make_media",
+        # "Make me a song about…" likewise (inbox + push). Hidden unless
+        # MUSIC_ENABLED.
+        "make_music",
     }
 )
 

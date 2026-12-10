@@ -90,7 +90,8 @@ DEFAULT_MODE_STYLES: Dict[str, str] = {
     "baseline": "soothing",
 }
 
-# announcement_type values passed to reminder_manager._announce_voice.
+# announcement_type values passed to reminder_manager._announce_voice, each
+# with a Settings row (alias types below pass too, styled as their base).
 ANNOUNCEMENT_TYPES = (
     "reminder",
     "calendar",
@@ -107,6 +108,22 @@ ANNOUNCEMENT_TYPES = (
     "manual",
     "temperature",  # GPU/system temperature warnings (jobs_monitoring)
 )
+# Types that are another type to everything but the write-tool gate: the same
+# voice style, the same speaker route (announcement_routes.route_for), the same
+# metric `type` label, and no Settings row of their own. "routine_event" is a
+# routine step or wrap-up that reads out a calendar event's title, which anyone
+# who sends an invite writes: its own type only so tool_intent treats a reply
+# to it as a reply to outside text, while a plain step stays trusted.
+ANNOUNCEMENT_TYPE_ALIASES: Dict[str, str] = {"routine_event": "routine"}
+
+
+def base_announcement_type(announcement_type: Optional[str]) -> str:
+    """The type an announcement speaks, routes and counts as ("routine_event"
+    → "routine"); any other type unchanged."""
+    kind = announcement_type or ""
+    return ANNOUNCEMENT_TYPE_ALIASES.get(kind, kind)
+
+
 # Types not listed (e.g. "unknown", "test") resolve to "auto".
 DEFAULT_ANNOUNCEMENT_STYLES: Dict[str, str] = {
     **{t: "auto" for t in ANNOUNCEMENT_TYPES},
@@ -525,4 +542,5 @@ def style_for_announcement(announcement_type: str) -> str:
     override = get_override()
     if override and override["style"] not in ACTING_PRESETS:
         return _count("override", override["style"])
-    return _count("announcement", load_defaults()["announcements"].get(announcement_type, "auto"))
+    kind = base_announcement_type(announcement_type)
+    return _count("announcement", load_defaults()["announcements"].get(kind, "auto"))

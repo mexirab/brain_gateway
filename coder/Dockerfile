@@ -83,7 +83,7 @@ RUN groupadd --gid "${CODER_UID}" coder \
 # Locked Qwen Code config (system scope beats user and workspace settings).
 # GATE_URL is rendered in at build time from CODER_GATE_ADDRESS (compose arg).
 ARG GATE_URL=http://10.213.250.2:8888/api/coder/v1
-ARG CONTEXT_WINDOW=131072
+ARG CONTEXT_WINDOW=65536
 COPY settings.json /etc/qwen-code/settings.json
 RUN sed -i -e "s#@GATE_URL@#${GATE_URL}#" -e "s#@CONTEXT_WINDOW@#${CONTEXT_WINDOW}#" /etc/qwen-code/settings.json \
     && python3 -c "import json; json.load(open('/etc/qwen-code/settings.json'))" \

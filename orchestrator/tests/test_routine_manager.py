@@ -505,3 +505,159 @@ class TestFireStepHaAction:
     async def test_ha_exception_is_swallowed(self, ha):
         ha.call_service.side_effect = RuntimeError("HA down")
         await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))  # no raise
+
+
+# ---------------------------------------------------------------------------
+# Announcement types: routine vs routine_event (the write-tool gate)
+# ---------------------------------------------------------------------------
+
+TITLE = "Invite title zq-7731"  # stands in for an event title anyone can send
+
+
+def _announced(mock_voice):
+    """(text, announcement_type) of every _announce_voice call so far."""
+    return [(c.args[0], c.kwargs["announcement_type"]) for c in mock_voice.await_args_list]
+
+
+class TestAnnouncementType:
+    """A routine announcement that reads out a calendar event's title, and
+    everything the same session says after it, is ``routine_event``
+    (tool_intent judges a reply to it); every other one is ``routine`` (an
+    "okay" after it runs)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_selfcare_bridge(self):
+        with (
+            patch("orchestrator.selfcare_manager.mark_selfcare_from_routine_step"),
+            patch.object(routine_manager, "_record_routine_progress"),
+        ):
+            yield
+
+    @pytest.mark.parametrize(
+        "buffer,kind",
+        [((None, None), "routine"), ((120, TITLE), "routine"), ((30, TITLE), "routine_event")],
+        ids=["no-event", "event-not-late", "running-late"],
+    )
+    async def test_first_step(self, rm, mock_voice, buffer, kind):
+        rm._get_calendar_buffer.return_value = buffer
+        await rm.start_routine("morning")
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind
+        assert (TITLE in text) == (kind == "routine_event")
+
+    @pytest.mark.parametrize(
+        "buffer,kind", [((None, None), "routine"), ((90, TITLE), "routine_event")], ids=["no-event", "event-ahead"]
+    )
+    async def test_middle_step(self, rm, mock_voice, buffer, kind):
+        await rm.start_routine("morning")
+        rm._get_calendar_buffer.return_value = buffer
+        mock_voice.reset_mock()
+        result = await rm.advance_step("done")  # meds → shower
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind and text == result
+        assert (TITLE in text) == (kind == "routine_event")
+
+    async def test_last_step_never_names_the_event(self, rm, mock_voice):
+        await rm.start_routine("morning")
+        await rm.advance_step("done")  # → shower
+        rm._get_calendar_buffer.return_value = (20, TITLE)
+        mock_voice.reset_mock()
+        await rm.advance_step("done")  # → breakfast (last)
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == "routine" and TITLE not in text
+
+    @pytest.mark.parametrize(
+        "summary,kind",
+        [(f"{TITLE} at 9:00 AM.", "routine_event"), ("Clear schedule ahead.", "routine"), ("", "routine")],
+        ids=["events", "clear", "unavailable"],
+    )
+    async def test_wrap_up(self, rm, mock_voice, summary, kind):
+        await rm.start_routine("evening")  # one step
+        mock_voice.reset_mock()
+        with patch.object(rm, "_get_calendar_summary_text", new_callable=AsyncMock, return_value=summary):
+            await rm.advance_step("done")
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind and summary in text
+        if not summary:
+            assert TITLE not in text and rm._CLEAR_SCHEDULE not in text
+
+    async def test_nudge_pause_resume_and_stop_are_plain(self, rm, mock_voice, monkeypatch):
+        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
+        await rm.start_routine("morning")
+        mock_voice.reset_mock()
+        await rm._deliver_nudge()
+        await rm.advance_step("pause")
+        await rm.advance_step("resume")
+        await rm.advance_step("stop")
+        announced = _announced(mock_voice)
+        assert len(announced) == 4
+        assert all(kind == "routine" and TITLE not in text for text, kind in announced)
+
+    async def test_after_naming_an_event_the_session_stays_routine_event(self, rm, mock_voice, monkeypatch):
+        """The title stays in the chat history the model reads: an "okay" to a
+        later plain step in the same session must still be judged. The next
+        session starts plain again."""
+        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
+        await rm.start_routine("morning")  # plain first step
+        rm._get_calendar_buffer.return_value = (90, TITLE)
+        await rm.advance_step("done")  # → shower, names the event
+        rm._get_calendar_buffer.return_value = (None, None)
+        await rm._deliver_nudge()
+        await rm.advance_step("pause")
+        await rm.advance_step("resume")
+        await rm.advance_step("done")  # → breakfast (last)
+        with patch.object(rm, "_get_calendar_summary_text", new_callable=AsyncMock, return_value=rm._CLEAR_SCHEDULE):
+            await rm.advance_step("done")  # wrap-up
+        kinds = [kind for _, kind in _announced(mock_voice)]
+        assert kinds == ["routine"] + ["routine_event"] * 6
+        assert sum(TITLE in text for text, _ in _announced(mock_voice)) == 1
+
+        mock_voice.reset_mock()
+        await rm.start_routine("evening")
+        await rm.advance_step("stop")
+        assert [kind for _, kind in _announced(mock_voice)] == ["routine", "routine"]
+
+    async def test_a_late_start_makes_the_whole_session_routine_event(self, rm, mock_voice):
+        rm._get_calendar_buffer.return_value = (30, TITLE)
+        await rm.start_routine("morning")
+        rm._get_calendar_buffer.return_value = (None, None)
+        await rm.advance_step("done")
+        await rm.advance_step("stop")
+        assert [kind for _, kind in _announced(mock_voice)] == ["routine_event"] * 3
+
+    @pytest.mark.parametrize("first", [False, True], ids=["middle", "first"])
+    def test_the_event_version_never_contains_the_plain_one(self, rm, first):
+        """The gate ties a chat turn to every recent announcement that
+        contains its text: a plain step must not be part of an earlier event
+        version of the same step, or it would count as outside text."""
+        from orchestrator import ha_intent
+
+        step = RoutineStep(id="shower", label="Shower")
+        kwargs = {"step": step, "is_first": first, "is_last": False, "steps_remaining": 2}
+        plain, _ = rm._build_step_announcement(buffer_minutes=None, next_event_title=None, is_late=False, **kwargs)
+        event, _ = rm._build_step_announcement(buffer_minutes=20, next_event_title=TITLE, is_late=True, **kwargs)
+        index = ha_intent.announcement_index([{"text": event, "announcement_type": "routine_event"}])
+        assert ha_intent.matching_announcement_types(plain, index) == set()
+
+
+def test_routine_event_counts_as_routine_and_is_stored_as_itself(tmp_db):
+    """The DB row keeps the exact type (the gate reads it); the metrics count
+    it with the routine announcements and never grow a routine_event series."""
+    from orchestrator import reminder_manager, state_store
+    from orchestrator.metrics import ANNOUNCE_FALLBACK_TOTAL, ANNOUNCE_SUPPRESSED_TOTAL, TTS_ANNOUNCEMENTS_TOTAL
+
+    sent = {"type": "routine", "speaker": "media_player.x", "success": "true"}
+    before = metric_value(TTS_ANNOUNCEMENTS_TOTAL, **sent)
+    suppressed = metric_value(ANNOUNCE_SUPPRESSED_TOTAL, type="routine", reason="dnd_active")
+    fell_back = metric_value(ANNOUNCE_FALLBACK_TOTAL, type="routine")
+
+    reminder_manager._record_announcement("Got it. Next: stretch.", "routine_event", "media_player.x", True, None, 5)
+    reminder_manager._count_suppressed("routine_event", "dnd_active")
+    reminder_manager._count_fallback("routine_event")
+
+    assert metric_value(TTS_ANNOUNCEMENTS_TOTAL, **sent) == before + 1
+    assert metric_value(ANNOUNCE_SUPPRESSED_TOTAL, type="routine", reason="dnd_active") == suppressed + 1
+    assert metric_value(ANNOUNCE_FALLBACK_TOTAL, type="routine") == fell_back + 1
+    for metric in (TTS_ANNOUNCEMENTS_TOTAL, ANNOUNCE_SUPPRESSED_TOTAL, ANNOUNCE_FALLBACK_TOTAL):
+        assert metric_value(metric, type="routine_event") == 0
+    assert [r["announcement_type"] for r in state_store.get_announcement_history(limit=5)] == ["routine_event"]

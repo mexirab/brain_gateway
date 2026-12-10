@@ -63,7 +63,10 @@ everything risky. Known limits:
 - the memory / RAG context in the system prompt is auto-learned text too, but
   doesn't make a turn strict (it is there on every turn — strict always would
   refuse a bare "lights off"); a planted memory still needs the user's own
-  words to show device intent;
+  words to show device intent. The same goes for an announcement the user is
+  replying to: it makes the other write tools strict (``tool_intent``'s
+  ``announcement`` trigger) but not this gate, where a yes to it never counts
+  anyway;
 - the yes path needs the client to send the previous assistant turn (the
   dashboard and Telegram do), and trusts the model's own closing question:
   content the model rephrases into its last sentence (a calendar title read
@@ -83,7 +86,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, List, Optional, Set
+from typing import Any, List, Optional, Set, Tuple
 
 from orchestrator.ha_guard import HA_ALLOWED_SERVICES, HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
 from orchestrator.metrics import HA_INTENT_DECISION, HA_UNREQUESTED_BLOCKED
@@ -128,6 +131,8 @@ TRUSTED_RESULT_TOOLS = frozenset(
         "generate_workout",
         "workout_setup",
         "modify_workout",
+        "make_media",  # fixed text built in code; the picture comes later
+        "make_music",  # fixed text built in code; the song comes later
     }
 )
 
@@ -298,6 +303,8 @@ _QUOTED_RES = (
 # The dashboard resends spoken announcements as assistant turns, labelled
 # "[Jess announced - calendar]: …" (frontend lib/chat-history.ts).
 _ANNOUNCEMENT_LABEL_RE = re.compile(r"^\s*\[[^\]\n]{0,60}\bannounced\b[^\]\n]{0,60}\]", re.IGNORECASE)
+# The type in that label: "[Jess announced - calendar]" → "calendar".
+_ANNOUNCEMENT_TYPE_RE = re.compile(r"^\s*\[[^\]\n]{0,60}\bannounced\s*-\s*([a-z_]{1,40})\s*\]", re.IGNORECASE)
 _ANNOUNCEMENT_HISTORY_ROWS = 50
 _ANNOUNCEMENT_MIN_CHARS = 12
 
@@ -463,37 +470,128 @@ def _is_affirmative(text: str) -> bool:
     return bool(words) and not _NEGATION_RE.search(words) and bool(_AFFIRMATIVE_RE.match(words))
 
 
+# Public text helpers, shared with the write-tool gate (``tool_intent``). That
+# module only reads text with them; it never calls Home Assistant.
+
+
+def lower_text(text: str) -> str:
+    """NFKC-normalised, lowercased, straight apostrophes, first ``_MAX_CHARS``."""
+    return _lower(text)
+
+
+def strip_howto(lowered: str) -> str:
+    """Drop how-to clauses ("how do I …", "tips for …") from lowered text."""
+    return _HOWTO_CLAUSE_RE.sub(" ", lowered)
+
+
+def word_string(text: str) -> str:
+    """Lowercase alphanumeric words joined by single spaces ("don't" → "don t")."""
+    return _words(text)
+
+
+def is_affirmative(text: str) -> bool:
+    """The whole message is a yes ("yes", "ok", "go ahead") with no negation."""
+    return _is_affirmative(text)
+
+
+def has_negation(text: str) -> bool:
+    """A no, not, don't, wait, cancel, later … anywhere in the text. Read on
+    the lowered text too: the word string turns "don't" into "don t"."""
+    return bool(_NEGATION_RE.search(_words(text)) or _NEGATION_RE.search(_lower(text)))
+
+
 def _is_announcement(text: str) -> bool:
     """An announcement resent as an assistant turn: labelled by the
     dashboard, or matching a recent spoken announcement. Fails towards True
     (no yes-path) if the history can't be read."""
     if _ANNOUNCEMENT_LABEL_RE.match(text):
         return True
-    from orchestrator import state_store
-
     try:
-        rows = state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+        rows = recent_announcements()
     except Exception:  # noqa: BLE001
         logger.warning("[HA-INTENT] Announcement history unreadable — not treating the reply as a yes")
         return True
+    return bool(matching_announcement_types(text, announcement_index(rows)))
+
+
+def _said_in_announcement(said: str, announced: str, min_part_chars: int = _ANNOUNCEMENT_MIN_CHARS) -> bool:
+    """``said`` holds the announcement, or is part of it (both word strings);
+    texts shorter than ``_ANNOUNCEMENT_MIN_CHARS`` never match, and ``said``
+    counts as a part only from ``min_part_chars`` on."""
+    return len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
+        announced in said or (len(said) >= max(min_part_chars, _ANNOUNCEMENT_MIN_CHARS) and said in announced)
+    )
+
+
+def announcement_label_type(text: str) -> Optional[str]:
+    """The type in the dashboard's announcement label ("[Jess announced -
+    calendar]: …" → "calendar"), "" for a label without a readable type, None
+    when the text carries no label."""
+    if not _ANNOUNCEMENT_LABEL_RE.match(text or ""):
+        return None
+    m = _ANNOUNCEMENT_TYPE_RE.match(text)
+    return m.group(1).lower() if m else ""
+
+
+def recent_announcements() -> List[dict]:
+    """The announcement history rows both gates match against (the last
+    ``_ANNOUNCEMENT_HISTORY_ROWS``). Raises when the history can't be read."""
+    from orchestrator import state_store
+
+    return state_store.get_announcement_history(limit=_ANNOUNCEMENT_HISTORY_ROWS)
+
+
+def announcement_index(rows: List[dict]) -> List[Tuple[str, str]]:
+    """History rows as (word string of the text, recorded type — "" when
+    missing), worked out once for matching several turns. Keeps the rows'
+    order: newest first, as ``recent_announcements`` returns them."""
+    return [(_words(str(row.get("text") or "")), str(row.get("announcement_type") or "")) for row in rows]
+
+
+def matching_announcement_types(
+    text: str, index: List[Tuple[str, str]], min_part_chars: int = _ANNOUNCEMENT_MIN_CHARS
+) -> Set[str]:
+    """The recorded type of every announcement in ``index`` that ``text``
+    matches (the matching ``closing_sentences`` uses; ``min_part_chars``:
+    see ``_said_in_announcement``). Text whose words are exactly an
+    announcement's (after the dashboard's label) takes only the newest
+    identical row's type: the same words said again carry nothing new (a
+    routine step spoken in a later session, after an earlier session typed the
+    same words ``routine_event``), and the newest is the one being replied to.
+    Text that holds an announcement among other words, or is part of one,
+    takes every such row's type, so a row never hides one with other words."""
     said = _words(text)
-    for row in rows:
-        announced = _words(str(row.get("text") or ""))
-        if len(announced) >= _ANNOUNCEMENT_MIN_CHARS and (
-            announced in said or (len(said) >= _ANNOUNCEMENT_MIN_CHARS and said in announced)
-        ):
-            return True
-    return False
+    label = _ANNOUNCEMENT_LABEL_RE.match(text or "")
+    whole = _words(text[label.end() :]) if label else said
+    kinds: Set[str] = set()
+    identical_seen = False
+    for announced, kind in index:
+        if announced == whole:
+            if not identical_seen and len(announced) >= _ANNOUNCEMENT_MIN_CHARS:
+                kinds.add(kind)
+            identical_seen = True
+        elif _said_in_announcement(said, announced, min_part_chars):
+            kinds.add(kind)
+    return kinds
 
 
-def _asks_about_device(assistant_text: str) -> bool:
-    """The assistant's message ENDS with its own question or offer about a
-    device: a control verb ("want me to turn it off?"), an action verb
-    governing a device word or name ("want me to resume playback?"), or a
-    device word with on/off ("want the lights off?"). Read from the end, with
-    quoted spans, readout lines and how-to clauses removed."""
+def strip_announcement_label(text: str) -> str:
+    """The text after the dashboard's announcement label ("[Jess announced -
+    reminder]: Take your meds" → "Take your meds"); the text unchanged when it
+    carries none."""
+    m = _ANNOUNCEMENT_LABEL_RE.match(text or "")
+    if not m:
+        return text or ""
+    return re.sub(r"^\s*:\s*", "", text[m.end() :])
+
+
+def closing_sentences(assistant_text: str) -> List[str]:
+    """The assistant message's own sentences, lowercased, when it ENDS with
+    its own question or offer (the last item); [] otherwise. Read from the
+    end, with quoted spans, readout lines and how-to clauses removed, closing
+    pleasantries skipped; a spoken announcement is never Jess asking."""
     if not assistant_text or not assistant_text.strip() or _is_announcement(assistant_text):
-        return False
+        return []
     text = _lower(assistant_text[-_MAX_CHARS:])
     text = _LIST_LINE_RE.sub(" ", text)
     for quoted in _QUOTED_RES:
@@ -504,10 +602,22 @@ def _asks_about_device(assistant_text: str) -> bool:
     while sentences and (not re.search(r"[a-z]", sentences[-1]) or _PLEASANTRY_RE.match(sentences[-1])):
         sentences.pop()
     if not sentences:
-        return False
+        return []
     ask = sentences[-1]
     if not (ask.rstrip("\"')]*_ ").endswith("?") or _OFFER_RE.search(ask)):
+        return []
+    return sentences
+
+
+def _asks_about_device(assistant_text: str) -> bool:
+    """The assistant's message ENDS with its own question or offer about a
+    device: a control verb ("want me to turn it off?"), an action verb
+    governing a device word or name ("want me to resume playback?"), or a
+    device word with on/off ("want the lights off?")."""
+    sentences = closing_sentences(assistant_text)
+    if not sentences:
         return False
+    ask = sentences[-1]
     if any(r.search(ask) for r in _VERB_RES) or _NOUN_ONOFF_RE.search(ask):
         return True
     words = _words(ask)

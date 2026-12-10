@@ -11,6 +11,7 @@ import {
 import { api } from '@/lib/api';
 import { Card, ErrorState, Skeleton } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
+import { baseAnnouncementType } from '@/lib/announcement-types';
 import { useAnnouncementsPage } from '@/lib/hooks';
 import type { AnnouncementEntry } from '@/lib/types';
 
@@ -114,10 +115,11 @@ export default function AnnouncementsPage() {
     }
   };
 
-  // Get unique types for filter buttons
-  const types = Array.from(new Set(history.map((a) => a.announcement_type))).sort();
+  // Unique types for the filter buttons, by display type: a routine_event
+  // step (one that named a calendar event) files under "routine".
+  const types = Array.from(new Set(history.map((a) => baseAnnouncementType(a.announcement_type)))).sort();
   const filtered = filter
-    ? history.filter((a) => a.announcement_type === filter)
+    ? history.filter((a) => baseAnnouncementType(a.announcement_type) === filter)
     : history;
 
   // Group by date
@@ -260,12 +262,13 @@ export default function AnnouncementsPage() {
 
                     {/* Type badge */}
                     <span
+                      title={a.announcement_type}
                       className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${
-                        TYPE_BG[a.announcement_type] ||
+                        TYPE_BG[baseAnnouncementType(a.announcement_type)] ||
                         'bg-surface-overlay/50 border-line'
-                      } ${TYPE_COLORS[a.announcement_type] || 'text-content-secondary'} border`}
+                      } ${TYPE_COLORS[baseAnnouncementType(a.announcement_type)] || 'text-content-secondary'} border`}
                     >
-                      {a.announcement_type}
+                      {baseAnnouncementType(a.announcement_type)}
                     </span>
 
                     {/* Text */}

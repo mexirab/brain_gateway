@@ -14,6 +14,8 @@ The guiding principle: **if it requires opening an app, I won't do it.** Everyth
 - **Qwen3.8 brain** shipped 2026-09-28: `RadixArk/Qwen3.8-27B-NVFP4` on vLLM 0.27.1 (5090, 131K context, MTP, ~111 tok/s — 2× Qwen3.6), and it now serves vision too (Saturn Qwen3-VL-8B out of the runtime path). See CHANGELOG.
 - **llama.cpp brain** shipped 2026-10-02: DavidAU Qwen3.8-27B TURBO Fable Q6_K MTP GGUF on llama.cpp (`llama-server-primary.service`, sandboxed, 131K ctx, MTP, 106–122 tok/s, ~4 s warm start, llama.cpp `/metrics` scraped) replaced the vLLM NVFP4 unit, which stays on disk as an older rollback. See CHANGELOG.
 - **Qwen3.8-Flash-Next brain** shipped 2026-10-24: 125B MoE (~6B active) Unsloth UD-Q3_K_XL MTP GGUF on llama.cpp, split across the 5090 + PRO 5000 (64K ctx at launch, 262K since the TTS moved to a Jupiter RTX 5080; ~135–180 tok/s, ~0.5 s warm TTFT, 27 s cold load; A/B 66/66 vs 64/66). Needs `VOICE_THINKING_ENABLED=true` (PR #141). The 27B unit is the rollback; Qwen3-TTS rollback disabled to make room on GPU1. See CHANGELOG + `docs/internal/FLASH_NEXT_TRIAL.md`.
+- **Qwen4-35B-A3B brain** shipped 2026-12-04: the uncensored (abliterated) build, Q8_0 GGUF converted on Helios, llama.cpp v1.1.1, same two-GPU split and 262K context. Jess-level A/B: same tool quality and restraint as Flash-Next, turns about twice as fast. Needed `llm_backend.thinking_off_kwargs()` first. Flash-Next is the rollback. See CHANGELOG + `docs/internal/QWEN4_TRIAL.md`.
+- **Qwen4-35B-A3B-Unbound brain** shipped 2026-12-08: nokeep's full finetune, Q4_K_M GGUF on the RTX 5090 alone at 64K context, so the RTX PRO 5000 is free for picture/video work (ComfyUI for `make_media` moved there from Saturn's 3090: `tts/comfyui-helios.service`). Smoke-tested only, no Jess A/B (owner's call). The Qwen4 Q8 unit is the rollback. See CHANGELOG + `docs/internal/QWEN4_UNBOUND.md`.
 - **`code_agent` removed** 2026-10-21: the tool (shell + file writes + git commits on a local coder model) is gone; its Qwen3-Coder-Next model was retired 2026-10-16. Self-troubleshooting is the read-only self-audit / self-investigator. See CHANGELOG.
 
 The list below is ordered by tier, and within each tier roughly by priority.
@@ -72,8 +74,9 @@ Shipped (behind `WORKOUTS_ENABLED`): weekly program (goal + days/week + session 
 
 Phase 2 ✅ BUILT (2026-10-10, same branch): progression + deloads — per-exercise progressive overload from logged history (weight up / hold / stall deload / comeback, rep progression for bodyweight + capped gear), sticky program-day lifts per training block, deload weeks every N trained weeks (default 6, configurable/off).
 
+Phase 3 ✅ BUILT (2026-12-03): bodyweight days need no weight, timed sets (plank, wall sit, cardio moves in seconds, with their own progression), a cardio warm-up at home/bodyweight locations, the user's own exercises (machines, variations), rest timer between sets + hold stopwatch on `/workouts`.
+
 Later phases ⬜:
-- Rest timer
 - Supersets
 - Workout calorie estimate
 - e1RM trends
@@ -87,7 +90,7 @@ Later phases ⬜:
 |------|-----|--------|
 | **Real streaming** | ~~Faked~~ ✅ BUILT (July 2026): every model round streams from vLLM; gate-safe tokens relay through SSE while the tool loop runs (`unified_loop.StreamGate` suppresses think/XML-tool-call blocks, tool_calls assemble from deltas, buffered fallback per round). `REAL_STREAMING_ENABLED` kill switch; `bgw_chat_ttft_seconds` histogram. HA Assist/Telegram (`stream=false`) unchanged. | ✅ |
 | **`/api/announce` honesty** | Returns `ok: true` even when every speaker fails (only 500s if the call raises) — dashboard looks successful during an HA outage. Small fix, real honesty. | ⬜ |
-| **`.claude/agents/*.md` refresh** | Still describe the removed v6 Nemotron architecture and will mislead the review agents CLAUDE.md invokes; `prod-support.md` also references the deleted Deep-Dive dashboard. | ⬜ |
+| **`.claude/agents/*.md` refresh** | Done 2026-11-26: stale hosts/paths/dashboards fixed; `unit-test` and `docs-updater` became skills, the logging rules moved to the `observability-rules` skill. | ✅ |
 | **Grafana Alertmanager datasource** | The loose thread from the dashboard consolidation — alerts don't render in the single pane yet. | ⬜ |
 | **Pin env/time-coupled tests** | `test_selfcare_manager::TestMealCheck` (wall clock), `test_config` defaults (host env), `test_ntfy_feedback` `disabled_returns_404` (assumes `PUSHOVER_ENABLED` off) — green today, flake risk. | ⬜ |
 | **Reconcile `homelab-infra.json` dashgen drift** | Confirmed 2026-07-05 while regenerating Grafana JSON for #46: running `dashgen/build.py` drops ~440 lines of stale hand-edits (`mappings: []` / `values: true`) — the committed JSON is out of sync with its builder. Reverted out of #46 to keep scope clean; reconcile task spawned separately. | 🔶 task spawned |
@@ -117,11 +120,11 @@ Vision already works through the Qwen3.8 brain on Helios (meal-photo calories + 
 | Item | Why |
 |------|-----|
 | Speaker for the record player | Frees the Google Max aux input — the root cause of `all_speakers` HTTP 500s and TTS group failures |
-| ATOM Echo #2 (bedroom), #3 (kitchen) | Whole-house wake word. The bridge supports several devices since 2026-11-12 (`VOICE_SATELLITE_DEVICES`, duplicate-wake rule D11); left: buy + flash the devices, measure each room's levels, add them (`docs/VOICE_AND_TTS.md` → Voice satellite → Add a device) |
+| ATOM Echo #2 (bedroom), #3 (kitchen) | Whole-house wake word. The bridge supports several devices since 2026-11-12 (`VOICE_SATELLITE_DEVICES`, duplicate-wake rule D11); left: buy + flash the devices, measure each room's levels, add them (`docs/VOICE_AND_TTS.md` → Voice satellite → Add a device). A room with a TV: voice match (D14, built 2026-11-25) turns its false wakes away; enroll on that room's device |
 
 ### ~~262K context~~ ✅ DONE on llama.cpp (vLLM path moot)
 
-Partly delivered: the Qwen3.8 cutover (2026-09-28) took live context from 16K to 131K on the 5090 (fp8 KV + MTP). The model's full 262K needs 4-bit KV, which needs unmerged vLLM PR #40914, and TurboQuant KV + speculative decoding currently corrupts output on stock vLLM (issue #53180). Revisit when both land and a use case actually needs >131K context. Delivered on llama.cpp: the live brain (Qwen3.8-Flash-Next, two GPUs) ran at 64K from 2026-10-24 while the TTS shared GPU1, and runs the full 262K since the TTS moved to one of Jupiter's RTX 5080s (q8_0 KV; measured 2026-11-11, header of `tts/llama-server-primary.service`). Open: a size budget for client chat history, since a cold 200K-token prompt prefills in ~140 s, past the unified loop's 120 s per-round timeout.
+Partly delivered: the Qwen3.8 cutover (2026-09-28) took live context from 16K to 131K on the 5090 (fp8 KV + MTP). The model's full 262K needs 4-bit KV, which needs unmerged vLLM PR #40914, and TurboQuant KV + speculative decoding currently corrupts output on stock vLLM (issue #53180). Revisit when both land and a use case actually needs >131K context. Delivered on llama.cpp: the live brain (Qwen3.8-Flash-Next, two GPUs) ran at 64K from 2026-10-24 while the TTS shared GPU1, and runs the full 262K since the TTS moved to one of Jupiter's RTX 5080s (q8_0 KV; measured 2026-11-11, header of `tts/llama-server-primary.service`). Since 2026-12-08 the live brain runs at 64K on the RTX 5090 alone (journal: chat turns never needed more); the 262K units stay as rollbacks. Open: a size budget for client chat history (past 64K, llama-server refuses the prompt).
 
 ## Dropped / superseded
 

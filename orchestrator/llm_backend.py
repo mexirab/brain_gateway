@@ -40,6 +40,29 @@ _VLLM_ONLY_KEYS = frozenset(
 )
 
 
+def thinking_off_kwargs() -> Dict[str, Any]:
+    """The ``chat_template_kwargs`` that turn the brain's reasoning pass off.
+
+    Every thinking-off call uses this (voice with VOICE_THINKING_ENABLED off,
+    photo analysis, the meal planner). Both keys on purpose: the llama.cpp
+    units set a server default (``--chat-template-kwargs
+    '{"reasoning_effort":"low"}'``) and llama-server merges a request's
+    kwargs over it, so ``{"enable_thinking": false}`` alone reaches the
+    template as enable_thinking=false + reasoning_effort=low. The Qwen3.8
+    templates (Flash-Next, the 27B and vLLM rollbacks) render that pair and
+    this one to the same prompt; Qwen4-35B-A3B's template raises on it
+    ("Conflicting thinking settings") and llama-server answers HTTP 500.
+    Checked 2026-12-04 by rendering each brain's own template.
+
+    To turn thinking back on, drop the whole ``chat_template_kwargs`` key
+    (the empty-reply retry does): never remove one key, because the Qwen3.8
+    templates raise on reasoning_effort=off with thinking on.
+
+    A fresh dict per call, so a caller can't change it for the others.
+    """
+    return {"enable_thinking": False, "reasoning_effort": "off"}
+
+
 def _warn_ignored_kwargs(backend_name: str, ignored: Dict[str, Any]) -> None:
     """One warning per unexpected-kwarg call — accepted for compatibility."""
     if ignored:

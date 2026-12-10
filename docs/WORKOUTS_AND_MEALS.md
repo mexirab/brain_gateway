@@ -1,6 +1,6 @@
 # Workouts & Meals
 
-Gym workout generator (weekly program + per-location equipment) and calorie-only meal logging with optional photo-based estimation.
+Gym workout generator (weekly program + per-location equipment, bodyweight and timed sets, a cardio warm-up at home, the user's own exercises, rest between sets) and calorie-only meal logging with optional photo-based estimation.
 
 Both features are gated: `WORKOUTS_ENABLED` / `MEALS_ENABLED` (default `false` — tools hidden, `/api/workouts/*` / `/api/meals/*` 404, dashboard links + the Settings → Workouts tab hidden). To turn workouts on: set `WORKOUTS_ENABLED=true` in `.env`, then `docker compose up -d --force-recreate orchestrator`. See `docs/ENV_VARS.md`.
 
@@ -61,6 +61,47 @@ Deterministic progressive overload per exercise (`workout_manager._plan_target`)
 | At the location's gear ceiling (dumbbell max / heaviest bell) | +1 rep vs the last session done at that ceiling (same reps if that one was missed); first time capped → scheme +2 reps. `progression="capped"` |
 
 A session that was capped at a place whose gear tops out lower than today's (home dumbbells vs a gym rack) is not used as the reference.
+
+**Timed sets** (`measure = "seconds"`: Plank, Side Plank, Hollow Body Hold, Wall Sit and the cardio moves; `workout_manager._timed_target`). No weight; sets = the goal's isolation sets. A session's "held" time is its Nth-best good set, N = planned sets.
+
+| Last session | Next target | `progression` |
+|--------------|-------------|---------------|
+| No history | 30 s | `new` |
+| Every planned set held for the target | max(target, held) + 5 s | `up` |
+| A set short or skipped | Same target, note "hold every set for the full time to move up" | `hold` |
+| Only unplanned logs | The time held (shortest set) | `hold` |
+| ≥21 days since last done | Held − 15 s (min 10 s, never above what was held) | `comeback` |
+| At the cap (120 s holds, 60 s cardio) | Stays at the cap, note "try a harder variation" | `capped` |
+| Deload week | Sets × 0.6 (min 2), ~85% of the time | `deload_week` |
+
+Times are rounded to 5 s. A timed exercise logged with reps only is ignored by its progression (the chat tool refuses it and asks for seconds). A Plank logged in reps before timed sets existed (2026-12) is ignored too, so it restarts at 30 s.
+
+### Rest between sets
+
+Every planned exercise carries `rest_seconds` (`workout_manager.rest_seconds_for`), stored on its planned sets:
+
+| Exercise | Rest |
+|----------|------|
+| Cardio move (`conditioning`) | 30 s |
+| Other timed hold | 45 s |
+| Isolation | 45 s (60 s on a strength program) |
+| Bodyweight compound | 60 s |
+| Loaded compound | 90 s (120 s on a strength program) |
+
+Shown in the `generate_workout` text ("rest 90 s"), under each exercise on `/workouts`, and used by the dashboard rest timer.
+
+### Cardio warm-up
+
+At a location with no gym gear (none of barbell, squat_rack, trap_bar, cable, machines, leg_press: a home or bodyweight-only spot), the plan opens with 2 `conditioning` moves (Jumping Jacks, High Knees, Butt Kicks, Mountain Climbers, Squat Jumps, Burpees), timed, 30 s rest. Reasoning adds "Starts with 2 cardio moves to get your heart rate up." They are on top of the session's exercise count (~6 extra minutes) and stick to the program day like the other lifts. No location or a gym → no warm-up.
+
+### Your own exercises
+
+A machine or variation the built-in list lacks, saved from the dashboard ("+ Create your own…" in Add exercise), `POST /api/workouts/exercises`, or `workout_setup action=add_exercise`. Fields: name, main muscle (12 muscles + `cardio`), equipment (`bodyweight|dumbbell|barbell|kettlebell|cable|machine`, which also decides which locations offer it), measure (reps or seconds). `is_compound` defaults from the muscle (chest/back/quads/hamstrings/glutes with reps).
+
+- Stored in `exercises` with `is_custom = 1` and `movement_pattern = "custom"`: **the planner never picks one by itself** (no slot asks for that pattern). Add it to a plan by name (`modify_workout` / Add exercise); from then on its sets progress like any other.
+- Names (`workout_setup.valid_exercise_name`): ≤60 chars, letters/digits in one script, spaces and `- ' ( ) . , / & +`; NFKC-normalized ("Ｐｌａｎｋ" = "Plank"), blank-looking fillers removed, no Latin mixed with Cyrillic/Greek look-alikes. Unique ignoring case against built-ins and other own exercises; at most 200. The same rule applies to the exercise name of every logged set (route and chat).
+- Delete: trash icon next to the picker, or `DELETE /api/workouts/exercises?name=`; built-ins can't be deleted. Logged sets keep the name.
+- Create/delete are audited (`config_changes`, panel `workouts`) and log only equipment/measure; plan and log lines say "custom" instead of the name.
 
 Each planned exercise carries `progression` (`new|up|reps|hold|stall_deload|comeback|capped|deload_week`) and a short `note` ("+5 lb from last time", "same as last time — finish every set to move up"; none for `new`). The note is stored on set 1 in `workout_sets.notes` and surfaces as `exercises[].note` in `GET /api/workouts/today` / `workout_status`, under the exercise name on `/workouts`, and in the `generate_workout` tool text. Added exercises (`modify_workout`) get the same targeting.
 
@@ -126,12 +167,12 @@ Limits: ≤20 locations, names ≤60 chars, unique case-insensitively, control/i
 2. **Pass 2** — still-empty slots try `_PATTERN_FALLBACK` (e.g. vertical pull ↔ row, squat ↔ lunge, core ↔ carry; hinge and isolation have none). At a location this adds a note ("No vertical pull option here — used a row instead."); a slot with nothing adds "Skipped … — nothing for it here."
 - Isolation slots on a focused day (Upper/Lower/Push/Pull/Legs) only pick exercises whose primary muscle is in that day's focus.
 - Selection prefers the freshest muscles (recent-set bias), avoids repeating a primary muscle, random within the best bucket.
-- `FALLBACK_VARIANTS` (floor press / floor pullover / floor skull crusher variants) are only picked when nothing else fits the slot, so a full gym never gets them.
+- `FALLBACK_VARIANTS` (floor press / floor pullover / floor skull crusher variants, plus the bodyweight variations Wide / Diamond / Pike Push-Up, Single-Leg Glute Bridge, Superman, Wall Sit) are only picked when nothing else fits the slot, so a full gym never gets them. Among them a loaded one wins where the gear exists (dumbbells, no bench: Dumbbell Floor Press before Diamond Push-Up).
 - Nothing fits at all → `{ok: false}` "Add equipment to that location first" (`result="no_exercises"`).
 
 ### Exercise catalog
 
-~72 exercises in `exercises_seed.py`. Movement patterns: `squat`, `hinge`, `lunge`, `push_horizontal`, `push_vertical`, `pull_horizontal`, `pull_vertical`, `core`, `carry`, `isolation`. `requires` is derived from `equipment` (`dumbbell` → `dumbbells`, `machine` → `machines`, `bodyweight` → none, …) unless spelled out (bench, rack, bar).
+~86 exercises in `exercises_seed.py`. Movement patterns: `squat`, `hinge`, `lunge`, `push_horizontal`, `push_vertical`, `pull_horizontal`, `pull_vertical`, `core`, `carry`, `isolation`, `conditioning` (cardio moves, primary muscle `cardio`); own exercises use `custom`. `measure` is `reps` or `seconds` (10 timed: Plank, Side Plank, Hollow Body Hold, Wall Sit + the 6 cardio moves). `requires` is derived from `equipment` (`dumbbell` → `dumbbells`, `machine` → `machines`, `bodyweight` → none, …) unless spelled out (bench, rack, bar).
 
 **The seed is an UPSERT and the only writer** — catalog fixes reach existing DBs, and manual edits to the `exercises` table are reverted at the next startup. Unchanged rows are skipped. First startup after the program-builder deploy logs (expected):
 
@@ -140,12 +181,15 @@ Limits: ≤20 locations, names ≤60 chars, unique case-insensitively, control/i
 
 Rolling back to `main` with the new columns present is safe (verified).
 
+First startup after the timed-sets deploy (2026-12) logs 5 × `[STATE] Migrated …: added …` (`exercises.measure`, `exercises.is_custom`, `workout_sets.target_seconds`, `workout_sets.seconds`, `workout_sets.rest_seconds`) and `Exercise catalog: 15 rows inserted or updated` (14 new + Plank → seconds). Rolling back with these columns present is safe (verified on a copy of the live schema).
+
 ### Tool behavior
 
-- `generate_workout` (`location` optional) returns the full plan text (location, program day, reasoning incl. deload week, per-exercise sets×reps @ weight + progression note) so the model keeps it in context for follow-ups. The description tells the model NOT to read the plan aloud — the user is at the gym.
-- `workout_setup` — view/change the program and locations (`get`, `set_program`, `clear_program`, `add_location`, `update_location`, `remove_location`). `set_program` takes optional `deload_every_weeks`; its reply states the cadence; `get` includes `deload_every_weeks` + `next_is_deload`. Schema: `TECHNICAL_REFERENCE.md` → workout_setup.
-- `modify_workout` — validates adds BEFORE removing: catalog misses, duplicates already in today's plan, and exercises needing gear the workout's location lacks come back in `skipped_exercises` (`reason` + up to 2 same-pattern `alternatives`). If adds were requested and none fit, the removal is held (`removal_held: true`) — a failed swap never just deletes the original. Added exercises use the program's rep scheme, progression, the location's load caps, and the deload rules if today is a deload session.
-- `workout_status` — actions `today`, `history` (`days`), `how_to` (`exercise`): up to 8 steps (≤500 chars each) + primary muscles from the how-to library; no guide → `steps: null` + `video_url` + a note telling the model to say so and not improvise form cues.
+- `generate_workout` (`location` optional) returns the full plan text (location, program day, reasoning incl. deload week and cardio warm-up, per-exercise sets×reps @ weight or `3x30 s`, "(bodyweight)", rest + progression note) so the model keeps it in context for follow-ups. The description tells the model NOT to read the plan aloud — the user is at the gym.
+- `log_set` — only `exercise` is required: no weight = bodyweight, `seconds` for timed sets. For a catalog exercise it refuses a loaded lift without a weight (would read as a miss) and a timed one sent as reps; a catalog name in any case is stored under its catalog spelling.
+- `workout_setup` — view/change the program and locations (`get`, `set_program`, `clear_program`, `add_location`, `update_location`, `remove_location`) and save an own exercise (`add_exercise`). `set_program` takes optional `deload_every_weeks`; its reply states the cadence; `get` includes `deload_every_weeks` + `next_is_deload`. Schema: `TECHNICAL_REFERENCE.md` → workout_setup.
+- `modify_workout` — validates adds BEFORE removing: catalog misses, duplicates already in today's plan, and exercises needing gear the workout's location lacks come back in `skipped_exercises` (`reason` + up to 2 same-pattern `alternatives`). If adds were requested and none fit, the removal is held (`removal_held: true`) — a failed swap never just deletes the original. Added exercises use the program's rep scheme, progression, the location's load caps, and the deload rules if today is a deload session. ≤20 names per call; a catalog miss adds a `hint` to offer `workout_setup add_exercise`.
+- `workout_status` — actions `today` (a compact summary in plan order, under the 8000-char tool cap), `history` (`days`), `how_to` (`exercise`): up to 8 steps (≤500 chars each) + primary muscles from the how-to library; no guide → `steps: null` + `video_url` + a note telling the model to say so and not improvise form cues.
 
 `orchestrator/workout_setup.py` holds all validation + CRUD for programs and locations, shared by the REST routes and the tool. Every write is audited via `config_writer.log_config_change` (panel `workouts`; `changed_by` `user` or `jess`).
 
@@ -155,9 +199,9 @@ Rolling back to `main` with the new columns present is safe (verified).
 
 ### Database tables
 
-- `exercises` — catalog (name PK, primary_muscle, secondary_muscles, equipment, is_compound, movement_pattern, `requires` JSON list)
+- `exercises` — catalog + own exercises (name PK, primary_muscle, secondary_muscles, equipment, is_compound, movement_pattern, `requires` JSON list, `measure` reps/seconds, `is_custom` 0/1)
 - `workouts` — session header (+ nullable `location_id`, `program_id`, `program_day`; `is_deload` 0/1)
-- `workout_sets` — planned + logged sets (`notes` on set 1 holds the progression note)
+- `workout_sets` — planned + logged sets (`notes` on set 1 holds the progression note; `weight_lbs` NULL = bodyweight; `target_seconds` / `seconds` for timed sets; `rest_seconds` planned rest)
 - `workout_locations` — name, equipment JSON, limits JSON, `last_used_at`
 - `workout_programs` — goal, days_per_week, session_minutes, `deload_every_weeks` (default 6), `active`
 
@@ -174,7 +218,7 @@ docker exec brain-orchestrator python -m orchestrator.exercise_library check    
 ```
 
 - Layout under `EXERCISE_LIBRARY_PATH`: `library.json` (trimmed entries), `meta.json` (`source_sha`, `fetched_at`, `count`), `images/<id>/<n>.jpg`.
-- Coverage: 66/72 seed exercises have photos; the other 6 are deliberately mapped to `None` and get a YouTube-search link instead.
+- Coverage: 73/86 seed exercises have photos; the other 13 (incl. Hollow Body Hold, Pike Push-Up, Wall Sit, Jumping Jacks, High Knees, Butt Kicks, Burpees) are deliberately mapped to `None` and get a YouTube-search link instead. Own exercises get photos only on an exact normalized-name match, else the link.
 - Lookup: hand-checked `_ALIASES` (seed name → library id; `None` = no faithful match), then exact normalized-name match (a future catalog addition named like a library entry gets photos automatically). No fuzzy matching — a wrong-movement photo is worse than none.
 - Fetch safety: streamed with size caps (20 MB JSON, 3 MB/photo), JPEG magic check, no redirects, staged in `exercise_library.new` then swapped in via `os.replace` (previous library moved to `.old`, restored if the swap fails, deleted after success). Network/JSON error or >5% failed photos → existing library untouched, exit 1. Smaller partial failure → installed, exit 1.
 - Runtime loader is mtime-cached; missing library = feature dark (`library_available: false`); corrupt file = feature dark, logged once.
@@ -186,7 +230,7 @@ docker exec brain-orchestrator python -m orchestrator.exercise_library check    
 
 `bgw_workout_generated_total{result}` — `ok` | `no_exercises` (location gear too thin / empty catalog) | `bad_location` (unknown `location_id`) | `ask_location` (tool asked where). Labels pre-initialized at 0.
 
-`bgw_workout_progression_total{progression}` — one per planned exercise, labelled with the decision (8 labels, pre-initialized). INFO log `[WORKOUT] <exercise>: stall_deload|comeback → <w> lb` for those two decisions only; the `[WORKOUT] Generated …` line includes `deload=`.
+`bgw_workout_progression_total{progression}` — one per planned exercise, labelled with the decision (8 labels, pre-initialized). INFO log `[WORKOUT] <exercise>: stall_deload|comeback → <w> lb` for those two decisions only (an own exercise logs as `custom`, never its name; set logs carry ids and flags only); the `[WORKOUT] Generated …` line includes `deload=`.
 
 ### Dashboard UI
 
@@ -194,7 +238,10 @@ docker exec brain-orchestrator python -m orchestrator.exercise_library check    
 
 - **No workout yet:** "Next in your program: <day> (split)" line when a program is set (adds ", deload week, lighter on purpose" when the next session is a deload); a "Where are you training?" picker when locations exist (preselects the only or last-used location; "Not sure (full gym)" sends `location_id: null`, which plans from the whole catalog — omitting `location_id` is what falls back to the only/last-used location). Generate shows a message on `location_mismatch`.
 - Today's header shows "· at <location>" and "· deload week" on deload sessions.
-- Each exercise shows its progression note under the name.
+- Each exercise shows its progression note under the name, then "Bodyweight · 30 s per set · rest 45 s between sets" (whichever apply). Exercises are listed in plan order (cardio warm-up first).
+- **Bodyweight rows** have no weight box (a chat-logged added load shows as "+N lb"). **Timed rows** have a Start/Stop stopwatch (`HoldTimerButton`) that counts up, chimes and shows a check mark at the target, and fills the seconds box on Stop; ✓ while it runs logs the time on the clock. A 0 lb entry on a loaded lift is refused.
+- **Rest timer** (`RestTimer`, `lib/workout-timer.ts`): ✓ on a set starts a countdown of that exercise's `rest_seconds` in a bar above the mobile nav, with −15s / +15s / Skip and "Next: <exercise · set · target>". At 0 it chimes and counts overtime ("Rest's up — go! +0:12"). It runs on wall-clock time and survives a reload (localStorage, up to 10 min after the end). While a rest or hold runs the page holds a Screen Wake Lock so the phone doesn't auto-lock; if the end still happened unseen (locked phone), the bar stays with the overtime until OK instead of hiding after 20 s. The chime is Web Audio, primed by the ✓/Start tap, mixes with music (doesn't touch `navigator.audioSession`) and is suspended 1 s after each chime and on leaving the page.
+- **Create your own exercise**: "+ Create your own…" at the end of the Add exercise picker opens `CustomExerciseForm` (name, how you log it: weights / bodyweight / timed, equipment, main muscle); saved and added to today's plan. Own exercises are grouped under "Your exercises" with a delete button.
 - Exercise names are buttons (dotted underline + info icon) opening `components/workouts/ExerciseInfoModal.tsx` (`GET /api/workouts/exercise-info`): photos flip every 1 s (pause/play; starts paused under `prefers-reduced-motion`), numbered steps, "Works:" muscles, "Watch a video" link; error state with retry.
 - Add-exercise picker lists only exercises today's location supports (`GET /api/workouts/exercises?location_id=`); a skipped add shows the reason + alternatives.
 - Delete today's in-progress workout (trash icon next to "End session"); remove an exercise (X on its header → `PATCH /api/workouts/{id}` `remove_exercises`); delete past workouts from history.
@@ -206,6 +253,10 @@ The `modify_workout` / `workout_setup` tools are the voice/chat path to the same
 ### Known limits
 
 - No Grafana Workouts panels yet (metrics exist, incl. `bgw_exercise_info_lookups_total`; dashgen has no Workouts row).
+- iPhone: the Ring/Silent switch mutes the rest/hold chime and Safari can't vibrate; the on-screen overtime and check mark are the cues that always work. Screen Wake Lock needs iOS 16.4+.
+- An own exercise measured in seconds with a load (e.g. a dumbbell hold) never gets a planned weight: the timed path plans time only.
+- An own exercise whose equipment today's location lacks is saved but not offered there (the picker is filtered by the location's gear).
+- Filling a planned set (`set_id`) needs the exact stored exercise name, case included.
 - Planned-set inserts are one commit per set (pre-existing).
 
 ## Meal Logging
@@ -218,7 +269,7 @@ Calories-only. No protein/carb/fat breakdown in v1. Meal logging is independent 
 
 1. User uploads a photo to `POST /api/meals/photo` (multipart `file` field).
 2. Photo is saved to `MEAL_PHOTOS_DIR` with a uuid4 filename. Extension allowlist enforced: `jpg`, `jpeg`, `png`, `gif`, `webp`.
-3. Image is sent to the vision model at `VISION_MODEL_URL` with a strict-JSON prompt. Live deployment: the primary brain on Helios (`http://10.0.0.195:8080/v1`; since 2026-10-24 the llama.cpp Qwen3.8-Flash-Next GGUF + `mmproj-F16`, `VISION_MODEL_NAME=qwen3.8-flash-next-q3kxl`; 2026-10-02 → 2026-10-24 the Qwen3.8-27B TURBO Q6_K GGUF, verified on a 3024×4032 photo in 5.7 s; 2026-09-28 → 2026-10-02 the vLLM NVFP4 brain at 2–5 s). It replaced Qwen3-VL-8B on Saturn (:8010). The brain runs `--parallel 1`, so a photo estimate queues behind any in-flight chat turn. Photo estimation therefore needs Helios awake (power-tiered), same as chat.
+3. Image is sent to the vision model at `VISION_MODEL_URL` with a strict-JSON prompt. Live deployment: the primary brain on Helios (`http://10.0.0.195:8080/v1`; since 2026-12-08 the llama.cpp Qwen4-35B-A3B-Unbound Q4_K_M GGUF + `mmproj-F16` on the RTX 5090 alone, `VISION_MODEL_NAME=qwen4-35b-a3b-unbound-q4km`; 2026-12-04 → 2026-12-08 the uncensored Q8_0; 2026-10-24 → 2026-12-04 Qwen3.8-Flash-Next; 2026-10-02 → 2026-10-24 the Qwen3.8-27B TURBO Q6_K GGUF, verified on a 3024×4032 photo in 5.7 s; 2026-09-28 → 2026-10-02 the vLLM NVFP4 brain at 2–5 s). It replaced Qwen3-VL-8B on Saturn (:8010). The brain runs `--parallel 1`, so a photo estimate queues behind any in-flight chat turn. Photo estimation therefore needs Helios awake (power-tiered), same as chat.
 4. Response `{calories_estimate, description, confidence}` is returned to the caller.
 5. User confirms in the frontend UI before the meal is saved (or the tool passes `auto_log=true` to skip confirmation).
 
@@ -244,10 +295,10 @@ Vision model config (shared with `analyze_image`): see `docs/ENV_VARS.md` → Vi
 
 | File | Purpose |
 |------|---------|
-| `orchestrator/workout_manager.py` | Plan generation (program split or adaptive), training blocks, progression (`_plan_target`), deload cycle (`deload_status`), equipment-filtered picker, load caps, set logging, modify_workout, get_history, `get_program_overview` |
-| `orchestrator/workout_setup.py` | Program + location validation and CRUD shared by routes and the `workout_setup` tool; audited (panel `workouts`) |
+| `orchestrator/workout_manager.py` | Plan generation (program split or adaptive), cardio warm-up, training blocks, progression (`_plan_target`, timed `_timed_target`), rest (`rest_seconds_for`), deload cycle (`deload_status`), equipment-filtered picker, load caps, set logging, modify_workout, get_history, `get_status` + `compact_status` (chat), `get_program_overview` |
+| `orchestrator/workout_setup.py` | Program, location and own-exercise validation and CRUD shared by routes and the `workout_setup` tool (`valid_exercise_name` = the name rule); audited (panel `workouts`) |
 | `orchestrator/meal_manager.py` | Meal CRUD, photo save, calorie estimation via the vision model (`VISION_*`) |
-| `orchestrator/exercises_seed.py` | ~72-entry catalog (upserted at startup), `EQUIPMENT_TOKENS`, `LOCATION_TEMPLATES`, `FALLBACK_VARIANTS`, `exercise_requires()` |
+| `orchestrator/exercises_seed.py` | ~86-entry catalog (upserted at startup), `EQUIPMENT_TOKENS`, `LOCATION_TEMPLATES`, `FALLBACK_VARIANTS`, `MUSCLES`, `EXERCISE_EQUIPMENT`, `MEASURES`, `exercise_requires()` |
 | `orchestrator/exercise_library.py` | How-to library: pinned free-exercise-db fetch CLI (`fetch`/`check`), `_ALIASES`, `get_info()`, `image_file()` |
 | `orchestrator/routes_workout.py` | Workout API routes (incl. `/api/workouts/program`, `/api/workouts/locations`, `/api/workouts/exercise-info`, `/api/workouts/exercise-library/…`) |
 | `orchestrator/routes_meals.py` | Meal API routes (photo upload + serve included) |
@@ -259,6 +310,8 @@ Vision model config (shared with `analyze_image`): see `docs/ENV_VARS.md` → Vi
 | `orchestrator/tests/test_routes_workout_program.py` | Program/location routes + generate `location_id` handling |
 | `frontend/src/app/(private)/workouts/page.tsx` | Workouts dashboard page (location picker, program line) |
 | `frontend/src/components/workouts/ExerciseInfoModal.tsx` | Exercise how-to modal (photo flip, steps, muscles, video link) |
+| `frontend/src/components/workouts/RestTimer.tsx`, `HoldTimerButton.tsx`, `CustomExerciseForm.tsx` | Rest countdown bar, timed-set stopwatch, create-your-own-exercise form (tests next to the first two) |
+| `frontend/src/lib/workout-timer.ts` | Rest state (localStorage), next pending set, Screen Wake Lock, chime |
 | `frontend/src/components/settings/WorkoutsPanel.tsx` | Settings → Workouts panel (program + locations) |
 | `frontend/src/app/(private)/meals/page.tsx` | Meals dashboard page |
 

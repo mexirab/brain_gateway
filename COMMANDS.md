@@ -212,9 +212,9 @@ docker logs brain-orchestrator 2>&1 | grep '\[ACTUAL\]' | tail -20
 
 ---
 
-## Helios Primary Model (Qwen3.8-Flash-Next UD-Q3_K_XL MTP via llama.cpp)
+## Helios Primary Model (Qwen4-35B-A3B-Unbound Q4_K_M MTP via llama.cpp)
 
-Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen3.8-flash-next-q3kxl` (`llama-server-primary.service` — llama.cpp build 11358 from `/home/labadmin/llama.cpp-mtp`, Qwen3.8-Flash-Next 125B MoE Unsloth UD-Q3_K_XL MTP GGUF, split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, since the 2026-10-24 cutover; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative). Loads in 6–9 s from page cache (27 s cold). Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
+Helios (the GPU model layer) is power-tiered — asleep most of the time and woken on demand via an HA smart plug (the orchestrator runs 24/7 on Jupiter). When awake, the primary model serves on port 8080 as `qwen4-35b-a3b-unbound-q4km` (`llama-server-primary.service` — llama.cpp v1.1.1 from `/home/labadmin/llama.cpp-qwen4`, Qwen4-35B-A3B-Unbound Q4_K_M MTP GGUF on GPU0 RTX 5090 alone at 64K context, since the 2026-12-08 cutover; GPU1 RTX PRO 5000 is free; repo copy of the unit: `tts/llama-server-primary.service`, whose header comments are authoritative; the rollback is the Qwen4 Q8 unit `tts/llama-server-primary-qwen4-q8.service`, both GPUs, 262K). Restarts in ~4 s from page cache. Needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. The same endpoint also serves vision (`VISION_*`) and exposes llama.cpp `/metrics`. Single slot (`--parallel 1`): background LLM jobs queue behind chat — watch `llamacpp:requests_deferred`.
 
 ### Check via API
 ```bash
@@ -239,11 +239,16 @@ ssh labadmin@10.0.0.195 "journalctl -u llama-server-primary --no-pager -n 100"
 # brain_auth from "Check via API" above, repo root on Jupiter
 curl -s -H @<(brain_auth) http://10.0.0.195:8080/metrics | grep -E 'llamacpp:(requests_deferred|requests_processing)'
 
-# Both GPUs hold only the brain (262K ctx; the TTS is on a Jupiter RTX 5080): expect GPU0 ~29.1 GiB, GPU1 ~42.9 GiB
-# at load, a little more after long prompts. A python process on either GPU = a stray TTS: stop it.
+# The brain is on GPU0 alone (64K ctx; the TTS is on a Jupiter RTX 5080): expect GPU0 ~24.4 GiB at load, ~24.6 GiB
+# after long prompts. GPU1 holds only ComfyUI (make_media, `comfyui.service`, a python process; models load on
+# the first job). A python process on GPU0 = a stray TTS: stop it.
 ssh labadmin@10.0.0.195 "nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv"
+# ComfyUI on GPU1 (Jupiter-only port; tts/comfyui-helios.service): health from Jupiter, journal on Helios
+curl -s -m 3 http://10.0.0.195:8188/system_stats | head -c 300
+ssh labadmin@10.0.0.195 "systemctl status comfyui --no-pager; journalctl --namespace=comfyui -b --no-pager -n 50"
 
-# Rollback to 64K with the TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary.service
+# Rollback to the Qwen4 Q8 brain (both GPUs, 262K): header of tts/llama-server-primary-qwen4-q8.service
+# TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary-flash-next.service
 
 # Sandbox score
 ssh labadmin@10.0.0.195 "systemd-analyze security llama-server-primary"
@@ -294,7 +299,7 @@ cat /home/labadmin/node_exporter/textfile_collector/jess_nvidia_modules.prom
 sudo apt full-upgrade && sudo systemctl start nvidia-module-check   # if a row is 0
 
 # Helios: STT is stt-onnx (Parakeet v2 int8 ONNX, CPU). parakeet-stt (NeMo, GPU) is disabled.
-# voxcpm-tts on Helios is the disabled rollback (refuses to start next to the 262K brain);
+# voxcpm-tts on Helios is the disabled rollback: keep it disabled (its guard refuses only next to a 262K brain unit);
 # qwen-tts (Qwen3-TTS :8002) is an older rollback, disabled since 2026-10-24.
 ssh labadmin@10.0.0.195 "sudo systemctl status stt-onnx"
 ssh labadmin@10.0.0.195 "journalctl -u stt-onnx --no-pager -n 50"
@@ -330,9 +335,30 @@ python3 -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())'
 docker run --rm -it -v <dir>:/config -v <dir>/.cache:/cache ghcr.io/esphome/esphome:stable \
   -s name <node> run atom-echo-jess.yaml --device <ip>
 
-# After changing any VOICE_SATELLITE_* in .env (VOICE_SATELLITE_DEVICES: no spaces) — check it sources, then recreate
+# After changing any VOICE_SATELLITE_* / VOICE_MATCH_* in .env (VOICE_SATELLITE_DEVICES, VOICE_MATCH_DEVICES: no spaces) — check it sources, then recreate
 bash -c 'set -euo pipefail; set -a; source .env' && echo ok
 docker compose up -d --force-recreate orchestrator
+```
+
+### Voice match (satellite TV filter; `docs/VOICE_AND_TTS.md` → Voice match)
+```bash
+# Once after the deploy (and after a restore): download the pinned speaker model
+docker exec brain-orchestrator python -m orchestrator.voice_match fetch
+
+# Enroll (bridge OFF first: VOICE_SATELLITE_ENABLED=false + recreate; record needs the device's one connection)
+docker exec -it brain-orchestrator python -m orchestrator.voice_match record <device-node-name> me1   # then me2, me3; ~20 s each
+docker exec brain-orchestrator python -m orchestrator.voice_match enroll owner me1 me2 me3           # >= 0.5 per clip = good; deletes the clips (--keep-clips to keep)
+
+# Voiceprints: list ids / delete one / score a recorded clip at the current threshold
+docker exec brain-orchestrator python -m orchestrator.voice_match list
+docker exec brain-orchestrator python -m orchestrator.voice_match remove <id>
+docker exec brain-orchestrator python -m orchestrator.voice_match score <clip>
+
+# Ready? Verdicts + likely false rejects per device; per-question lines (score, never who)
+curl -s localhost:9090/api/v1/query --data-urlencode 'query=bgw_satellite_voice_match_ready' | jq '.data.result'
+curl -s localhost:9090/api/v1/query --data-urlencode 'query=sum by (device,result)(increase(bgw_satellite_voice_match_total[24h]))' | jq '.data.result'
+curl -s localhost:9090/api/v1/query --data-urlencode 'query=sum by (device)(increase(bgw_satellite_voice_match_retry_total[24h]))' | jq '.data.result'
+docker logs brain-orchestrator 2>&1 | grep -i "voice match" | tail -20
 ```
 
 ### Load a new voice clone (Qwen3-TTS rollback only — disabled; VoxCPM2 has no `/voices/load`, see `docs/VOICE_AND_TTS.md`)
@@ -405,16 +431,13 @@ https://helios.tail74fc4a.ts.net/
 
 ## RAG
 
-### Re-index RAG after adding documents
-```bash
-# Copy new docs to Helios first, then run inside the orchestrator container:
-ssh labadmin@10.0.0.195 "docker exec brain-orchestrator python /app/ingest_rag.py \
-  --source /rag \
-  --persist /chroma/personal_rag \
-  --collection personal_rag"
+### Adding RAG documents / re-embedding
+New or changed files under `RAG_BASE` (on Jupiter) are ingested automatically: the in-process job `rag_ingest_watch` (`orchestrator/rag_ingest.py`) checks every 2 min and re-embeds only files whose hash changed. No command, no restart.
 
-# Restart orchestrator to pick up changes
-ssh labadmin@10.0.0.195 "cd /opt/gateway_mvp && docker compose restart orchestrator"
+Re-embed the whole collection only after an embedding-model change. `scripts/reindex_rag.py` writes Chroma directly, and Chroma isn't safe for two writers, so back up `CHROMA_HOST_PATH` and stop the orchestrator first (`docs/MEMPALACE.md` → Offline repairs):
+```bash
+cd /home/labadmin/gateway_nerves
+docker compose stop orchestrator && docker compose run --rm --no-deps orchestrator python scripts/reindex_rag.py && docker compose up -d orchestrator
 ```
 
 ### Check RAG doc count

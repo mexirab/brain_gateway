@@ -988,3 +988,18 @@ class TestAskIdleWait:
         monkeypatch.setattr(mp, "_wait_for_idle_chat", wait)
         await mp._ask("p", 100, True, "meal_plan")
         assert waited == [1]
+
+    @pytest.mark.parametrize("thinking", [False, True], ids=["thinking_off", "thinking_on"])
+    async def test_thinking_switch_on_the_wire(self, monkeypatch, fake_orchestrator, thinking):
+        """Thinking off sends both keys: enable_thinking alone 500s on Qwen4's template."""
+
+        async def wait():
+            return None
+
+        monkeypatch.setattr(mp, "_wait_for_idle_chat", wait)
+        await mp._ask("p", 100, thinking, "meal_plan")
+        (extra,) = fake_orchestrator
+        if thinking:
+            assert "chat_template_kwargs" not in extra
+        else:
+            assert extra["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "off"}

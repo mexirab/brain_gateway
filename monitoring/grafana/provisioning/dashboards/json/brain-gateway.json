@@ -1710,7 +1710,7 @@
           "sort": "desc"
         }
       },
-      "description": "Per-utterance /api/stt/transcribe results per minute (mic button + hands-free call). A high share of 'empty' means the call-mode voice detector is false-triggering on room noise; unreachable = Helios asleep.",
+      "description": "Per-utterance /api/stt/transcribe results per minute (mic button + hands-free call; the metric can't tell them apart). 'empty' = nothing heard: in call mode usually the voice detector false-triggering on room noise, from the mic button a recording of near-silence (the dashboard says 'Didn't catch anything'). Recordings the phone dropped before upload never show here. unreachable = Helios asleep.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -2686,7 +2686,7 @@
           "sort": "desc"
         }
       },
-      "description": "Tokens per second while actually generating (decode) and prefilling (prompt), averaged over 15 min of busy time \u2014 idle time is excluded. Baseline (Qwen3.8-Flash-Next on 5090 + PRO 5000 with MTP, since 2026-10-24): ~135-180 decode, ~30-85 while TTS speaks on the shared GPU1; prefill ~2000-2200 on large cold prompts, much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the model fell back to CPU (see BrainOnCPU).",
+      "description": "Tokens per second while actually generating (decode) and prefilling (prompt), averaged over 15 min of busy time \u2014 idle time is excluded. Baseline (Qwen4-35B-A3B-Unbound Q4_K_M on the 5090 alone with MTP, since 2026-12-08): ~200-330 decode on short prompts, ~210 on prose; the Qwen4 Q8 before it ~180-220. Prefill is much lower on small cached turns (normal). Decode well below that = MTP acceptance collapsed or the model fell back to CPU (see BrainOnCPU).",
       "gridPos": {
         "h": 8,
         "w": 6,
@@ -2786,7 +2786,7 @@
           "sort": "desc"
         }
       },
-      "description": "Share of MTP draft tokens the main model accepted (--spec-draft-n-max 2). 'pos N' = share of draft steps that accepted at least N+1 tokens (pos 1 = both accepted; pos0 + pos1 = mean tokens accepted per step), so the overall line is not their average. The pos lines read low for ~1h after a Helios wake (first sample missed); trust the overall line. Healthy: ~0.55-0.9 (Flash-Next: ~0.6 on prose, ~0.9 on code). A collapse means sampling drifted (temperature > 1, repeat_penalty != 1) or the weights/template changed; if output also garbles, the first lever is --spec-type none on the llama-server-primary unit.",
+      "description": "Share of MTP draft tokens the main model accepted (--spec-draft-n-max 2). 'pos N' = share of draft steps that accepted at least N+1 tokens (pos 1 = both accepted; pos0 + pos1 = mean tokens accepted per step), so the overall line is not their average. The pos lines read low for ~1h after a Helios wake (first sample missed); trust the overall line. Healthy: ~0.5-0.9 (Flash-Next: ~0.6 on prose, ~0.9 on code; Qwen4: ~0.5-0.65 on prose). A collapse means sampling drifted (temperature > 1, repeat_penalty != 1) or the weights/template changed; if output also garbles, the first lever is --spec-type none on the llama-server-primary unit.",
       "gridPos": {
         "h": 8,
         "w": 6,
@@ -3317,7 +3317,7 @@
           "values": false
         }
       },
-      "description": "Mean tok/s while generating. ~135-180 on Flash-Next (5090 + PRO 5000), ~30-85 while TTS speaks on the shared GPU1; under 30 with the GPUs empty = running on CPU -> BrainOnCPU. 'No data' = idle or asleep.",
+      "description": "Mean tok/s while generating. ~200-330 on Qwen4-Unbound (RTX 5090 alone, 64K, since 2026-12-08; the Q8 on both GPUs before it ~190-220, Flash-Next ~135-180); under 30 with the GPUs empty = running on CPU -> BrainOnCPU. 'No data' = idle or asleep.",
       "gridPos": {
         "h": 5,
         "w": 6,
@@ -4578,6 +4578,152 @@
     },
     {
       "type": "timeseries",
+      "title": "Writes refused after untrusted content (/1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tool) (increase(bgw_tool_intent_decision_total{result=\"blocked\",via!=\"safety_net\"}[1h])) > 0",
+          "legendFormat": "blocked {{tool}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"allowed\",via=~\"confirmed|confirmed_next_turn\"}[1h])) or vector(0)",
+          "legendFormat": "allowed after a yes",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"allowed\",via=~\"request|user_url\"}[1h])) or vector(0)",
+          "legendFormat": "allowed (user asked)",
+          "range": true,
+          "instant": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"allowed\",via=\"acknowledged\"}[1h])) or vector(0)",
+          "legendFormat": "allowed (ack)",
+          "range": true,
+          "instant": false,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=\"shadow\",via!=\"safety_net\"}[1h])) or vector(0)",
+          "legendFormat": "would block (shadow mode)",
+          "range": true,
+          "instant": false,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_tool_intent_decision_total{result=~\"blocked|shadow\",via=\"safety_net\"}[1h])) or vector(0)",
+          "legendFormat": "safety net's own selfcare log refused",
+          "range": true,
+          "instant": false,
+          "refId": "F"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "The write-tool gate (tool_intent): after a tool result from outside the trusted list (web page, mail, document, sheet, photo, memory, task list...) this turn, in a conversation that carries an announcement of outside text (calendar, briefing, a routine step naming an event...), answered or not, or in a reply to Jess's reply from a turn that read outside content, a memory / reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never ran and the model was told to ask. 'safety net's own selfcare log refused' = the loop's automatic selfcare log (the model called no tool) refused on such a turn, or would be in shadow mode: not a model call and not a blocked turn; the allowed series include the net's allowed logs. A burst can mean injected content; 'allowed after a yes' climbing with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, selfcare or plain routine announcement logged the selfcare action it names or marked the routine's current step done (one write a turn), on a turn only an earlier outside announcement (calendar, briefing, a routine step naming an event...) made strict. Loki: logger=\"orchestrator.tool_intent\" lines name the trigger tool (or photo / announcement / prior_reply / earlier_announcement). With TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 122
+      },
+      "id": 60
+    },
+    {
+      "type": "timeseries",
       "title": "calculate: outcomes (/1h)",
       "datasource": {
         "type": "prometheus",
@@ -4656,11 +4802,11 @@
       "description": "Outcomes of the calculate tool. Failures are returned to the model as text, so they never show in Tool Errors. Sustained invalid / not_allowed = the brain can't write the calculator's language (check after a model swap); empty = tool-call arguments dropped; refused_* = the dose-math backstop (a refused_med_name spike may be a medication name that contains an everyday word).",
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
+        "w": 12,
+        "x": 12,
         "y": 122
       },
-      "id": 60
+      "id": 61
     },
     {
       "type": "row",
@@ -4673,7 +4819,7 @@
         "x": 0,
         "y": 130
       },
-      "id": 61
+      "id": 62
     },
     {
       "type": "timeseries",
@@ -4758,7 +4904,7 @@
         "x": 0,
         "y": 131
       },
-      "id": 62
+      "id": 63
     },
     {
       "type": "timeseries",
@@ -4855,7 +5001,7 @@
         "x": 6,
         "y": 131
       },
-      "id": 63
+      "id": 64
     },
     {
       "type": "stat",
@@ -4918,7 +5064,7 @@
         "x": 12,
         "y": 131
       },
-      "id": 64
+      "id": 65
     },
     {
       "type": "timeseries",
@@ -5015,7 +5161,7 @@
         "x": 18,
         "y": 131
       },
-      "id": 65
+      "id": 66
     },
     {
       "type": "stat",
@@ -5094,7 +5240,7 @@
         "x": 0,
         "y": 139
       },
-      "id": 66
+      "id": 67
     },
     {
       "type": "timeseries",
@@ -5179,7 +5325,7 @@
         "x": 12,
         "y": 139
       },
-      "id": 67
+      "id": 68
     },
     {
       "type": "row",
@@ -5192,7 +5338,7 @@
         "x": 0,
         "y": 145
       },
-      "id": 68
+      "id": 69
     },
     {
       "type": "timeseries",
@@ -5313,7 +5459,7 @@
         "x": 0,
         "y": 146
       },
-      "id": 69
+      "id": 70
     },
     {
       "type": "timeseries",
@@ -5446,7 +5592,7 @@
         "x": 8,
         "y": 146
       },
-      "id": 70
+      "id": 71
     },
     {
       "type": "timeseries",
@@ -5543,7 +5689,7 @@
         "x": 16,
         "y": 146
       },
-      "id": 71
+      "id": 72
     },
     {
       "type": "timeseries",
@@ -5628,7 +5774,7 @@
         "x": 0,
         "y": 154
       },
-      "id": 72
+      "id": 73
     },
     {
       "type": "timeseries",
@@ -5725,7 +5871,7 @@
         "x": 12,
         "y": 154
       },
-      "id": 73
+      "id": 74
     },
     {
       "type": "row",
@@ -5738,7 +5884,7 @@
         "x": 0,
         "y": 162
       },
-      "id": 74
+      "id": 75
     },
     {
       "type": "timeseries",
@@ -5823,7 +5969,7 @@
         "x": 0,
         "y": 163
       },
-      "id": 75
+      "id": 76
     },
     {
       "type": "timeseries",
@@ -5908,7 +6054,7 @@
         "x": 8,
         "y": 163
       },
-      "id": 76
+      "id": 77
     },
     {
       "type": "timeseries",
@@ -6005,7 +6151,7 @@
         "x": 16,
         "y": 163
       },
-      "id": 77
+      "id": 78
     },
     {
       "type": "row",
@@ -6018,7 +6164,7 @@
         "x": 0,
         "y": 171
       },
-      "id": 78
+      "id": 79
     },
     {
       "type": "timeseries",
@@ -6115,7 +6261,7 @@
         "x": 0,
         "y": 172
       },
-      "id": 79
+      "id": 80
     },
     {
       "type": "timeseries",
@@ -6212,7 +6358,7 @@
         "x": 8,
         "y": 172
       },
-      "id": 80
+      "id": 81
     },
     {
       "type": "timeseries",
@@ -6297,7 +6443,7 @@
         "x": 16,
         "y": 172
       },
-      "id": 81
+      "id": 82
     },
     {
       "type": "row",
@@ -6310,7 +6456,7 @@
         "x": 0,
         "y": 180
       },
-      "id": 82
+      "id": 83
     },
     {
       "type": "stat",
@@ -6381,7 +6527,7 @@
         "x": 0,
         "y": 181
       },
-      "id": 83
+      "id": 84
     },
     {
       "type": "timeseries",
@@ -6491,7 +6637,7 @@
         "x": 8,
         "y": 181
       },
-      "id": 84
+      "id": 85
     },
     {
       "type": "timeseries",
@@ -6576,7 +6722,7 @@
         "x": 16,
         "y": 181
       },
-      "id": 85
+      "id": 86
     },
     {
       "type": "row",
@@ -6589,7 +6735,7 @@
         "x": 0,
         "y": 189
       },
-      "id": 86
+      "id": 87
     },
     {
       "type": "timeseries",
@@ -6674,7 +6820,7 @@
         "x": 0,
         "y": 190
       },
-      "id": 87
+      "id": 88
     },
     {
       "type": "timeseries",
@@ -6759,7 +6905,7 @@
         "x": 12,
         "y": 190
       },
-      "id": 88
+      "id": 89
     },
     {
       "type": "row",
@@ -6772,7 +6918,7 @@
         "x": 0,
         "y": 198
       },
-      "id": 89
+      "id": 90
     },
     {
       "type": "timeseries",
@@ -6869,7 +7015,7 @@
         "x": 0,
         "y": 199
       },
-      "id": 90
+      "id": 91
     },
     {
       "type": "gauge",
@@ -6938,7 +7084,7 @@
         "x": 8,
         "y": 199
       },
-      "id": 91
+      "id": 92
     },
     {
       "type": "timeseries",
@@ -7035,7 +7181,7 @@
         "x": 16,
         "y": 199
       },
-      "id": 92
+      "id": 93
     },
     {
       "type": "row",
@@ -7048,7 +7194,7 @@
         "x": 0,
         "y": 207
       },
-      "id": 93
+      "id": 94
     },
     {
       "type": "timeseries",
@@ -7133,7 +7279,7 @@
         "x": 0,
         "y": 208
       },
-      "id": 94
+      "id": 95
     },
     {
       "type": "timeseries",
@@ -7218,7 +7364,7 @@
         "x": 8,
         "y": 208
       },
-      "id": 95
+      "id": 96
     },
     {
       "type": "timeseries",
@@ -7303,7 +7449,7 @@
         "x": 16,
         "y": 208
       },
-      "id": 96
+      "id": 97
     },
     {
       "type": "stat",
@@ -7375,7 +7521,7 @@
         "x": 0,
         "y": 216
       },
-      "id": 97
+      "id": 98
     },
     {
       "type": "timeseries",
@@ -7460,7 +7606,7 @@
         "x": 6,
         "y": 216
       },
-      "id": 98
+      "id": 99
     },
     {
       "type": "timeseries",
@@ -7545,7 +7691,7 @@
         "x": 12,
         "y": 216
       },
-      "id": 99
+      "id": 100
     },
     {
       "type": "timeseries",
@@ -7642,7 +7788,7 @@
         "x": 18,
         "y": 216
       },
-      "id": 100
+      "id": 101
     },
     {
       "type": "row",
@@ -7655,7 +7801,7 @@
         "x": 0,
         "y": 224
       },
-      "id": 101
+      "id": 102
     },
     {
       "type": "timeseries",
@@ -7752,7 +7898,7 @@
         "x": 0,
         "y": 225
       },
-      "id": 102
+      "id": 103
     },
     {
       "type": "timeseries",
@@ -7837,7 +7983,7 @@
         "x": 8,
         "y": 225
       },
-      "id": 103
+      "id": 104
     },
     {
       "type": "timeseries",
@@ -7934,7 +8080,7 @@
         "x": 16,
         "y": 225
       },
-      "id": 104
+      "id": 105
     },
     {
       "type": "timeseries",
@@ -8019,7 +8165,7 @@
         "x": 0,
         "y": 233
       },
-      "id": 105
+      "id": 106
     },
     {
       "type": "timeseries",
@@ -8116,7 +8262,7 @@
         "x": 12,
         "y": 233
       },
-      "id": 106
+      "id": 107
     },
     {
       "type": "row",
@@ -8129,7 +8275,7 @@
         "x": 0,
         "y": 241
       },
-      "id": 107
+      "id": 108
     },
     {
       "type": "timeseries",
@@ -8214,7 +8360,7 @@
         "x": 0,
         "y": 242
       },
-      "id": 108
+      "id": 109
     },
     {
       "type": "timeseries",
@@ -8299,7 +8445,7 @@
         "x": 6,
         "y": 242
       },
-      "id": 109
+      "id": 110
     },
     {
       "type": "timeseries",
@@ -8384,7 +8530,7 @@
         "x": 12,
         "y": 242
       },
-      "id": 110
+      "id": 111
     },
     {
       "type": "timeseries",
@@ -8482,7 +8628,7 @@
         "x": 18,
         "y": 242
       },
-      "id": 111
+      "id": 112
     },
     {
       "type": "timeseries",
@@ -8567,7 +8713,7 @@
         "x": 0,
         "y": 250
       },
-      "id": 112
+      "id": 113
     },
     {
       "type": "timeseries",
@@ -8676,7 +8822,7 @@
         "x": 6,
         "y": 250
       },
-      "id": 113
+      "id": 114
     },
     {
       "type": "piechart",
@@ -8747,7 +8893,7 @@
         "x": 12,
         "y": 250
       },
-      "id": 114
+      "id": 115
     },
     {
       "type": "timeseries",
@@ -8833,7 +8979,258 @@
         "x": 18,
         "y": 250
       },
-      "id": 115
+      "id": 116
+    },
+    {
+      "type": "stat",
+      "title": "Vacation Mode",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_vacation_mode",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "off",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ON: speakers silent",
+                  "color": "orange",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "On = Jess makes no announcements on the house speakers and reminders go to the phone only, until the owner switches it off (dashboard Settings, Vacation Mode). Quiet TTS and speaker panels are expected while it's on.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 258
+      },
+      "id": 117
+    },
+    {
+      "type": "timeseries",
+      "title": "Announcements Held Back by Reason (/day)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(bgw_announcement_suppressed_total[1d]))",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Announcements kept off the speakers on purpose: vacation_mode, dnd_active (sleep mode), voice_session_active (the user was talking to Jess). Never failures. Series start on first use, so the first one after a restart doesn't show.",
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 258
+      },
+      "id": 118
+    },
+    {
+      "type": "timeseries",
+      "title": "Announcements Held Back by Type (/day)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (type) (increase(bgw_announcement_suppressed_total[1d]))",
+          "legendFormat": "{{type}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 258
+      },
+      "id": 119
     },
     {
       "type": "row",
@@ -8844,9 +9241,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 258
+        "y": 264
       },
-      "id": 116
+      "id": 120
     },
     {
       "type": "timeseries",
@@ -8929,9 +9326,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 259
+        "y": 265
       },
-      "id": 117
+      "id": 121
     },
     {
       "type": "timeseries",
@@ -9026,9 +9423,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 259
+        "y": 265
       },
-      "id": 118
+      "id": 122
     },
     {
       "type": "timeseries",
@@ -9123,9 +9520,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 259
+        "y": 265
       },
-      "id": 119
+      "id": 123
     },
     {
       "type": "row",
@@ -9136,9 +9533,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 267
+        "y": 273
       },
-      "id": 120
+      "id": 124
     },
     {
       "type": "timeseries",
@@ -9246,9 +9643,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 268
+        "y": 274
       },
-      "id": 121
+      "id": 125
     },
     {
       "type": "stat",
@@ -9313,9 +9710,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 268
+        "y": 274
       },
-      "id": 122
+      "id": 126
     },
     {
       "type": "stat",
@@ -9380,9 +9777,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 268
+        "y": 274
       },
-      "id": 123
+      "id": 127
     },
     {
       "type": "timeseries",
@@ -9477,9 +9874,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 268
+        "y": 274
       },
-      "id": 124
+      "id": 128
     },
     {
       "type": "timeseries",
@@ -9598,9 +9995,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 276
+        "y": 282
       },
-      "id": 125
+      "id": 129
     },
     {
       "type": "timeseries",
@@ -9723,9 +10120,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 276
+        "y": 282
       },
-      "id": 126
+      "id": 130
     },
     {
       "type": "timeseries",
@@ -9821,9 +10218,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 276
+        "y": 282
       },
-      "id": 127
+      "id": 131
     },
     {
       "type": "row",
@@ -9834,9 +10231,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 284
+        "y": 290
       },
-      "id": 128
+      "id": 132
     },
     {
       "type": "stat",
@@ -9902,9 +10299,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 285
+        "y": 291
       },
-      "id": 129
+      "id": 133
     },
     {
       "type": "timeseries",
@@ -9987,9 +10384,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 285
+        "y": 291
       },
-      "id": 130
+      "id": 134
     },
     {
       "type": "timeseries",
@@ -10072,9 +10469,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 285
+        "y": 291
       },
-      "id": 131
+      "id": 135
     },
     {
       "type": "timeseries",
@@ -10157,9 +10554,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 285
+        "y": 291
       },
-      "id": 132
+      "id": 136
     },
     {
       "type": "row",
@@ -10170,9 +10567,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 293
+        "y": 299
       },
-      "id": 133
+      "id": 137
     },
     {
       "type": "timeseries",
@@ -10255,9 +10652,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 294
+        "y": 300
       },
-      "id": 134
+      "id": 138
     },
     {
       "type": "timeseries",
@@ -10353,9 +10750,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 294
+        "y": 300
       },
-      "id": 135
+      "id": 139
     },
     {
       "type": "timeseries",
@@ -10438,9 +10835,686 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 294
+        "y": 300
       },
-      "id": 136
+      "id": 140
+    },
+    {
+      "type": "row",
+      "title": "Pictures + Videos (make_media)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 308
+      },
+      "id": 141
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs by Kind / Outcome (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, outcome) (increase(bgw_media_jobs_total[24h])) > 0",
+          "legendFormat": "{{kind}} {{outcome}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "started/done = jobs; timeout/lost/error/bad_file = a started job that failed; unreachable/rejected/rejected_models = ComfyUI didn't take it (rejected_models: a model file named in .env is missing on the box); busy/no_photo/unsafe/invalid/off = refused before the box. No data = COMFYUI_ENABLED is off or nothing was asked for.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 309
+      },
+      "id": 142
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue \u2192 Stored p50 / p95 (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "{{kind}} p50",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(bgw_media_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "{{kind}} p95",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Measured on the 3090 with an idle queue: picture ~1 min, video 1 s ~2 min, 5 s ~11 min. Deadlines: picture 20 min, video 60 min (then outcome=timeout).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 309
+      },
+      "id": 143
+    },
+    {
+      "type": "row",
+      "title": "Songs (make_music)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 317
+      },
+      "id": 144
+    },
+    {
+      "type": "timeseries",
+      "title": "Song Jobs by Outcome (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (outcome) (increase(bgw_music_jobs_total[24h])) > 0",
+          "legendFormat": "{{outcome}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "started/done = jobs; timeout/lost/error/bad_file = a started job that failed (lost = an orchestrator restart cut it off); unreachable/rejected_key = ACE-Step didn't answer or refused the key, either before the job (refused in chat) or during it (a failure card); rejected_key: MUSIC_API_KEY differs from the box's /etc/acestep.env; busy/unsafe/invalid/off = refused before the box. The failed step + HTTP status are in the [MUSIC] log line. No data = MUSIC_ENABLED is off or nothing was asked for.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 318
+      },
+      "id": 145
+    },
+    {
+      "type": "timeseries",
+      "title": "Request \u2192 Stored p50 / p95 (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "p50",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(bgw_music_job_duration_seconds_bucket[24h])))",
+          "legendFormat": "p95",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Measured on the 3090 (XL turbo + 4B songwriter): 30 s of audio ~15 s, 60 s ~17 s; a second song waits for the first. Deadline 15 min (then outcome=timeout).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 318
+      },
+      "id": 146
+    },
+    {
+      "type": "row",
+      "title": "Paperless (documents)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 326
+      },
+      "id": 147
+    },
+    {
+      "type": "timeseries",
+      "title": "Uploads by Result / Reason (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result, reason) (increase(bgw_paperless_upload_total[24h])) > 0",
+          "legendFormat": "{{result}} {{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "ok = Paperless accepted the file (OCR runs after); fail = http_4xx/http_5xx/timeout/connect_error/other (PaperlessUploadFailing); skipped = disabled/missing_url/missing_token/file_too_large. No data = PAPERLESS_ENABLED is off or nothing was uploaded.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 327
+      },
+      "id": 148
+    },
+    {
+      "type": "timeseries",
+      "title": "Upload Names by Field / Result (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (field, result) (increase(bgw_paperless_upload_names_total[24h])) > 0",
+          "legendFormat": "{{field}} {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_paperless_uploads_with_names_total[24h])) > 0",
+          "legendFormat": "uploads {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tag / correspondent / document-type names on uploads. applied = sent as an id; unknown = Paperless has no such name or Jess's Paperless user can't see it; lookup_failed = the lookup errored (PaperlessNameLookupFailing); too_many = tags past the 10-tag cap. 'uploads' series count uploads that carried names: applied (one or more matched), none_known, lookup_failed (PaperlessNamesNeverResolve: 2+ none_known uploads in 7 days, none applied).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 327
+      },
+      "id": 149
+    },
+    {
+      "type": "timeseries",
+      "title": "Archive Reads by Op / Result (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (op, result) (increase(bgw_paperless_read_total[24h])) > 0",
+          "legendFormat": "{{op}} {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "paperless_search (search) and paperless_read (get) calls by result.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 327
+      },
+      "id": 150
     },
     {
       "type": "row",
@@ -10451,9 +11525,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 302
+        "y": 335
       },
-      "id": 137
+      "id": 151
     },
     {
       "type": "timeseries",
@@ -10537,9 +11611,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 303
+        "y": 336
       },
-      "id": 138
+      "id": 152
     },
     {
       "type": "timeseries",
@@ -10634,9 +11708,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 303
+        "y": 336
       },
-      "id": 139
+      "id": 153
     },
     {
       "type": "timeseries",
@@ -10743,9 +11817,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 303
+        "y": 336
       },
-      "id": 140
+      "id": 154
     },
     {
       "type": "timeseries",
@@ -10828,9 +11902,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 303
+        "y": 336
       },
-      "id": 141
+      "id": 155
     },
     {
       "type": "stat",
@@ -10910,9 +11984,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 303
+        "y": 336
       },
-      "id": 142
+      "id": 156
     },
     {
       "type": "timeseries",
@@ -11008,9 +12082,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 311
+        "y": 344
       },
-      "id": 143
+      "id": 157
     },
     {
       "type": "timeseries",
@@ -11094,9 +12168,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 311
+        "y": 344
       },
-      "id": 144
+      "id": 158
     },
     {
       "type": "stat",
@@ -11162,9 +12236,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 311
+        "y": 344
       },
-      "id": 145
+      "id": 159
     },
     {
       "type": "row",
@@ -11175,9 +12249,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 319
+        "y": 352
       },
-      "id": 146
+      "id": 160
     },
     {
       "type": "timeseries",
@@ -11198,6 +12272,18 @@
           "range": true,
           "instant": false,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "max by (device) (bgw_satellite_voice_match_ready)",
+          "legendFormat": "{{device}} voice match ready",
+          "range": true,
+          "instant": false,
+          "refId": "B"
         }
       ],
       "fieldConfig": {
@@ -11256,14 +12342,14 @@
           "sort": "desc"
         }
       },
-      "description": "1 = the bridge holds the device's API connection. No data = VOICE_SATELLITE_ENABLED is off.",
+      "description": "1 = the bridge holds the device's API connection. No data = VOICE_SATELLITE_ENABLED is off. voice match ready (VOICE_MATCH_DEVICES rooms only): 1 = model + voiceprints loaded, 0 = that room answers any voice (alert VoiceMatchFailing).",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 320
+        "y": 353
       },
-      "id": 147
+      "id": 161
     },
     {
       "type": "timeseries",
@@ -11346,9 +12432,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 320
+        "y": 353
       },
-      "id": 148
+      "id": 162
     },
     {
       "type": "timeseries",
@@ -11427,14 +12513,14 @@
           "sort": "desc"
         }
       },
-      "description": "duplicate = another device heard the same wake word first and answered; this one stayed quiet.",
+      "description": "duplicate = another device heard the same wake word first and answered; this one stayed quiet. vacation = vacation mode ended the turn silently (no STT, brain or reply).",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 320
+        "y": 353
       },
-      "id": 149
+      "id": 163
     },
     {
       "type": "timeseries",
@@ -11462,8 +12548,8 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (wake_word) (increase(bgw_satellite_turn_total{result=~\"no_speech|empty_transcript\"}[24h]))",
-          "legendFormat": "{{wake_word}} nothing said",
+          "expr": "sum by (wake_word) (increase(bgw_satellite_turn_total{result=~\"no_speech|empty_transcript|not_recognized\"}[24h]))",
+          "legendFormat": "{{wake_word}} nothing said / not a known voice",
           "range": true,
           "instant": false,
           "refId": "B"
@@ -11525,14 +12611,14 @@
           "sort": "desc"
         }
       },
-      "description": "A wake followed by nothing said is almost always a false wake.",
+      "description": "A wake followed by nothing said is almost always a false wake. In voice-match rooms a TV or game wake ends as not_recognized (not a known voice) instead \u2014 a guest does too. In vacation mode turns end before STT, so this ratio means nothing while it's on.",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 328
+        "y": 361
       },
-      "id": 150
+      "id": 164
     },
     {
       "type": "timeseries",
@@ -11616,9 +12702,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 328
+        "y": 361
       },
-      "id": 151
+      "id": 165
     },
     {
       "type": "timeseries",
@@ -11714,9 +12800,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 328
+        "y": 361
       },
-      "id": 152
+      "id": 166
     },
     {
       "type": "timeseries",
@@ -11800,9 +12886,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 336
+        "y": 369
       },
-      "id": 153
+      "id": 167
     },
     {
       "type": "timeseries",
@@ -11886,9 +12972,217 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 336
+        "y": 369
       },
-      "id": 154
+      "id": 168
+    },
+    {
+      "type": "timeseries",
+      "title": "Voice Match Results (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (device, result) (increase(bgw_satellite_voice_match_total[24h]))",
+          "legendFormat": "{{device}} {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (device) (increase(bgw_satellite_voice_match_retry_total[24h]))",
+          "legendFormat": "{{device}} retried",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Rooms in VOICE_MATCH_DEVICES only (no data = voice match off). recognized = an enrolled voice, answered. Turned away silently: not_recognized (TV, game, a guest), contested (another device heard the wake word too \u2014 maybe the owner from the next room), too_short. unavailable / failed = it could not check, so the turn went ahead unchecked (fail open; alert VoiceMatchFailing). retried = turned away, then recognized within 30 s: most likely a false reject of the owner \u2014 a rising count means the threshold is too strict for that room.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 377
+      },
+      "id": 169
+    },
+    {
+      "type": "timeseries",
+      "title": "Voice Match Scores by Band (24h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (device) (increase(bgw_satellite_voice_match_score_bucket{le=\"0.25\"}[24h]))",
+          "legendFormat": "{{device}} < 0.25 (clearly not enrolled)",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (device) (increase(bgw_satellite_voice_match_score_bucket{le=\"0.45\"}[24h])) - sum by (device) (increase(bgw_satellite_voice_match_score_bucket{le=\"0.25\"}[24h]))",
+          "legendFormat": "{{device}} 0.25-0.45 (near the threshold)",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (device) (increase(bgw_satellite_voice_match_score_count[24h])) - sum by (device) (increase(bgw_satellite_voice_match_score_bucket{le=\"0.45\"}[24h]))",
+          "legendFormat": "{{device}} > 0.45 (clearly enrolled)",
+          "range": true,
+          "instant": false,
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "How many questions scored in each band (1 = same voice as an enrolled one). Measured: owner ~0.4-0.8, TV <= 0.3; VOICE_MATCH_THRESHOLD (default 0.35) sits in the middle band. A big middle band = the threshold decides a lot of questions \u2014 check retried and the per-question `voice match ... score=` lines in Loki before moving it.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 377
+      },
+      "id": 170
     },
     {
       "type": "row",
@@ -11899,9 +13193,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 344
+        "y": 385
       },
-      "id": 155
+      "id": 171
     },
     {
       "type": "timeseries",
@@ -11984,9 +13278,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 345
+        "y": 386
       },
-      "id": 156
+      "id": 172
     },
     {
       "type": "timeseries",
@@ -12070,9 +13364,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 345
+        "y": 386
       },
-      "id": 157
+      "id": 173
     },
     {
       "type": "timeseries",
@@ -12156,9 +13450,949 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 345
+        "y": 386
       },
-      "id": 158
+      "id": 174
+    },
+    {
+      "type": "row",
+      "title": "Light Phone",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 394
+      },
+      "id": 175
+    },
+    {
+      "type": "stat",
+      "title": "Light Bridge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "2 * max(bgw_light_enabled{state=\"configured\"}) - max(bgw_light_enabled{state=\"effective\"})",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OFF IN .ENV",
+                  "color": "blue",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ON",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "TURNED ITSELF OFF",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Whether the Light Phone bridge serves /light/v1. OFF IN .ENV = LIGHT_ENABLED=false (expected if you don't use the phone). TURNED ITSELF OFF = .env has LIGHT_ENABLED=true but the orchestrator switched the bridge off at startup, so the phone gets 404 on every call and LightPhoneSilent can't fire: LightBridgeOff. The cause is one ERROR line: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' (a refused Light setting, the orchestrator not on light-edge-net, or an init failure). Fix it, then docker compose up -d --force-recreate orchestrator. Set once at startup. No data = orchestrator down.",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 395
+      },
+      "id": 176
+    },
+    {
+      "type": "stat",
+      "title": "Since the Light Phone Last Called",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 21600
+              },
+              {
+                "color": "red",
+                "value": 43200
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "How long since an approved Light Phone last called /light/v1 (any call: status, sync, chat, voice). The tool polls about every 15 min while the phone is on, but Android's Doze can space that hours apart on a phone lying still, and the phone may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it fires 30 min later). One timestamp for all phones: a second phone that keeps calling hides a silent one. 'No data' = no approved phone, or the bridge is off (the Light Bridge stat says which kind of off).",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 395
+      },
+      "id": 177
+    },
+    {
+      "type": "stat",
+      "title": "Approved Light Phones",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_light_devices_approved",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "yellow",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Approved phones, push or not (LightPhoneSilent's gate). 0 with LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the phone was removed or never approved (python3 scripts/light_pair.py --list), or the bridge switched itself off at startup (Light Bridge stat red, LightBridgeOff).",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 395
+      },
+      "id": 178
+    },
+    {
+      "type": "stat",
+      "title": "Push-Capable Light Phones",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_light_devices",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Approved phones with a working push endpoint. 0 is normal while LightOS gives the phone no push endpoint (it still polls). A drop after a push came back 'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 395
+      },
+      "id": 179
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Chat Turns (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_chat_turns_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "done = answered while the phone waited; late = answered after it stopped waiting (a push wake when the phone has push, else the reply arrives at the next /sync, ~15 min); asleep = brain asleep and no wake (off, or it couldn't be sent); asleep_timeout = a woken brain never came up; busy = 2 turns already running; rate_limited / duplicate / error. A voice turn's think stage counts here too. No data = no turns in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 400
+      },
+      "id": 180
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Voice Turns (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, result) (increase(bgw_light_voice_turns_total[6h])) > 0",
+          "legendFormat": "{{kind}} / {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "kind: turn = the phone spoke; speak = 'Hear it' on a typed reply. empty = nothing heard. stt_down, by the WARNING's reason: wake_off = speech-to-text unreachable and wake off; wake_failed = the wake call failed; wake_timeout = woken but not ready in time; stt_error = reachable but the transcription failed. brain_error = the chat turn was refused, timed out (chat_timeout), or ended asleep / asleep_timeout / error (the apology is still spoken). tts_down = the voice failed, the text reply still stands. bad_audio / busy / rate_limited / duplicate / error. Each failed job logs one WARNING '[LIGHT] Voice job \u2026 ended <result> (<reason>)'. No data = no voice turns in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 400
+      },
+      "id": 181
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Shortcuts Run (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Home Assistant shortcuts from the phone. refused = ha_guard said no; unknown = no such shortcut; unknown_entity = HA doesn't know a device in it; ha_error = the HA call failed; config_error = HA not configured. No data = none run in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 400
+      },
+      "id": 182
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Turn Time p95 (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(bgw_light_chat_duration_seconds_bucket[6h])))",
+          "legendFormat": "chat turn",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(bgw_light_voice_stage_seconds_bucket[6h])))",
+          "legendFormat": "voice {{stage}}",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Chat turn = message in to reply ready; it includes voice turns' think stage. Voice stages: transcribe (includes a Helios wake, so 1-3 min after a sleep is normal), think (the chat turn), speak (all TTS segments together). Gaps = no turns in the window.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 400
+      },
+      "id": 183
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Push Wake-ups (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_push_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "One per device per wake. Sent: ok; gone = the endpoint was dropped (404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: debounced; no_devices (no phone has push: the live phone today); stale = during the debounce the phone was removed, unapproved or lost its push endpoint. LightPushFailing fires on failures with no ok in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 408
+      },
+      "id": 184
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Auth Refusals (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(bgw_light_auth_failures_total[1h])) > 0",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_light_lockouts_total[1h])) > 0",
+          "legendFormat": "lockouts",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_light_edge_blocked_total[1h])) > 0",
+          "legendFormat": "edge: path outside /light/v1",
+          "range": true,
+          "instant": false,
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Refused /light/v1 requests. missing / bad_token = no or wrong LIGHT_TOKEN: Funnel is public, so some of this is the internet; locked_out = a bad token during a lockout; lockouts = more than 20 bad tokens in a minute (LightAuthLockout). bad_device (a bad X-Light-Device header) and rate_limited (a phone over its per-minute budget) need the real token, so they are never internet noise. A steady bad_token at the poll rate (~4/h) while the age stat grows = the phone holds a rotated token: re-pair it. The edge line should never appear: light-edge forwarded a path outside /light/v1. No data = nothing refused in the hour.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 408
+      },
+      "id": 185
+    },
+    {
+      "type": "timeseries",
+      "title": "Request Bodies Refused Before Auth, All Routes (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (surface, reason) (increase(bgw_request_body_refused_total[1h])) > 0",
+          "legendFormat": "{{surface}} / {{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "RequestSizeLimitMiddleware refusals, before any auth. surface: light = any /light/ path (from Funnel, the LAN or the tailnet), api = every other route. reason: length_required (411: no length where one is needed, or any Transfer-Encoding on /light/), too_large (413), bad_length (400). No alert on purpose: anyone on the internet can drive surface=light. A steady light / length_required line right after a phone update = the app started sending chunked bodies. No data = nothing refused in the hour.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 408
+      },
+      "id": 186
     },
     {
       "type": "row",
@@ -12169,9 +14403,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 353
+        "y": 416
       },
-      "id": 159
+      "id": 187
     },
     {
       "type": "stat",
@@ -12237,9 +14471,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 354
+        "y": 417
       },
-      "id": 160
+      "id": 188
     },
     {
       "type": "stat",
@@ -12305,9 +14539,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 354
+        "y": 417
       },
-      "id": 161
+      "id": 189
     },
     {
       "type": "timeseries",
@@ -12391,9 +14625,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 354
+        "y": 417
       },
-      "id": 162
+      "id": 190
     },
     {
       "type": "stat",
@@ -12459,9 +14693,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 354
+        "y": 417
       },
-      "id": 163
+      "id": 191
     },
     {
       "type": "row",
@@ -12472,9 +14706,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 362
+        "y": 425
       },
-      "id": 164
+      "id": 192
     },
     {
       "type": "stat",
@@ -12540,9 +14774,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 363
+        "y": 426
       },
-      "id": 165
+      "id": 193
     },
     {
       "type": "timeseries",
@@ -12626,9 +14860,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 363
+        "y": 426
       },
-      "id": 166
+      "id": 194
     },
     {
       "type": "timeseries",
@@ -12712,9 +14946,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 363
+        "y": 426
       },
-      "id": 167
+      "id": 195
     },
     {
       "type": "row",
@@ -12725,9 +14959,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 371
+        "y": 434
       },
-      "id": 168
+      "id": 196
     },
     {
       "type": "stat",
@@ -12797,9 +15031,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 372
+        "y": 435
       },
-      "id": 169
+      "id": 197
     },
     {
       "type": "timeseries",
@@ -12883,9 +15117,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 372
+        "y": 435
       },
-      "id": 170
+      "id": 198
     },
     {
       "type": "timeseries",
@@ -12969,9 +15203,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 372
+        "y": 435
       },
-      "id": 171
+      "id": 199
     },
     {
       "type": "logs",
@@ -13010,9 +15244,9 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 380
+        "y": 443
       },
-      "id": 172
+      "id": 200
     },
     {
       "type": "row",
@@ -13023,9 +15257,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 388
+        "y": 451
       },
-      "id": 173
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -13109,9 +15343,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 389
+        "y": 452
       },
-      "id": 174
+      "id": 202
     },
     {
       "type": "timeseries",
@@ -13219,9 +15453,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 389
+        "y": 452
       },
-      "id": 175
+      "id": 203
     },
     {
       "type": "timeseries",
@@ -13317,9 +15551,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 389
+        "y": 452
       },
-      "id": 176
+      "id": 204
     },
     {
       "type": "logs",
@@ -13358,9 +15592,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 389
+        "y": 452
       },
-      "id": 177
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -13444,9 +15678,9 @@
         "h": 8,
         "w": 4,
         "x": 16,
-        "y": 389
+        "y": 452
       },
-      "id": 178
+      "id": 206
     },
     {
       "type": "timeseries",
@@ -13530,9 +15764,9 @@
         "h": 8,
         "w": 4,
         "x": 20,
-        "y": 389
+        "y": 452
       },
-      "id": 179
+      "id": 207
     },
     {
       "type": "timeseries",
@@ -13628,9 +15862,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 397
+        "y": 460
       },
-      "id": 180
+      "id": 208
     },
     {
       "type": "timeseries",
@@ -13738,9 +15972,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 397
+        "y": 460
       },
-      "id": 181
+      "id": 209
     },
     {
       "type": "stat",
@@ -13810,9 +16044,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 397
+        "y": 460
       },
-      "id": 182
+      "id": 210
     },
     {
       "type": "row",
@@ -13823,9 +16057,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 405
+        "y": 468
       },
-      "id": 183
+      "id": 211
     },
     {
       "type": "stat",
@@ -13886,9 +16120,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 406
+        "y": 469
       },
-      "id": 184
+      "id": 212
     },
     {
       "type": "timeseries",
@@ -13972,9 +16206,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 406
+        "y": 469
       },
-      "id": 185
+      "id": 213
     },
     {
       "type": "stat",
@@ -14035,9 +16269,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 406
+        "y": 469
       },
-      "id": 186
+      "id": 214
     },
     {
       "type": "timeseries",
@@ -14123,11 +16357,11 @@
       "description": "Jobs APScheduler dropped after their 300s misfire grace lapsed during an event-loop stall. One-shot families (reminder, focus) are lost permanently \u2014 there is no runtime re-schedule. Any bar here is a dropped job; 0/flat is healthy.",
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
-        "y": 414
+        "y": 477
       },
-      "id": 187
+      "id": 215
     },
     {
       "type": "stat",
@@ -14191,11 +16425,11 @@
       "description": "Total scheduler jobs dropped in the last 7 days across all families. Non-zero = the event loop stalled past the misfire grace and silently discarded work.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 414
+        "w": 6,
+        "x": 6,
+        "y": 477
       },
-      "id": 188
+      "id": 216
     },
     {
       "type": "stat",
@@ -14259,11 +16493,79 @@
       "description": "Cumulative drops per family since orchestrator start. Which family is being lost points at where to look first.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 414
+        "w": 6,
+        "x": 12,
+        "y": 477
       },
-      "id": 189
+      "id": 217
+    },
+    {
+      "type": "stat",
+      "title": "Log Lines Withheld (7d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_log_lines_withheld_total[7d])) or vector(0)",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Log lines the redacting filter could not render or scrub, written as '[log line withheld: ...]: <Class> (<module>:<line>)' instead. Usually a format-args bug at that line; find it in Loki with |= \"log line withheld\". 0 is healthy.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 477
+      },
+      "id": 218
     },
     {
       "type": "stat",
@@ -14329,9 +16631,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 422
+        "y": 485
       },
-      "id": 190
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -14415,9 +16717,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 422
+        "y": 485
       },
-      "id": 191
+      "id": 220
     },
     {
       "type": "timeseries",
@@ -14525,9 +16827,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 422
+        "y": 485
       },
-      "id": 192
+      "id": 221
     },
     {
       "type": "stat",
@@ -14589,9 +16891,9 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 430
+        "y": 493
       },
-      "id": 193
+      "id": 222
     },
     {
       "type": "stat",
@@ -14661,9 +16963,9 @@
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 430
+        "y": 493
       },
-      "id": 194
+      "id": 223
     },
     {
       "type": "timeseries",
@@ -14747,9 +17049,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 430
+        "y": 493
       },
-      "id": 195
+      "id": 224
     },
     {
       "type": "timeseries",
@@ -14833,9 +17135,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 430
+        "y": 493
       },
-      "id": 196
+      "id": 225
     },
     {
       "type": "row",
@@ -14846,9 +17148,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 438
+        "y": 501
       },
-      "id": 197
+      "id": 226
     },
     {
       "type": "stat",
@@ -14910,9 +17212,9 @@
         "h": 6,
         "w": 4,
         "x": 0,
-        "y": 439
+        "y": 502
       },
-      "id": 198
+      "id": 227
     },
     {
       "type": "stat",
@@ -14984,9 +17286,9 @@
         "h": 6,
         "w": 4,
         "x": 4,
-        "y": 439
+        "y": 502
       },
-      "id": 199
+      "id": 228
     },
     {
       "type": "stat",
@@ -15062,9 +17364,9 @@
         "h": 6,
         "w": 4,
         "x": 8,
-        "y": 439
+        "y": 502
       },
-      "id": 200
+      "id": 229
     },
     {
       "type": "stat",
@@ -15144,9 +17446,9 @@
         "h": 6,
         "w": 4,
         "x": 12,
-        "y": 439
+        "y": 502
       },
-      "id": 201
+      "id": 230
     },
     {
       "type": "timeseries",
@@ -15230,9 +17532,9 @@
         "h": 6,
         "w": 8,
         "x": 16,
-        "y": 439
+        "y": 502
       },
-      "id": 202
+      "id": 231
     },
     {
       "type": "row",
@@ -15243,9 +17545,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 445
+        "y": 508
       },
-      "id": 203
+      "id": 232
     },
     {
       "type": "logs",
@@ -15284,9 +17586,9 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 446
+        "y": 509
       },
-      "id": 204
+      "id": 233
     },
     {
       "type": "logs",
@@ -15325,9 +17627,9 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 446
+        "y": 509
       },
-      "id": 205
+      "id": 234
     }
   ]
 }

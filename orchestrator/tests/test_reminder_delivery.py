@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from orchestrator import reminder_manager, shared, state_store, tool_handlers
 
 VOICE_OK = {"success": True, "speaker": "media_player.test"}
@@ -230,6 +232,68 @@ async def test_late_delivery_at_night_skips_speakers(tmp_db, delivery_clean_sche
     mock_voice.assert_not_called()
     mock_phone.assert_called_once()
     assert _status("r1") == "completed"
+
+
+# ---------------------------------------------------------------------------
+# Vacation mode: the phone carries every reminder, the speakers none
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("target", ["both", "voice"])
+async def test_vacation_mode_delivers_to_the_phone_only(
+    tmp_db, delivery_clean_scheduler, delivery_channels_off, monkeypatch, target
+):
+    """A voice-only reminder still reaches someone (the owner's phone), and
+    nothing is kept pending to replay on the house speakers on return."""
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    _mk_reminder("r1", target=target)
+
+    mock_voice, mock_phone = await _deliver("r1")
+
+    mock_voice.assert_not_called()
+    mock_phone.assert_called_once()
+    assert _status("r1") == "completed"
+    assert delivery_clean_scheduler.get_job("reminder_r1_retry") is None
+
+
+async def test_vacation_mode_under_sleep_mode_defers_the_push(
+    tmp_db, delivery_clean_scheduler, delivery_channels_off, monkeypatch
+):
+    """Sleep mode still holds a voice/both reminder whole (no 3am buzz), even
+    though vacation mode moved it to the phone."""
+    from orchestrator import vacation_mode
+
+    monkeypatch.setattr(vacation_mode, "_since", "2026-12-02T21:30:00-06:00")
+    monkeypatch.setattr(shared, "DND_ACTIVE", True)
+    _mk_reminder("r1", target="both")
+
+    mock_voice, mock_phone = await _deliver("r1", attempt=1)
+
+    mock_voice.assert_not_called()
+    mock_phone.assert_not_called()
+    assert _status("r1") == "pending"
+    job = delivery_clean_scheduler.get_job("reminder_r1_retry")
+    assert job is not None and job.kwargs["attempt"] == 1  # not a failed attempt
+    assert _retry_seconds_from_now(job) > 25 * 60
+
+
+async def test_vacation_switched_on_mid_delivery_retries_soon_without_an_attempt(
+    tmp_db, delivery_clean_scheduler, delivery_channels_off
+):
+    """The race: vacation mode came on between the check and the speaker call.
+    Not a failure; the retry a minute later goes phone-only."""
+    _mk_reminder("r1", target="both")
+    vacation = {"success": True, "suppressed": True, "reason": "vacation_mode"}
+
+    _, mock_phone = await _deliver("r1", voice=vacation, attempt=MAX_ATTEMPTS - 1)
+
+    mock_phone.assert_not_called()
+    assert _status("r1") == "pending"
+    job = delivery_clean_scheduler.get_job("reminder_r1_retry")
+    assert job is not None and job.kwargs["attempt"] == MAX_ATTEMPTS - 1
+    assert _retry_seconds_from_now(job) <= 61
 
 
 # ---------------------------------------------------------------------------

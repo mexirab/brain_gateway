@@ -359,6 +359,7 @@ def test_delete_recurring_happy_then_second_delete_404(client):
         ("/api/config/quiet_hours", b"not json"),
         ("/api/config/routines", b"{not json"),
         ("/api/config/speakers", b"{not json"),
+        ("/api/config/vacation", b"{not json"),
     ],
 )
 def test_put_malformed_json_returns_400(client, path, body):
@@ -403,6 +404,73 @@ def test_three_puts_produce_three_audit_rows(client):
     panels = [r["panel"] for r in rows]
     assert len(panels) == 3, f"expected 3 audit rows, got {panels}"
     assert panels == ["identity", "selfcare", "quiet_hours"]
+
+
+# ---------------------------------------------------------------------------
+# Vacation mode — /api/config/vacation
+# ---------------------------------------------------------------------------
+
+
+def test_vacation_off_by_default(client):
+    r = client.get("/api/config/vacation", headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == {"enabled": False, "since": None}
+
+
+def test_vacation_on_off_round_trip(client):
+    from orchestrator import vacation_mode
+
+    on = client.put("/api/config/vacation", json={"enabled": True}, headers=AUTH)
+    assert on.status_code == 200, on.text
+    assert on.json()["enabled"] is True and on.json()["since"]
+    assert vacation_mode.is_on() is True
+    assert client.get("/api/config/vacation", headers=AUTH).json() == on.json()
+
+    off = client.put("/api/config/vacation", json={"enabled": False}, headers=AUTH)
+    assert off.json() == {"enabled": False, "since": None}
+    assert vacation_mode.is_on() is False
+
+
+def test_vacation_audit_row_only_on_a_real_change(client):
+    from orchestrator import state_store
+
+    for enabled in (True, True, False, False):
+        assert client.put("/api/config/vacation", json={"enabled": enabled}, headers=AUTH).status_code == 200
+
+    with state_store.get_db() as conn:
+        rows = conn.execute("SELECT panel FROM config_changes WHERE panel = 'vacation'").fetchall()
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"enabled": "false"}, id="string-false"),
+        pytest.param({"enabled": 1}, id="int"),
+        pytest.param({}, id="missing"),
+        pytest.param({"enabled": True, "until": "2026-12-20"}, id="extra-key"),
+        pytest.param([True], id="not-object"),
+    ],
+)
+def test_vacation_bad_body_returns_400_and_changes_nothing(client, body):
+    from orchestrator import vacation_mode
+
+    r = client.put("/api/config/vacation", json=body, headers=AUTH)
+    assert r.status_code == 400, r.text
+    assert vacation_mode.is_on() is False
+
+
+def test_vacation_write_failure_returns_500_and_stays_off(client, monkeypatch):
+    from orchestrator import state_store, vacation_mode
+
+    def _boom(key, value):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(state_store, "set_app_state", _boom)
+    r = client.put("/api/config/vacation", json={"enabled": True}, headers=AUTH)
+    assert r.status_code == 500
+    assert r.json()["detail"] == "Couldn't save vacation mode"
+    assert vacation_mode.is_on() is False
 
 
 # ---------------------------------------------------------------------------

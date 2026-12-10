@@ -67,4 +67,18 @@ describe('buildChatHistory', () => {
       { role: 'user', content: 'ok' },
     ]);
   });
+
+  it('keeps the raw announcement type in the label', () => {
+    // The orchestrator's write-tool gate reads the type: a routine step that
+    // named a calendar event must not come back as a plain "routine".
+    const history = buildChatHistory(
+      [{ role: 'assistant', content: 'Got it. Next: stretch.', announcementType: 'routine_event' }],
+      'okay',
+      [],
+    );
+    expect(history[0]).toEqual({
+      role: 'assistant',
+      content: '[Jess announced - routine_event]: Got it. Next: stretch.',
+    });
+  });
 });
