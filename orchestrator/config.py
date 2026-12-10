@@ -597,9 +597,11 @@ class Settings(BaseSettings):
     # approval (a pairing window opened by scripts/light_pair.py on the host).
     light_enabled: bool = False
     # What LIGHT_ENABLED said before validate_light_config could turn the
-    # bridge off (not a setting: no env var reaches a private attribute). Read
-    # it as ``light_requested``; bgw_light_enabled{state="configured"}.
+    # bridge off, and the validator's fixed reason if it did (not settings: no
+    # env var reaches a private attribute). Read them as ``light_requested``
+    # (bgw_light_enabled{state="configured"}) and ``light_off_reason``.
     _light_requested: bool = PrivateAttr(default=False)
+    _light_off_reason: str = PrivateAttr(default="")
     light_token: str = ""  # ≥ 32 chars, never equal to another secret (secrets.token_urlsafe(32))
     light_previous_token: str = ""  # rotation grace window: old token still accepted while set
     light_edge_subnet: str = "10.213.251.0/29"  # light-edge-net (docker-compose.yml); same .env variable
@@ -875,6 +877,12 @@ class Settings(BaseSettings):
         return self._light_requested
 
     @property
+    def light_off_reason(self) -> str:
+        """Why validate_light_config turned the bridge off: one of its fixed
+        reason strings (names a setting, never a value), or "" if it didn't."""
+        return self._light_off_reason
+
+    @property
     def pihole_url_list(self) -> List[str]:
         """Parse comma-separated Pi-hole URLs into a list."""
         if not self.pihole_urls:
@@ -1048,7 +1056,12 @@ class Settings(BaseSettings):
                     reason = "LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS is not valid IPv4"
             if reason:
                 # "bridge OFF", like light_auth's two: one grep finds all three causes.
+                # This runs while the settings load, before JSON logging is set up,
+                # so the line reaches docker logs as bare text with no level (Loki's
+                # level filters and the self-audit miss it): start_bridge logs the
+                # reason again through the JSON handler.
                 log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; Light Phone bridge OFF.")
+                self._light_off_reason = reason
                 object.__setattr__(self, "light_enabled", False)
         clamps = {
             "light_pairing_window_seconds": (60, 3600),

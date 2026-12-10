@@ -2380,13 +2380,13 @@ CODER_SESSIONS_TOTAL.labels(action="revoked")
 # configured 1 + effective 0 = the bridge turned itself off (LightBridgeOff):
 # every /light/ call then 404s uncounted, and LightPhoneSilent can't fire (no
 # approved phone is counted). The cause is the ERROR line containing "bridge OFF".
-LIGHT_ENABLED = Gauge(
+LIGHT_BRIDGE_STATE = Gauge(
     "bgw_light_enabled",
     "Light Phone bridge on (1) or off (0): as configured in .env, and in effect after the startup checks",
     ["state"],
 )
 for _s in ("configured", "effective"):
-    LIGHT_ENABLED.labels(state=_s)
+    LIGHT_BRIDGE_STATE.labels(state=_s)
 # reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
 #         rate_limited (a device over its per-minute budget)
 LIGHT_AUTH_FAILURES_TOTAL = Counter(

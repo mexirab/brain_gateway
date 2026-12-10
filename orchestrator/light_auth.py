@@ -30,6 +30,10 @@ other exemption except the coder-net guard:
    token is limited per device (``DEVICE_RATE_LIMIT`` a minute) instead of by
    the per-IP limiter, which edge traffic skips.
 
+Bridge startup lives here too: ``start_bridge`` runs ``startup_check`` and push
+init, fails closed, and sets ``bgw_light_enabled`` (configured vs effective,
+alert LightBridgeOff).
+
 Logs carry reasons and counts only, never a token or a header value.
 """
 
@@ -220,22 +224,32 @@ def startup_check() -> None:
 
 
 def start_bridge() -> None:
-    """Orchestrator startup for the whole bridge. Never raises.
+    """Orchestrator startup for the whole bridge (``_startup_logic`` calls it
+    unconditionally). Doesn't raise from the checks.
 
     Runs ``startup_check`` and, if the bridge is still on, ``light_push.init``
-    (seeds the device gauges). Any exception turns the bridge off: an
-    unchecked edge setup must not serve it (fail closed). Then records
-    ``bgw_light_enabled``: ``configured`` = LIGHT_ENABLED as .env had it
-    (``settings.light_requested``, read before the config validator could turn
-    it off), ``effective`` = whether the bridge serves. Both are set together,
-    after the checks, so a scrape never sees a half-finished startup.
+    (seeds the device gauges; it catches its own DB errors, so a failed seed
+    leaves the bridge on with a WARNING "Device gauge refresh failed"). Any
+    other exception turns the bridge off: an unchecked edge setup must not
+    serve it (fail closed). Then records ``bgw_light_enabled``: ``configured``
+    = LIGHT_ENABLED as .env had it (``settings.light_requested``, read before
+    the config validator could turn it off), ``effective`` = whether the bridge
+    serves. Both are set together, after the checks, so a scrape never sees a
+    half-finished startup.
     configured 1 + effective 0 is LightBridgeOff: while the bridge is off every
     /light/ call 404s uncounted (``check``) and no approved phone is counted,
-    so LightPhoneSilent can't fire. The cause is the ERROR line with "bridge OFF"
-    (config validator, this check, or the init failure below).
+    so LightPhoneSilent can't fire. The cause is an ERROR line with "bridge
+    OFF": the config validator's (repeated here, since its own line predates
+    JSON logging), ``startup_check``'s, or the init failure below.
     """
-    from orchestrator.metrics import LIGHT_ENABLED
+    from orchestrator.metrics import LIGHT_BRIDGE_STATE
 
+    if settings.light_requested and not settings.light_enabled:
+        # log-safe: a fixed reason string from validate_light_config (names a setting, never a value)
+        logger.error(
+            "[LIGHT] LIGHT_ENABLED=true but %s; Light Phone bridge OFF.",
+            settings.light_off_reason or "the config validator refused a Light setting",
+        )
     try:
         startup_check()
         if settings.light_enabled:
@@ -249,5 +263,5 @@ def start_bridge() -> None:
     except Exception as e:  # noqa: BLE001 — fail closed, never break startup
         object.__setattr__(settings, "light_enabled", False)
         logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
-    LIGHT_ENABLED.labels(state="configured").set(1 if settings.light_requested else 0)
-    LIGHT_ENABLED.labels(state="effective").set(1 if settings.light_enabled else 0)
+    LIGHT_BRIDGE_STATE.labels(state="configured").set(1 if settings.light_requested else 0)
+    LIGHT_BRIDGE_STATE.labels(state="effective").set(1 if settings.light_enabled else 0)

@@ -6,7 +6,7 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ## [Unreleased] — Alert when the Light Phone bridge turns itself off (2026-12-09)
 
-Branch `fix/light-bridge-off-alert`, built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).
+Branch `fix/light-bridge-off-alert` (PR #236), built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).
 
 ### Why
 With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at config load (`validate_light_config` refuses a Light setting), at startup when the orchestrator isn't on light-edge-net (`light_auth.startup_check`), or when push init raises. Then every `/light/` call 404s with no counter, `bgw_light_devices_approved` stays 0, and `LightPhoneSilent` (gated on it) can't fire. Only an ERROR log line said so.
@@ -20,13 +20,16 @@ With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at 
 ### Changed
 - `light_auth.start_bridge()` now holds the bridge's startup block (edge check, push init, fail closed on any exception) that sat inline in `orchestrator.py`, so the startup paths have tests.
 - The config validator's ERROR line ends `Light Phone bridge OFF.` (was `disabling the Light Phone bridge.`), so `grep 'bridge OFF'` finds all three causes.
+- That validator line is written while the settings load, before JSON logging exists, so it reaches `docker logs` as bare text with no level: Loki's level filters and the self-audit miss it. `start_bridge()` now repeats it as `[LIGHT] LIGHT_ENABLED=true but <reason>; Light Phone bridge OFF.` through the JSON handler (`settings.light_off_reason` keeps the validator's fixed reason string).
+- Runbook: `grep 'bridge OFF' | tail -1`, with Loki `{container="brain-orchestrator"} |= "bridge OFF"` once `docker logs` has rotated. A state-DB failure at startup is not a bridge-off cause: `light_push.init()` catches it, and the bridge stays on with WARNING `Device gauge refresh failed`.
+- `.claude/agents/prod-support.md`: Light Phone metric table + a "The Light Phone gets nothing" diagnosis entry.
 - `orchestrator/metrics.py` comments: the request-body counter has a Grafana panel now; `bgw_light_push_total{result="stale"}` is not a send (the phone was removed, unapproved or lost push during the debounce), so it moved to the not-a-send list (HELP text too).
 
 ### Upgrade actions
 None beyond the deploy (CI recreates the orchestrator and reloads the rules). Check the rule loaded: `curl -s localhost:9090/api/v1/rules | grep -c LightBridgeOff` should print 1.
 
 ### Files
-`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `CHANGELOG.md`
+`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
 
 ---
 

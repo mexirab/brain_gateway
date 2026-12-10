@@ -200,7 +200,7 @@ Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
 - `LightAuthLockout`: bad tokens hammering `/light/v1`.
 - `LightPhoneSilent`: no approved phone (push or not) has called in 12 h+, so Funnel or the edge may be down, or the token was rotated without re-pairing. 12 h leaves room for a phone switched off overnight; once a day while it lasts.
-- `LightBridgeOff`: `.env` has `LIGHT_ENABLED=true` but the orchestrator turned the bridge off at startup (a refused Light setting, not on light-edge-net, or an init failure), so the phone gets 404 everywhere and `LightPhoneSilent` can't fire. `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'` names the cause; fix it, then recreate the orchestrator. Once a day while it lasts.
+- `LightBridgeOff`: `.env` has `LIGHT_ENABLED=true` but the orchestrator turned the bridge off at startup (a refused Light setting, not on light-edge-net, or an init failure), so the phone gets 404 everywhere and `LightPhoneSilent` can't fire. `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` names the cause (Loki keeps it longer: `{container="brain-orchestrator"} |= "bridge OFF"`); fix it, then recreate the orchestrator. Once a day while it lasts.
 
 Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge; Grafana: the "Light Phone" row of the "Brain Gateway" dashboard. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
 
