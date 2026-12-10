@@ -3667,11 +3667,25 @@ async def test_voice_match_rooms_score_at_once_on_the_shared_matcher(make_sat, m
     voice_match.save_voiceprints(str(prints), {"owner": owner})
     matcher = voice_match.VoiceMatcher(str(tmp_path / "voice_match" / "missing.onnx"), str(prints))
     both = threading.Barrier(2, timeout=5)
+    # A finished call frees its slot at once (done-callback), so the first two
+    # must stay in flight until the third has asked, or it could take a slot.
+    refused = threading.Event()
+    real_run = matcher._run
+
+    async def run_spy(fn, *args, timeout):
+        try:
+            return await real_run(fn, *args, timeout=timeout)
+        except voice_match.VoiceMatchUnavailable as e:
+            if e.reason == "busy":
+                refused.set()
+            raise
 
     def embed(samples):
         both.wait()  # returns only while the other room's question is being scored too
+        refused.wait(timeout=5)  # both slots held until the third room has been turned away
         return owner
 
+    monkeypatch.setattr(matcher, "_run", run_spy)
     monkeypatch.setattr(matcher, "embed", embed)
     rooms = [
         _vm_sat(make_sat, monkeypatch, matcher),
@@ -3687,6 +3701,7 @@ async def test_voice_match_rooms_score_at_once_on_the_shared_matcher(make_sat, m
         await _say(sat.handle_audio, UTTERANCE)
     await asyncio.gather(*(_drain(sat) for sat, _ in rooms))
 
+    assert refused.is_set(), "the third room was never turned away busy"
     after = [(_voice_match("recognized", n), _voice_match("failed", n)) for n in names]
     assert after == [
         (before[0][0] + 1, before[0][1]),

@@ -47,7 +47,21 @@ PRESERVED_STEP_KEYS = {
     "calendar_days_ahead",
 }
 
-VALID_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+ALL_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+VALID_DAYS = set(ALL_DAYS)
+# Hand-edited YAML may spell days out or abbreviate them ("Monday", "Tues",
+# "Thurs"); the scheduler took the first 3 letters before trigger_days()
+# existed, so those keep working. A prefix must be 3+ letters of a full name,
+# so "mon-fri" and "funday" are still refused.
+_FULL_DAY_NAMES = {
+    "monday": "mon",
+    "tuesday": "tue",
+    "wednesday": "wed",
+    "thursday": "thu",
+    "friday": "fri",
+    "saturday": "sat",
+    "sunday": "sun",
+}
 
 
 def _base_path() -> str:
@@ -265,11 +279,15 @@ def list_routines_for_panel() -> Dict[str, Any]:
         except Exception:
             pass
 
+        trigger = r.get("trigger") if isinstance(r.get("trigger"), dict) else {}
+        # Same days rule as the scheduler (trigger_days): a missing key shows
+        # every day; [] and invalid days (never scheduled) both show as off.
+        days = trigger_days(trigger)
         out[rid] = {
             "display_name": r.get("display_name", rid.title()),
             "trigger": {
-                "time": (r.get("trigger") or {}).get("time", "07:00"),
-                "days": (r.get("trigger") or {}).get("days", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]),
+                "time": trigger.get("time", "07:00"),
+                "days": days if days is not None else [],
             },
             "speaker": r.get("speaker", ""),
             "nudge_delay_minutes": r.get("nudge_delay_minutes", 10),
@@ -291,15 +309,17 @@ _reload_lock = asyncio.Lock()
 
 
 async def reload_routines_and_reschedule() -> Dict[str, Any]:
-    """Called from the PUT handler after a successful save. Updates
-    `routine_manager._routines` in place AND replaces the
-    `routine_<id>` cron jobs in APScheduler so a time/day change takes
-    effect without restart.
+    """Called at startup (orchestrator lifespan) and from the PUT handler
+    after a successful save. Updates `routine_manager._routines` in place
+    AND replaces the `routine_<id>` cron jobs in APScheduler so a time/day
+    change takes effect without restart. Whether a routine gets a job at
+    all is decided by `routine_cron_fields()` (no days = not scheduled).
 
     Returns a small dict useful for the API response and tests:
         {"loaded": ["morning", "evening"],
          "rescheduled": ["routine_morning", "routine_evening"],
-         "removed": ["routine_old_id"]}  # ids that no longer exist
+         "not_scheduled": ["nap"],          # routine ids: off (no days) or invalid
+         "removed": ["routine_old_id"]}  # jobs with no live trigger any more
 
     Concurrency: serialized via a module-level `asyncio.Lock` so two
     simultaneous PUTs can't interleave and silently delete each other's
@@ -307,6 +327,90 @@ async def reload_routines_and_reschedule() -> Dict[str, Any]:
     """
     async with _reload_lock:
         return await _reschedule_locked()
+
+
+def trigger_days(trigger: Any) -> Optional[List[str]]:
+    """A trigger's days as 3-letter keys in week order (`["mon", "fri"]`).
+
+    No `days` key (or no trigger mapping at all): all seven, the documented
+    YAML default. `days: []`: `[]` (the routine is off). Present but not a
+    list of day names (null, a string, an unknown name): None, meaning
+    invalid. `mon`, `Monday`, `Tues`, `THURS` (3+ letters of a full name,
+    any case) are accepted; duplicates collapse. Shared by
+    `routine_cron_fields()` (what gets scheduled) and
+    `list_routines_for_panel()` (what the Settings panel shows), so for a
+    scheduled routine the panel shows exactly the days the scheduler uses.
+    """
+    if not isinstance(trigger, dict) or "days" not in trigger:
+        return list(ALL_DAYS)
+    raw_days = trigger["days"]
+    if not isinstance(raw_days, list):
+        return None
+    picked = set()
+    for d in raw_days:
+        key = d.strip().lower() if isinstance(d, str) else ""
+        if len(key) >= 3:
+            key = next((short for full, short in _FULL_DAY_NAMES.items() if full.startswith(key)), key)
+        if key not in VALID_DAYS:
+            return None
+        picked.add(key)
+    return [d for d in ALL_DAYS if d in picked]
+
+
+def routine_cron_fields(rid: str, rdef: Any) -> Optional[Dict[str, Any]]:
+    """The APScheduler cron fields (`hour`, `minute`, `day_of_week`) for one
+    routine, or None when the routine must NOT be scheduled.
+
+    This is THE rule for when a routine's trigger fires. Startup and every
+    Settings save both reach it through `reload_routines_and_reschedule()`,
+    so the two can't disagree again. (They did until 2026-12: startup turned
+    `days: []` into `day_of_week=""`, APScheduler raised, and that one error
+    left every routine unscheduled; the save path read `[]` as every day.)
+
+    - Not a `scheduled` trigger (manual, or no trigger at all): None, silent.
+    - `trigger.time` missing or not a valid HH:MM: None, WARNING.
+    - `trigger.days` key absent: every day. That's the documented YAML default.
+    - `trigger.days: []`: None, INFO. The Settings panel saves this when every
+      day is deselected, so it means "off", never "every day".
+    - `trigger.days` present but not a list of day names (null, a string, an
+      unknown name like "funday"): None, WARNING. Never guess: a typo must not
+      start a routine on days the owner didn't pick.
+
+    Day names: see `trigger_days()`. This module's scheduling logs carry the
+    routine id only, never its name, time, days or steps.
+    """
+    if not isinstance(rdef, dict):
+        logger.warning(f"[ROUTINES] Not scheduling {rid}: routine is not a mapping")
+        return None
+    trigger = rdef.get("trigger")
+    if not isinstance(trigger, dict) or trigger.get("type") != "scheduled":
+        return None
+
+    time_str = trigger.get("time")
+    try:
+        _validate_hhmm(time_str, "trigger.time")
+        hour, minute = (int(p) for p in time_str.split(":"))
+    except ValueError:
+        logger.warning(f"[ROUTINES] Not scheduling {rid}: trigger.time is missing or not HH:MM")
+        return None
+
+    days = trigger_days(trigger)
+    if days is None:
+        logger.warning(f"[ROUTINES] Not scheduling {rid}: trigger.days is not a list of day names")
+        return None
+    if not days:
+        logger.info(f"[ROUTINES] Not scheduling {rid}: no days selected (routine is off)")
+        return None
+    return {"hour": hour, "minute": minute, "day_of_week": ",".join(days)}
+
+
+def _is_manual_routine(rdef: Any) -> bool:
+    """A routine with no `scheduled` trigger: it never gets a cron job, by
+    design, so it isn't reported as "not scheduled"."""
+    if not isinstance(rdef, dict):
+        return False
+    trigger = rdef.get("trigger")
+    return not isinstance(trigger, dict) or trigger.get("type") != "scheduled"
 
 
 def _is_routine_trigger_job(job_id: str) -> bool:
@@ -329,44 +433,53 @@ async def _reschedule_locked() -> Dict[str, Any]:
 
     # 1. Reload routine_manager._routines from disk
     await routine_manager.load_routines(effective_path())
-    loaded = sorted(routine_manager._routines.keys())
+    # key=str: hand-edited YAML can mix key types (`1:` is an int, `on:` a
+    # bool); a TypeError here would leave every routine unscheduled.
+    loaded = sorted(routine_manager._routines.keys(), key=str)
 
     # 2. Find existing routine trigger jobs in the scheduler so we can prune
     #    (never the routine_nudge_* jobs — see _is_routine_trigger_job)
     existing_routine_jobs = {job.id for job in scheduler.get_jobs() if _is_routine_trigger_job(job.id)}
 
-    # 3. Re-register cron triggers from the freshly loaded YAML
+    # 3. Re-register cron triggers from the freshly loaded YAML. Each routine
+    #    gets its own try/except: one bad routine must never stop the others
+    #    (a single loop-wide try/except once left every routine unscheduled).
     rescheduled: List[str] = []
+    not_scheduled: List[str] = []  # routine ids: off (no days) or invalid
     raw = load_routines()
-    for rid, rdef in (raw.get("routines") or {}).items():
-        trigger = rdef.get("trigger") or {}
-        if trigger.get("type") != "scheduled":
-            continue
-        time_str = trigger.get("time")
-        if not time_str:
+    routines = raw.get("routines") if isinstance(raw, dict) else None
+    if routines is not None and not isinstance(routines, dict):
+        logger.warning("[ROUTINES] routines file has no 'routines' mapping; nothing scheduled")
+        routines = None
+    for rid, rdef in (routines or {}).items():
+        job_id = f"routine_{rid}"
+        if str(rid).startswith("nudge_"):
+            # Its job id would sit in the routine_nudge_* namespace, which the
+            # prune step never touches (and could clash with a live nudge).
+            logger.warning(f"[ROUTINES] Not scheduling {rid}: ids starting 'nudge_' are reserved")
+            not_scheduled.append(str(rid))
             continue
         try:
-            hour, minute = map(int, time_str.split(":"))
-        except (ValueError, AttributeError):
-            logger.warning(f"[ROUTINES] Skipping {rid}: bad trigger.time={time_str!r}")
-            continue
-        days = trigger.get("days") or ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-        dow = ",".join(d[:3].lower() for d in days)
-        job_id = f"routine_{rid}"
-        scheduler.add_job(
-            trigger_routine,
-            trigger="cron",
-            hour=hour,
-            minute=minute,
-            day_of_week=dow,
-            args=[rid],
-            id=job_id,
-            name=f"Routine trigger: {rid}",
-            replace_existing=True,
-        )
-        rescheduled.append(job_id)
+            fields = routine_cron_fields(rid, rdef)
+            if fields is not None:
+                scheduler.add_job(
+                    trigger_routine,
+                    trigger="cron",
+                    **fields,
+                    args=[rid],
+                    id=job_id,
+                    name=f"Routine trigger: {rid}",
+                    replace_existing=True,
+                )
+                rescheduled.append(job_id)
+                continue
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[ROUTINES] Could not schedule {rid}: {type(e).__name__}")
+        if not _is_manual_routine(rdef):
+            not_scheduled.append(str(rid))
 
-    # 4. Remove any routine_* jobs whose routine has been deleted
+    # 4. Remove routine_* jobs with no live trigger any more: the routine was
+    #    deleted, turned off (no days) or became invalid
     removed: List[str] = []
     for job_id in existing_routine_jobs - set(rescheduled):
         try:
@@ -376,9 +489,15 @@ async def _reschedule_locked() -> Dict[str, Any]:
             logger.warning(f"[ROUTINES] Could not remove stale job {job_id}: {e}")
 
     logger.info(
-        f"[ROUTINES] Reloaded {len(loaded)} routine(s); rescheduled {sorted(rescheduled)}; removed {sorted(removed)}"
+        f"[ROUTINES] Reloaded {len(loaded)} routine(s); rescheduled {sorted(rescheduled)}; "
+        f"not scheduled {sorted(not_scheduled)}; removed {sorted(removed)}"
     )
-    return {"loaded": loaded, "rescheduled": sorted(rescheduled), "removed": sorted(removed)}
+    return {
+        "loaded": loaded,
+        "rescheduled": sorted(rescheduled),
+        "not_scheduled": sorted(not_scheduled),
+        "removed": sorted(removed),
+    }
 
 
 def reload_routines_path_only() -> Optional[str]:
