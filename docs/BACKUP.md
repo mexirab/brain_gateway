@@ -41,6 +41,10 @@ speaker model in it re-downloads. After a restore, run
 `docker exec brain-orchestrator python -m orchestrator.voice_match fetch` and
 enroll again (`docs/VOICE_AND_TTS.md` → Voice match); until then the
 voice-match rooms answer every voice and `VoiceMatchFailing` fires.
+`messages/` (the Light Phone's message store and its key, `docs/MESSAGES.md`) is
+excluded: other people's messages, kept 14 days as a cache of conversations
+whose history stays on the iPhone and the Mac. After a restore the store is
+simply empty; the first poll backfills it.
 
 ## Nightly jobs on Jupiter
 

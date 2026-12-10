@@ -31,9 +31,10 @@ Opening the thread on the phone marks it read here only (BlueBubbles can mark
 an iMessage chat read only with its Private API, which stays off). A message
 the owner sent from anywhere counts as having read the thread up to it.
 
-**Muted** threads (the owner's exclusion list, set from the phone) are stored
-and readable but never counted, and later never triaged, bannered or put in a
-digest.
+**Muted** threads (the owner's exclusion list, set from the phone) stay in
+the thread list and readable, flagged, but are never counted, and later never
+triaged, bannered or put in a digest: muting decides what notifies, never
+what the owner can see.
 
 Sync SQLite, called through ``asyncio.to_thread`` (same as ``inbox.py``).
 Logs carry id prefixes and counts, never names, addresses or text.
@@ -45,6 +46,7 @@ import contextlib
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -367,24 +369,38 @@ def _thread_view(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-def list_threads(limit: int = 30, before: Optional[float] = None) -> Dict[str, Any]:
-    """Unmuted threads, newest first (``before``: last_at of the previous
-    page's last row), and on the first page the muted ones (newest first)."""
+_CURSOR_RE = re.compile(r"^(\d{1,11}(?:\.\d{1,17})?):([0-9a-f]{20,32})\Z")
+
+
+def make_cursor(at: float, row_id: str) -> str:
+    """A page cursor: the last row's time and id (exact: ``repr`` round-trips)."""
+    return f"{at!r}:{row_id}"
+
+
+def parse_cursor(value: Optional[str]) -> Optional[Tuple[float, str]]:
+    """``(at, id)`` from a cursor ``make_cursor`` made, or None when malformed."""
+    match = _CURSOR_RE.fullmatch(value or "")
+    if not match:
+        return None
+    return float(match.group(1)), match.group(2)
+
+
+def list_threads(limit: int = 30, before: Optional[str] = None) -> Dict[str, Any]:
+    """Every thread by recent activity, newest first, muted ones included
+    (flagged): muting only keeps a thread out of the counts, never out of
+    sight. ``before``: the previous page's ``next_before``."""
     limit = max(1, min(limit, 50))
+    after = parse_cursor(before) if before else None
+    at, row_id = after if after else (float("inf"), "")
     with _db() as conn:
         rows = conn.execute(
-            "SELECT * FROM msg_threads WHERE muted = 0 AND last_at > 0 AND last_at < ? ORDER BY last_at DESC LIMIT ?",
-            (before if before is not None else float("inf"), limit + 1),
+            "SELECT * FROM msg_threads WHERE last_at > 0 AND (last_at < ? OR (last_at = ? AND id < ?))"
+            " ORDER BY last_at DESC, id DESC LIMIT ?",
+            (at, at, row_id, limit + 1),
         ).fetchall()
         items = [_thread_view(conn, r) for r in rows[:limit]]
-        muted: List[Dict[str, Any]] = []
-        if before is None:
-            muted_rows = conn.execute(
-                "SELECT * FROM msg_threads WHERE muted = 1 AND last_at > 0 ORDER BY last_at DESC LIMIT 50"
-            ).fetchall()
-            muted = [_thread_view(conn, r) for r in muted_rows]
-    next_before = items[-1]["last_at"] if len(rows) > limit and items else None
-    return {"items": items, "muted": muted, "next_before": next_before}
+    last = rows[limit - 1] if len(rows) > limit else None
+    return {"items": items, "next_before": make_cursor(last["last_at"], last["id"]) if last else None}
 
 
 def get_thread(tid: str) -> Optional[Dict[str, Any]]:
@@ -398,14 +414,17 @@ def get_thread(tid: str) -> Optional[Dict[str, Any]]:
     return view
 
 
-def thread_messages(tid: str, limit: int = 30, before: Optional[float] = None) -> Dict[str, Any]:
-    """The newest ``limit`` messages before ``before``, oldest first."""
+def thread_messages(tid: str, limit: int = 30, before: Optional[str] = None) -> Dict[str, Any]:
+    """The newest ``limit`` messages before the cursor ``before``, oldest first."""
     limit = max(1, min(limit, 50))
+    after = parse_cursor(before) if before else None
+    at, row_id = after if after else (float("inf"), "")
     now = time.time()
     with _db() as conn:
         rows = conn.execute(
-            "SELECT * FROM msg_messages WHERE thread_id = ? AND at < ? ORDER BY at DESC LIMIT ?",
-            (tid, before if before is not None else float("inf"), limit + 1),
+            "SELECT * FROM msg_messages WHERE thread_id = ? AND (at < ? OR (at = ? AND id < ?))"
+            " ORDER BY at DESC, id DESC LIMIT ?",
+            (tid, at, at, row_id, limit + 1),
         ).fetchall()
     page = list(reversed(rows[:limit]))
     items = []
@@ -423,7 +442,8 @@ def thread_messages(tid: str, limit: int = 30, before: Optional[float] = None) -
                 "status": status,
             }
         )
-    return {"items": items, "next_before": page[0]["at"] if len(rows) > limit and page else None}
+    oldest = page[0] if len(rows) > limit and page else None
+    return {"items": items, "next_before": make_cursor(oldest["at"], oldest["id"]) if oldest else None}
 
 
 def unread_total() -> int:

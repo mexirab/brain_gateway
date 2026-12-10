@@ -153,10 +153,21 @@ class TestReads:
         body = r.json()
         assert [m["text"] for m in body["items"]] == ["text 1", "text 2"] and body["next_before"]
         assert "ref" not in body["thread"]
+        r = phone.get(f"/light/v1/messages/threads/{tid}?limit=2&before={body['next_before']}", headers=_h())
+        assert [m["text"] for m in r.json()["items"]] == ["text 0"] and r.json()["next_before"] is None
 
     @pytest.mark.parametrize(
         "query",
-        ["?limit=0", "?limit=51", "?limit=abc", "?before=nan", "?before=-1", "?before=1e30", "?limit=1e1"],
+        [
+            "?limit=0",
+            "?limit=51",
+            "?limit=abc",
+            "?before=nan",
+            "?before=-1",
+            "?before=1e30",
+            "?limit=1e1",
+            "?before=1.5",
+        ],
     )
     def test_bad_paging(self, phone, query):
         assert phone.get(f"/light/v1/messages/threads{query}", headers=_h()).status_code == 400
@@ -175,7 +186,7 @@ class TestReads:
         assert r.status_code == 200 and r.json()["muted"] is True
         assert phone.get("/light/v1/sync", headers=_h()).json()["messages_unread"] == 0
         listing = phone.get("/light/v1/messages/threads", headers=_h()).json()
-        assert [t["id"] for t in listing["muted"]] == [other]
+        assert {t["id"]: t["muted"] for t in listing["items"]} == {tid: False, other: True}
 
     @pytest.mark.parametrize("body", [{}, {"muted": "yes"}, {"muted": 1}, []])
     def test_mute_bad_body(self, phone, body):

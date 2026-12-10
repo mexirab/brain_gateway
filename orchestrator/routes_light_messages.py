@@ -7,8 +7,9 @@ off). Every route here also needs the device approved
 (``routes_light._paired``) and the message store on (404 ``feature_off``
 otherwise, which the phone shows as "Off on Jupiter.").
 
-- ``GET /threads``: unmuted threads newest first (``before`` pages), the muted
-  ones on the first page, and each source's health.
+- ``GET /threads``: every thread by recent activity (``before`` pages), muted
+  ones included and flagged (muting never hides a chat), and each source's
+  health.
 - ``GET /threads/{id}``: a thread and its newest messages, oldest first.
 - ``POST /threads/{id}/reply`` ``{client_msg_id, text}``: 202, sent in the
   background; the phone sees ``sending`` → ``sent`` / ``failed`` on the
@@ -69,18 +70,14 @@ def _off() -> Optional[JSONResponse]:
 
 
 def _page_args(limit: str, before: str) -> Optional[tuple]:
-    """``(limit, before)`` from query strings, or None when malformed."""
+    """``(limit, before cursor or None)`` from query strings, or None when malformed."""
     if not re.fullmatch(r"\d{1,2}", limit or "") or not 1 <= int(limit) <= 50:
         return None
     if not before:
         return int(limit), None
-    try:
-        value = float(before)
-    except ValueError:
+    if messages_store.parse_cursor(before) is None:
         return None
-    if not 0 < value < 1e11:
-        return None
-    return int(limit), value
+    return int(limit), before
 
 
 async def _thread_or_404(tid: str) -> Optional[Dict[str, Any]]:

@@ -106,15 +106,17 @@ class TestIngest:
         assert store.mark_read(tid) is True
         assert store.unread_total() == 0
 
-    def test_muted_not_counted_and_listed_apart(self, msg_store):
+    def test_muted_not_counted_but_never_hidden(self, msg_store):
         msg_store.ingest("imessage", [_item(1), _item(2, ref="iMessage;+;chat99", name="Book club", is_group=True)])
         group = store.thread_id("imessage", "iMessage;+;chat99")
         assert store.set_muted(group, True)
         assert store.unread_total() == 1
-        page = store.list_threads()
-        assert [t["id"] for t in page["muted"]] == [group]
-        assert group not in [t["id"] for t in page["items"]]
-        assert page["muted"][0]["unread"] == 1  # still readable, just not counted
+        items = store.list_threads()["items"]
+        assert [(t["id"], t["muted"]) for t in items] == [
+            (group, True),
+            (store.thread_id("imessage", _item(1)["thread_ref"]), False),
+        ]
+        assert items[0]["unread"] == 1  # its own count still shows, it just isn't in the total
 
     def test_mark_all_read(self, msg_store):
         msg_store.ingest("imessage", [_item(1), _item(2)])
@@ -137,7 +139,6 @@ class TestPaging:
         assert [t["name"] for t in first["items"]] == ["P4", "P3"]
         second = store.list_threads(limit=2, before=first["next_before"])
         assert [t["name"] for t in second["items"]] == ["P2", "P1"]
-        assert second["muted"] == []
         last = store.list_threads(limit=2, before=second["next_before"])
         assert [t["name"] for t in last["items"]] == ["P0"] and last["next_before"] is None
 
@@ -150,6 +151,38 @@ class TestPaging:
         older = store.thread_messages(tid, limit=3, before=page["next_before"])
         assert [m["text"] for m in older["items"]] == ["message 0", "message 1"]
         assert older["next_before"] is None
+
+    def test_ties_at_a_page_edge_are_not_skipped(self, msg_store):
+        """Threads (and messages) with the same time across a page boundary."""
+        same = time.time() - 50
+        refs = [f"iMessage;-;+1555000{n:04d}" for n in range(5)]
+        msg_store.ingest("imessage", [_item(n, ref=ref, at=same) for n, ref in enumerate(refs)])
+        seen, before = [], None
+        while True:
+            page = store.list_threads(limit=2, before=before)
+            seen += [t["id"] for t in page["items"]]
+            if not (before := page["next_before"]):
+                break
+        assert sorted(seen) == sorted(store.thread_id("imessage", r) for r in refs) and len(seen) == 5
+        tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+        msg_store.ingest("imessage", [_item(10 + n, at=same) for n in range(5)])
+        texts, before = [], None
+        while True:
+            page = store.thread_messages(tid, limit=2, before=before)
+            texts += [m["text"] for m in page["items"]]
+            if not (before := page["next_before"]):
+                break
+        assert sorted(texts) == sorted(f"message {10 + n}" for n in range(5))
+
+    @pytest.mark.parametrize(
+        "cursor", ["", "abc", "1.5", "1.5:xyz", "-1:" + "a" * 20, "1e9:" + "a" * 20, "1:" + "A" * 20]
+    )
+    def test_bad_cursor(self, cursor):
+        assert store.parse_cursor(cursor) is None
+
+    def test_cursor_round_trips(self):
+        at = time.time()
+        assert store.parse_cursor(store.make_cursor(at, "a" * 20)) == (at, "a" * 20)
 
     def test_preview_capped(self, msg_store):
         msg_store.ingest("imessage", [_item(1, text="y" * 500)])

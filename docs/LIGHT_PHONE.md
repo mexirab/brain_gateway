@@ -5,11 +5,10 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
 - see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
 - set and cancel reminders;
-- run a few Home Assistant shortcuts.
+- run a few Home Assistant shortcuts;
+- read and answer messages (iMessage now; Signal and WhatsApp later), once `MESSAGES_ENABLED` is on: `docs/MESSAGES.md`.
 
 Default off (`LIGHT_ENABLED=false`).
-
-Not built yet: WhatsApp / Signal messages. That's a later phase; the API reports `features.messaging: false`.
 
 ## How it is exposed
 
