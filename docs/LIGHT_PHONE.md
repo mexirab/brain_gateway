@@ -7,6 +7,9 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - set and cancel reminders;
 - run a few Home Assistant shortcuts.
 
+Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
+- **Shopping**: the shopping lists, as a big-tick checklist.
+
 Default off (`LIGHT_ENABLED=false`).
 
 Not built yet: WhatsApp / Signal messages. That's a later phase; the API reports `features.messaging: false`.
@@ -43,13 +46,14 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
    - The script then prints the approved phone's id: compare it with the id the tool shows.
    - Outside a window the phone waits as pending (every route answers 409 `not_approved`) and can't unpair itself. The dashboard inbox gets a "A new Light Phone wants to pair" card, at most one an hour.
    - A second new phone arriving right after a window was used gets a loud card: one of the two isn't yours.
-   - Limits against churn: at most 3 new device ids an hour, at most 2 pending, at most 5 phones.
+   - Limits against churn: at most 3 new device ids an hour, at most 2 pending, at most 8 devices. Each tool on the phone (Jess, Shopping, …) pairs as its own device.
    - No window can be opened while `LIGHT_PREVIOUS_TOKEN` is set, so the old token can't race a re-pair.
    - So a leaked LIGHT_TOKEN alone opens nothing.
 
 What an approved phone can do:
 - **Chat** goes through `/v1/chat/completions` (`light_chat.py`), the same relay as Telegram. So the phone has **full Jess**, behind the same `ha_intent` / `tool_intent` / `ha_guard` gates as every other channel.
 - **Shortcuts** can only run entries from `LIGHT_SHORTCUTS_PATH`, each checked by `ha_guard`.
+- **Tool devices** (Shopping, …) get the same whole `/light/v1` surface as Jess. Nothing confines a device to its own tool's routes yet.
 - **Inbox cards** resolve through `reminder_actions` (`via="light"`).
 - The self-audit digest (an ops report built from logs) stays off the phone.
 
@@ -118,6 +122,8 @@ Otherwise the reminder retries like any undelivered one.
    python3 scripts/light_pair.py --url https://<jupiter>.<tailnet>.ts.net:10000/light/v1 | qrencode -t ansiutf8
    ```
    Scan it with the tool, then clear the terminal. The script refuses to print the token straight to a terminal.
+   - **One run per tool.** The window closes after the first approval, so pair Jess, then run the script again for Shopping, and so on. The script prints the approved device's id and name (`<model> - Shopping`): check the id against the one the tool shows.
+   - If a "Two Light Phones tried to pair at once" card names two of your own tools (a second tool scanned the same QR), `--approve` the second one rather than rotating the token.
    - **The QR is the token.** Run this in your own terminal on Jupiter. Where output is captured (an AI agent's shell, `ssh host '…'` without `-t`, `> file`, `| tee`, tmux/`script` logging), a text QR would land in that transcript or log. There, render a PNG instead, never print or view it in the capture, open it in an image viewer, and delete it afterwards. Keep it private and out of synced folders: `(umask 077; python3 scripts/light_pair.py --url … | qrencode -t PNG -o qr.png)`. A plain `> qr.png` would be readable by everyone on the box.
    - Keep the script directly on the left of the pipe, and don't merge stderr into it (`2>&1`). If the pipe to `qrencode` sits outside a subshell or a `{ }` group around the script, that wrapper keeps the pipe open until the script exits, so the QR only appears after the window has closed. If that happens, put `head -n 1 |` before `qrencode`.
 
@@ -128,7 +134,7 @@ python3 scripts/light_pair.py --approve <id8>
 python3 scripts/light_pair.py --remove <id8>
 ```
 - `--approve` is for a phone that registered outside a window.
-- `--remove` frees a slot (5 phones, 2 pending max).
+- `--remove` frees a slot (8 devices, 2 pending max).
 - An approved tool can also unpair itself (`DELETE /light/v1/device`).
 
 Optional hardening, to keep Caddy from opening connections anywhere (it only needs to answer Funnel, and it reaches the orchestrator over `light-edge-net`):
@@ -142,11 +148,11 @@ These rules don't survive a reboot unless you save them.
 
 1. Set `LIGHT_PREVIOUS_TOKEN=<old>` and `LIGHT_TOKEN=<new>`.
 2. Run `docker compose up -d --force-recreate orchestrator`. A startup WARNING says the old token still works.
-3. Re-pair the phone with `python3 scripts/light_pair.py --url … --no-window | qrencode -t ansiutf8`. It's already approved, so it needs no window, and no window can be opened while the previous token is set.
+3. Re-pair the phone with `python3 scripts/light_pair.py --url … --no-window | qrencode -t ansiutf8`. It's already approved, so it needs no window, and no window can be opened while the previous token is set. Re-pair **every tool** (Jess, Shopping, …): a tool left on the old token gets 401s once the previous token is cleared, and while Jess keeps calling no alert notices.
 4. Clear `LIGHT_PREVIOUS_TOKEN` and recreate again.
 
 For a lost phone:
-- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works.
+- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works. Remove **every row the phone owns**: `--list` shows one per tool (`<model> - Shopping`, …).
 - Set a new `LIGHT_TOKEN` with no previous token, then run `docker compose up -d --force-recreate orchestrator`, so a finder can't re-pair either. Until the recreate, the old token still works.
 
 To cut everything off at once:
@@ -192,9 +198,19 @@ Tap to talk on the phone; the phone detects silence, uploads the clip, and plays
   - A restart drops unfinished jobs; the shutdown log says how many.
 - Limits per phone: 10 turns a minute, at most 2 turns queued or running, at most `LIGHT_CHAT_MAX_CHARS` per message.
 
+## Tools
+
+Each single-purpose tool is its own app in jess-light (its README has the build and sideload steps), with its own `routes_light_<tool>.py`. They answer instantly with no LLM, so they work while Helios sleeps. They have no push and no background sync: they call Jupiter only while on screen, and re-register when opened (after an update, every 6 h, and until approved), so `features` reach them.
+
+- **Shopping** (`routes_light_shopping.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same lists as the dashboard's `/shopping` and the `shopping_list` tool.
+  - Ticked items stay visible for 12 h, so a mis-tap in the shop can be undone.
+  - An add that's already on the list (open, same name) answers the existing row.
+  - A retried add with the same `client_msg_id` gets the first answer.
+  - Caps for adds from the phone only: 150 open items a list, 20 lists, 2000 rows in the table (ticked rows count until cleared: Clear on the phone or the dashboard). `list_full` means one of those was hit.
+
 ## Monitoring
 
-Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`).
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`.
 
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
@@ -209,7 +225,8 @@ Caddy logs only to `docker logs light-edge`.
 ## Known limits
 
 - **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
-- **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat.
+- **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat. That includes every tool device.
+- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
 - **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.

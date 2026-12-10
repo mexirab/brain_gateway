@@ -2484,3 +2484,22 @@ LIGHT_VOICE_STAGE_SECONDS = Histogram(
 )
 for _s in ("transcribe", "think", "speak"):
     LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+# The single-purpose Light Phone tools (routes_light_<tool>.py), one series per
+# tool / action / result. shopping actions: list | add | check | uncheck | remove | clear.
+# result: ok | duplicate (add: already on the list) | replay (a retried client_msg_id) |
+#         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
+LIGHT_TOOL_ACTIONS_TOTAL = Counter(
+    "bgw_light_tool_actions_total",
+    "Actions from the Light Phone tools (Shopping, Workout, Pantry)",
+    ["tool", "action", "result"],
+)
+for _a, _results in (
+    ("list", ("ok", "bad_request", "error")),
+    ("add", ("ok", "duplicate", "replay", "list_full", "too_many_lists", "bad_request", "error")),
+    ("check", ("ok", "not_found", "bad_request", "error")),
+    ("uncheck", ("ok", "not_found", "bad_request", "error")),
+    ("remove", ("ok", "not_found", "bad_request", "error")),
+    ("clear", ("ok", "bad_request", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)

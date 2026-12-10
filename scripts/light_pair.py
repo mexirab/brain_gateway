@@ -17,7 +17,9 @@ orchestrator with API_TOKEN):
 Pairing opens a window (LIGHT_PAIRING_WINDOW_SECONDS, default 10 min) in which
 the first new phone that registers is approved; outside it a new phone waits
 for --approve. After showing the QR the script waits for that approval and
-prints the approved phone's id: check it matches the id the Jess tool shows.
+prints the approved phone's id and name: check it matches the id the tool you
+scanned with shows. Each Light tool (Jess, Shopping, ...) pairs as its own
+device: run the script once per tool.
 The server refuses a window while LIGHT_PREVIOUS_TOKEN is set (use --no-window).
 The QR payload is ``{"url": ".../light/v1", "token": "<LIGHT_TOKEN>"}`` and IS
 the phone's key: it's only printed into a pipe (e.g. qrencode), never to a
@@ -172,7 +174,7 @@ def main() -> int:
         return 1
     print(payload, flush=True)
     _end_stdout()  # EOF: the QR renderer draws now, while we wait
-    print(f"Pairing window open for {opened['seconds'] // 60} min. Scan the QR with the Jess tool.", file=sys.stderr)
+    print(f"Pairing window open for {opened['seconds'] // 60} min. Scan the QR with the tool to pair.", file=sys.stderr)
     deadline = time.monotonic() + opened["seconds"]
     while time.monotonic() < deadline:
         time.sleep(3)
@@ -181,7 +183,7 @@ def main() -> int:
         if new:
             d = new[0]
             print(
-                f"Approved device {d['id'][:8]} ({d['name']!r}). Check the Jess tool shows the same id;",
+                f"Approved device {d['id'][:8]} ({d['name']!r}). Check the tool you scanned with shows the same id;",
                 file=sys.stderr,
             )
             print("if it doesn't, remove it (--remove) and rotate LIGHT_TOKEN.", file=sys.stderr)
