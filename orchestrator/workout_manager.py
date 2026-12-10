@@ -15,6 +15,16 @@ gear that place has: an exercise is available when its `requires` ⊆ the
 location's equipment. A slot with nothing available falls back to a related
 movement pattern, and loads are capped to the location's dumbbell max / owned
 kettlebells. All weights are in pounds.
+
+A place without gym gear (no barbell, rack, cable or machines: home, or
+bodyweight only) also gets a short cardio block first (jumping jacks, high
+knees, …). Holds and cardio moves are timed sets: planned and logged in
+seconds, progressing +5 s a session. Every planned exercise carries a rest
+time between sets (`rest_seconds_for`): short for light and cardio work, long
+for heavy compound lifts.
+
+The user's own exercises (`is_custom`, movement pattern "custom") are never
+picked by the planner — only added by hand — but progress like any other.
 """
 
 from __future__ import annotations
@@ -100,6 +110,7 @@ _PATTERN_LABELS = {
     "core": "core",
     "carry": "carry",
     "isolation": "isolation",
+    "conditioning": "cardio",
 }
 
 _UPPER_MUSCLES = frozenset({"chest", "back", "shoulders", "biceps", "triceps", "traps", "forearms"})
@@ -225,6 +236,44 @@ _PROGRAM_SPLITS: Dict[int, List[str]] = {
 _MIN_EXERCISES, _MAX_EXERCISES = 3, 8
 _MINUTES_PER_EXERCISE = 9
 
+# Cardio block: picked first at places without gym gear (home, bodyweight only).
+_CARDIO_SLOTS = ["conditioning", "conditioning"]
+_GYM_EQUIPMENT = frozenset({"barbell", "squat_rack", "trap_bar", "cable", "machines", "leg_press"})
+
+# Rest between sets, seconds: short for light and cardio work, long for heavy
+# compound lifts (most of all when training for strength).
+_REST_CONDITIONING = 30
+_REST_TIMED = 45
+_REST_ISOLATION = 45
+_REST_ISOLATION_STRENGTH = 60
+_REST_BODYWEIGHT = 60
+_REST_COMPOUND = 90
+_REST_COMPOUND_STRENGTH = 120
+
+
+def is_timed(exercise: Dict[str, Any]) -> bool:
+    """Holds and cardio moves: sets are measured in seconds, not reps."""
+    return exercise.get("measure") == "seconds"
+
+
+def rest_seconds_for(exercise: Dict[str, Any], goal: str = "general") -> int:
+    """Planned rest after each set of this exercise."""
+    if exercise.get("movement_pattern") == "conditioning":
+        return _REST_CONDITIONING
+    if is_timed(exercise):
+        return _REST_TIMED
+    strength = goal == "strength"
+    if not exercise.get("is_compound", True):
+        return _REST_ISOLATION_STRENGTH if strength else _REST_ISOLATION
+    if exercise.get("equipment") == "bodyweight":
+        return _REST_BODYWEIGHT
+    return _REST_COMPOUND_STRENGTH if strength else _REST_COMPOUND
+
+
+def _home_style(location: Optional[Dict[str, Any]]) -> bool:
+    """A chosen place with no gym gear: it gets the cardio block."""
+    return location is not None and not (set(location.get("equipment") or []) & _GYM_EQUIPMENT)
+
 
 def exercises_for_minutes(minutes: int) -> int:
     """Session length -> exercise count (~9 min each incl. rest), clamped 3–8."""
@@ -318,7 +367,10 @@ def _pick_for_slots(
         if pattern == "isolation" and focus:
             cands = [c for c in cands if c["primary_muscle"] in focus]
         preferred = [c for c in cands if c["name"] not in FALLBACK_VARIANTS]
-        return preferred or cands
+        # Among fallbacks, a loaded floor variant beats a bodyweight one where
+        # the gear exists (dumbbells, no bench: Floor Press over Diamond Push-Up).
+        loaded = [c for c in cands if c["requires"]]
+        return preferred or loaded or cands
 
     def _choose(candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
         for name in sticky or []:
@@ -583,6 +635,108 @@ def _epley_convert(weight: float, from_reps: int, to_reps: int) -> float:
     return weight * (1 + from_reps / 30) / (1 + to_reps / 30)
 
 
+# --- Timed sets (holds, cardio moves) -------------------------------------------
+#
+# Seconds instead of reps, no load: start at 30 s; every planned set held for
+# the full time → +5 s next session (from the time actually held, if longer).
+# A short set holds the time. Holds stop at 2 minutes and cardio intervals at
+# 1 minute ("try a harder variation"). 3+ weeks off → 15 s back. Deload week:
+# fewer sets at ~85% of the time.
+
+_TIMED_START_SECONDS = 30
+_TIMED_MIN_SECONDS = 10
+_TIMED_STEP_SECONDS = 5
+_TIMED_MAX_SECONDS = 120
+_CONDITIONING_MAX_SECONDS = 60
+_TIMED_COMEBACK_DROP = 15
+
+
+def _round_to_5s(seconds: float) -> int:
+    return int(max(_TIMED_MIN_SECONDS, round(seconds / 5) * 5))
+
+
+def _timed_session(session: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """One past session of a timed exercise: {target, held, outcome, started_at}.
+
+    held: seconds held in every planned set (the Nth best set, N = planned
+    sets), or the shortest set for an unplanned log. outcome: hit / miss /
+    adhoc. None when no completed set has a time.
+    """
+    rows = session["sets"]
+    done = [r for r in rows if r["completed"] and int(r.get("seconds") or 0) > 0]
+    if not done:
+        return None
+    planned = [r for r in rows if r.get("target_seconds")]
+    if planned:
+        target = max(int(r["target_seconds"]) for r in planned)
+        good = sorted(
+            (int(r["seconds"]) for r in done if int(r["seconds"]) >= int(r.get("target_seconds") or target)),
+            reverse=True,
+        )
+        if len(good) >= len(planned):
+            return {
+                "target": target,
+                "held": good[len(planned) - 1],
+                "outcome": "hit",
+                "started_at": session["started_at"],
+            }
+        return {"target": target, "held": target, "outcome": "miss", "started_at": session["started_at"]}
+    held = min(int(r["seconds"]) for r in done)
+    return {"target": held, "held": held, "outcome": "adhoc", "started_at": session["started_at"]}
+
+
+def _timed_target(
+    exercise: Dict[str, Any],
+    goal: str,
+    *,
+    deload: bool,
+    exclude_workout_id: Optional[int],
+    now: datetime,
+) -> Dict[str, Any]:
+    scheme = _REP_SCHEMES.get(goal, _REP_SCHEMES["general"])
+    sets = scheme["isolation"][0]
+    cap = _CONDITIONING_MAX_SECONDS if exercise.get("movement_pattern") == "conditioning" else _TIMED_MAX_SECONDS
+    history = [
+        h
+        for s in state_store.get_exercise_sessions(
+            exercise["name"], exclude_workout_id=exclude_workout_id, limit=_PROGRESSION_LOOKBACK
+        )
+        if (h := _timed_session(s)) is not None
+    ]
+    ref = history[0] if history else None
+    seconds, progression, note = _TIMED_START_SECONDS, "new", None
+    if ref is not None:
+        last_done = state_store.last_exercise_completed_at(exercise["name"], exclude_workout_id=exclude_workout_id)
+        try:
+            days_off = (now - datetime.fromisoformat(last_done or ref["started_at"])).days
+        except ValueError:
+            days_off = 0
+        if days_off >= _COMEBACK_DAYS:
+            progression = "comeback"
+            seconds = max(_TIMED_MIN_SECONDS, ref["held"] - _TIMED_COMEBACK_DROP)
+            note = f"first time in {days_off} days — easing back in"
+        elif ref["outcome"] == "hit":
+            seconds = max(ref["target"], ref["held"]) + _TIMED_STEP_SECONDS
+            progression = "up"
+        elif ref["outcome"] == "miss":
+            seconds, progression = ref["target"], "hold"
+            note = "same as last time — hold every set for the full time to move up"
+        else:
+            seconds, progression = ref["held"], "hold"
+        seconds = min(cap, _round_to_5s(seconds))
+        if progression == "up":
+            if ref["target"] >= cap:
+                progression, note = "capped", f"at {cap} s — try a harder variation"
+            else:
+                note = f"+{seconds - ref['target']} s from last time"
+    if deload:
+        sets = max(2, round(sets * _DELOAD_WEEK_SETS))
+        base = ref["target"] if ref is not None else _TIMED_START_SECONDS
+        seconds = min(cap, _round_to_5s(base * _DELOAD_WEEK_LOAD))
+        progression, note = "deload_week", "deload week — lighter on purpose"
+    return {"sets": sets, "reps": None, "seconds": seconds, "weight": None, "progression": progression, "note": note}
+
+
 def _plan_target(
     exercise: Dict[str, Any],
     goal: str = "general",
@@ -592,13 +746,16 @@ def _plan_target(
     exclude_workout_id: Optional[int] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Next target for an exercise: {sets, reps, weight, progression, note}.
+    """Next target for an exercise: {sets, reps, seconds, weight, progression, note}.
 
     progression is one of: new, up, reps, hold, stall_deload, comeback,
     capped, deload_week. `note` is a short human line (None for "new").
+    A timed exercise gets seconds (reps None); every other gets reps (seconds None).
     """
     limits = limits or {}
     now = now or datetime.now()
+    if is_timed(exercise):
+        return _timed_target(exercise, goal, deload=deload, exclude_workout_id=exclude_workout_id, now=now)
     scheme = _REP_SCHEMES.get(goal, _REP_SCHEMES["general"])
     sets, scheme_reps = scheme["compound" if exercise.get("is_compound") else "isolation"]
     bodyweight = exercise.get("equipment") == "bodyweight"
@@ -738,7 +895,7 @@ def _plan_target(
         progression = "deload_week"
         note = "deload week — lighter on purpose"
 
-    return {"sets": sets, "reps": reps, "weight": weight, "progression": progression, "note": note}
+    return {"sets": sets, "reps": reps, "seconds": None, "weight": weight, "progression": progression, "note": note}
 
 
 def _add_exercise_sets(
@@ -750,10 +907,12 @@ def _add_exercise_sets(
 ) -> Dict[str, Any]:
     """Persist planned sets for one exercise and return its plan entry."""
     target = _plan_target(ex, goal, limits, deload=deload, exclude_workout_id=workout_id)
+    rest = rest_seconds_for(ex, goal)
     WORKOUT_PROGRESSION.labels(progression=target["progression"]).inc()
     if target["progression"] in ("stall_deload", "comeback"):
-        # log-safe: exercise name from the built-in catalogue
-        logger.info("[WORKOUT] %s: %s → %s lb", ex["name"], target["progression"], target["weight"])
+        # log-safe: a built-in catalogue name; the user's own exercises log as "custom"
+        name_for_log = "custom" if ex.get("is_custom") else ex["name"]
+        logger.info("[WORKOUT] %s: %s → %s lb", name_for_log, target["progression"], target["weight"])
     muscle_groups = [ex["primary_muscle"]] + ex.get("secondary_muscles", [])
     sets_planned = []
     for i in range(1, target["sets"] + 1):
@@ -766,14 +925,25 @@ def _add_exercise_sets(
             target_weight_lbs=target["weight"],
             # The "why" rides on set 1 so the dashboard can show it.
             notes=target["note"] if i == 1 else None,
+            target_seconds=target["seconds"],
+            rest_seconds=rest,
         )
-        sets_planned.append({"set_number": i, "target_reps": target["reps"], "target_weight_lbs": target["weight"]})
+        sets_planned.append(
+            {
+                "set_number": i,
+                "target_reps": target["reps"],
+                "target_weight_lbs": target["weight"],
+                "target_seconds": target["seconds"],
+            }
+        )
     entry = {
         "name": ex["name"],
         "primary_muscle": ex["primary_muscle"],
         "muscle_groups": muscle_groups,
         "equipment": ex.get("equipment"),
         "is_compound": bool(ex.get("is_compound", True)),
+        "measure": "seconds" if is_timed(ex) else "reps",
+        "rest_seconds": rest,
         "sets": sets_planned,
         "progression": target["progression"],
     }
@@ -850,6 +1020,7 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
     program_day = None
     goal = "general"
     deload = False
+    sticky: Optional[List[str]] = None
     if program:
         goal = program["goal"]
         split = program_split(program["days_per_week"])
@@ -872,6 +1043,13 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
     else:
         workout_type, reasoning = _decide_workout_type()
         exercises, notes = _build_plan_for_type(workout_type, available)
+
+    if exercises and _home_style(location):
+        # Last time's cardio moves stay too (sticky), so their times can progress.
+        cardio, _ = _pick_for_slots(_CARDIO_SLOTS, available, sticky=sticky)
+        if cardio:
+            exercises = cardio + exercises
+            reasoning += f" Starts with {len(cardio)} cardio moves to get your heart rate up."
 
     if location:
         reasoning += f" At {location['name']}."
@@ -936,13 +1114,29 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
 
 def log_set(
     exercise_name: str,
-    weight_lbs: float,
-    reps: int,
+    weight_lbs: Optional[float],
+    reps: Optional[int],
     rpe: Optional[float] = None,
     workout_id: Optional[int] = None,
     set_id: Optional[int] = None,
+    seconds: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Log a completed set. Creates a workout row if none exists today."""
+    """Log a completed set. Creates a workout row if none exists today.
+
+    weight_lbs None (or 0) = bodyweight, no added load. A timed set (plank,
+    jumping jacks) passes seconds; reps may then be None. set_id (a planned
+    set to fill in) needs its workout_id and must belong to it and to
+    exercise_name; otherwise {"ok": False, "error": ...} and nothing is written.
+    """
+    if set_id is not None and workout_id is None:
+        return {"ok": False, "error": "workout_id is required with set_id"}
+    if set_id is None:
+        # "plank" logged by chat is the catalog's "Plank": same history, same progression.
+        known = state_store.get_exercise(exercise_name)
+        if known:
+            exercise_name = known["name"]
+    if workout_id is not None and state_store.get_workout(workout_id) is None:
+        return {"ok": False, "error": "workout not found"}
     if workout_id is None:
         today = state_store.get_todays_workout()
         if today:
@@ -957,17 +1151,21 @@ def log_set(
     row = state_store.log_completed_set(
         workout_id=workout_id,
         exercise_name=exercise_name,
-        weight_lbs=float(weight_lbs),
-        reps=int(reps),
+        weight_lbs=float(weight_lbs) if weight_lbs else None,
+        reps=int(reps) if reps is not None else None,
         rpe=float(rpe) if rpe is not None else None,
         set_id=set_id,
+        seconds=int(seconds) if seconds is not None else None,
     )
+    if not row:
+        return {"ok": False, "error": "set not found"}
+    # Ids only: the exercise may be one the user named themselves.
     logger.info(
-        "[WORKOUT] Logged set: %s %.1f lb x %d (workout=%d)",
-        exercise_name,
-        float(weight_lbs),
-        int(reps),
+        "[WORKOUT] Logged set id=%s (workout=%d, loaded=%s, timed=%s)",
+        row.get("id"),
         workout_id,
+        bool(weight_lbs),
+        seconds is not None,
     )
     # Bridge: lifting a set is obvious movement — reset the sitting/movement
     # nudge gate so selfcare doesn't fire "you've been sitting for 274 min"
@@ -1010,8 +1208,73 @@ def get_status() -> Dict[str, Any]:
     }
 
 
+def _set_amount(reps: Any, seconds: Any, weight: Any) -> Optional[str]:
+    """ "8 @ 135 lb", "12 reps", "45 s" — None when there's nothing to say."""
+    if seconds:
+        return f"{seconds} s" + (f" @ {weight:g} lb" if weight else "")
+    if reps:
+        return f"{reps} @ {weight:g} lb" if weight else f"{reps} reps"
+    return None
+
+
+def compact_status(status: Dict[str, Any]) -> Dict[str, Any]:
+    """get_status() trimmed for the chat model, well under the 8000-char tool-result cap.
+
+    Per exercise: how to log it, rest, note; per set: target and what was done
+    as short text. Drops the per-row ids, muscle lists and timestamps the
+    dashboard uses (a 10-exercise, 34-set plan was ~13,000 chars in full).
+    """
+    if not status.get("has_workout"):
+        return status
+    out = {
+        k: status.get(k)
+        for k in (
+            "workout_id",
+            "workout_type",
+            "location",
+            "is_deload",
+            "reasoning",
+            "ended_at",
+            "total_sets",
+            "completed_sets",
+        )
+        if status.get(k) not in (None, False)
+    }
+    out["has_workout"] = True
+    exercises = []
+    for ex in status.get("exercises") or []:
+        entry: Dict[str, Any] = {"name": ex["name"]}
+        if ex.get("measure") == "seconds":
+            entry["timed"] = True
+        if ex.get("equipment") == "bodyweight":
+            entry["bodyweight"] = True
+        for key in ("rest_seconds", "note"):
+            if ex.get(key):
+                entry[key] = ex[key]
+        sets = []
+        for st in ex.get("sets") or []:
+            row: Dict[str, Any] = {"n": st.get("set_number")}
+            target = _set_amount(st.get("target_reps"), st.get("target_seconds"), st.get("target_weight_lbs"))
+            if target:
+                row["target"] = target
+            if st.get("completed"):
+                row["done"] = _set_amount(st.get("reps"), st.get("seconds"), st.get("weight_lbs")) or "done"
+            sets.append(row)
+        entry["sets"] = sets
+        exercises.append(entry)
+    out["exercises"] = exercises
+    return out
+
+
 def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Group a flat list of sets into one entry per exercise, preserving order."""
+    """Group a flat list of sets into one entry per exercise, in plan order.
+
+    Each entry also says how to log it: equipment (None when the name isn't
+    in the catalog), measure ("seconds" for timed sets), rest_seconds (the
+    planned rest, None for unplanned sets) and is_custom. measure follows the
+    sets themselves first, so a plan made before a catalog change still reads
+    the way it was planned.
+    """
     order: List[str] = []
     grouped: Dict[str, Dict[str, Any]] = {}
     for s in sets:
@@ -1027,6 +1290,23 @@ def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         grouped[name]["sets"].append(s)
         if s.get("notes") and not grouped[name]["note"]:
             grouped[name]["note"] = s["notes"]
+    # Plan order (the cardio warm-up first), not the A–Z order sets come back in:
+    # an exercise sorts by its earliest set id, so later ad-hoc logs go last.
+    order.sort(key=lambda n: min(s["id"] for s in grouped[n]["sets"]))
+    for name in order:
+        entry = grouped[name]
+        ex = state_store.get_exercise(name)
+        ex_sets = entry["sets"]
+        if any(s.get("target_seconds") or s.get("seconds") for s in ex_sets):
+            measure = "seconds"
+        elif any(s.get("target_reps") or s.get("reps") for s in ex_sets):
+            measure = "reps"
+        else:
+            measure = (ex or {}).get("measure") or "reps"
+        entry["equipment"] = ex["equipment"] if ex else None
+        entry["measure"] = measure
+        entry["is_custom"] = bool(ex and ex.get("is_custom"))
+        entry["rest_seconds"] = next((s["rest_seconds"] for s in ex_sets if s.get("rest_seconds")), None)
     return [grouped[n] for n in order]
 
 
@@ -1054,6 +1334,22 @@ def get_history(days: int = 7) -> List[Dict[str, Any]]:
     return summaries
 
 
+MAX_MODIFY_NAMES = 20
+
+
+def _name_list(value: Any) -> Optional[List[str]]:
+    """Exercise names for modify_workout: a lone string is one name; non-strings
+    dropped, duplicates removed. None when over MAX_MODIFY_NAMES."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    names = list(dict.fromkeys(v.strip()[:200] for v in value if isinstance(v, str) and v.strip()))
+    return names if len(names) <= MAX_MODIFY_NAMES else None
+
+
 def modify_workout(
     workout_id: int,
     remove_exercises: Optional[List[str]] = None,
@@ -1068,6 +1364,10 @@ def modify_workout(
     requested and none fit, the removals are held too (a failed swap must not
     just delete the original).
     """
+    remove_exercises = _name_list(remove_exercises)
+    add_exercises = _name_list(add_exercises)
+    if remove_exercises is None or add_exercises is None:
+        return {"ok": False, "error": f"at most {MAX_MODIFY_NAMES} exercises to add or remove at a time"}
     workout = state_store.get_workout(workout_id)
     if not workout:
         return {"ok": False, "error": f"Workout {workout_id} not found."}

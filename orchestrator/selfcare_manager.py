@@ -343,8 +343,9 @@ async def _read_movement_sensor(kind: str, entity_id: str) -> Optional[Tuple[flo
     """One HA state read → (value, last_changed as local naive time), or None.
 
     Talks to HA directly (like jobs_monitoring) rather than through
-    ha_client.get_entity_state, which prints the entity id on errors. Never
-    raises, and never lets an exception's text (it holds the URL) reach a log.
+    ha_client.get_entity_state, so a failure never reaches a log with the
+    entity id. Never raises, and never lets an exception's text (it holds the
+    URL) reach a log.
     """
     from orchestrator.metrics import MOVEMENT_HEALTH_LAST_UPDATE
 
@@ -1226,7 +1227,11 @@ async def _maybe_advance_routine_for_action(action: str) -> None:
             f"[SELFCARE] Advancing routine step '{step.id}' — '{action}' logged",
             extra={"component": "selfcare"},
         )
-        await advance_step("done")
+        # The step's own action is recorded only when it is the one logged: a
+        # meal log on "Breakfast and meds" (whose action reads as medication)
+        # must not record a dose. When it is, the step's record also sets the
+        # generic medication key that clears the meds nudge.
+        await advance_step("done", log_step_selfcare=_infer_selfcare_action(step) == action)
     except Exception as e:
         # ERROR (not warning): if this fires, the bridge is structurally
         # broken — either the import path changed or the session shape did.

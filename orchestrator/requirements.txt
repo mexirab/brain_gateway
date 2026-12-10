@@ -8,6 +8,19 @@ python-dotenv>=1.2,<2.0
 pydantic>=2.12,<3.0
 python-multipart>=0.0.18,<1.0
 pydantic-settings>=2.13,<3.0
+# Not imported by us: the api comes in through fastapi, anthropic and chromadb,
+# the sdk through chromadb. The sdk and chromadb's OTLP exporter pin the api
+# exactly, so this cap holds the whole family. 1.46.0 (2026-12-04) moved the
+# logs API to opentelemetry.logs: FastAPI 0.165 then mistakes the default
+# (unconfigured) logger provider for a real one and calls get_logger()
+# positionally on every request, which 1.46 rejects, so every route raised
+# TypeError (1131 CI tests failed). Floor 1.45.3: earlier releases have
+# GHSA-xcq7-p3pf-p88h and GHSA-mf5v-w3w3-f6cg. Lift the cap together with the
+# first fastapi release that supports 1.46 (once fastapi needs >=1.46 this cap
+# silently holds fastapi back); check by installing both in a throwaway
+# container and running the route tests.
+opentelemetry-api>=1.45.3,<1.46
+opentelemetry-sdk>=1.45.3,<1.46
 
 # AI/ML
 chromadb>=1.5,<2.0
@@ -45,6 +58,15 @@ py-vapid==1.9.2
 # Exact pin: 44.16.1 is the newest release that accepts cryptography <45
 # (44.20+ need >=46.0.7, 46.x need >=48). Bump together with the cryptography pin.
 aioesphomeapi==44.16.1
+# Voice match (voice_match.py): Kaldi fbank features for the speaker model.
+# Exact pin (the features must match what the model was trained on), and a
+# settled release on purpose: it is a native extension inside the orchestrator
+# process. 1.22.3 (2025-10) gives scores identical to 1.23.3 on the measurement
+# clips; re-run that check (voice_match docstring) before any bump. The model
+# runs on onnxruntime, already here through chromadb; the floor is the
+# SessionOptions API voice_match uses.
+kaldi-native-fbank==1.22.3
+onnxruntime>=1.17,<2
 
 # Document processing
 PyMuPDF>=1.25,<2.0
@@ -55,6 +77,15 @@ Pillow>=11.0,<12.0
 # Actual Budget (self-hosted) — read-only budget sync, replaced YNAB 2026-10.
 # Pulls sqlalchemy, sqlmodel, proto-plus, greenlet; protobuf already present.
 actualpy>=0.22.4,<0.23
+
+# Self-audit investigator on Claude (SELF_AUDIT_CLAUDE_API_KEY; off without it).
+# Exact pin: this SDK holds the API key and is the investigator's only channel
+# off the box — bump deliberately (re-run tests/test_self_investigator_claude.py).
+# 2.x sends anthropic-version 2026-10-21 and is built on httpx2/httpcore2
+# (installed alongside httpx, not instead of it), pinned to their minor too.
+anthropic==2.13.0
+httpx2>=2.16,<2.17
+httpcore2>=2.16,<2.17
 
 # Budget import (CSV/Excel parsing + aggregation)
 pandas>=2.2,<3.0

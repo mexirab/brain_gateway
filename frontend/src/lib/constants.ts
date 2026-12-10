@@ -14,7 +14,8 @@ export const PRIMARY_MODEL_FALLBACK = 'Primary LLM';
  * - `always-on`  — expected up whenever the cluster is up.
  * - `wake-on-demand` — power-tiered; asleep by default, woken on demand. A
  *   configured-but-unhealthy service on such a node means "asleep", not "down".
- * - `unreachable` — known-offline / test box; never expected to be live.
+ * - `unreachable` — known-offline box; never expected to be live (no node uses
+ *   it today: the old Uranus test box was decommissioned 2026-11-26).
  */
 export type NodePower = 'always-on' | 'wake-on-demand' | 'unreachable';
 
@@ -35,7 +36,7 @@ export interface ClusterNode {
 }
 
 /**
- * Single source of truth for the cluster topology (2026-07-04).
+ * Single source of truth for the cluster topology (2026-11-26).
  *
  * Both the NodeCard grid (architecture page) and the SVG SystemDiagram derive
  * node identity from this list, and node LIVE status from `serviceKeys` +
@@ -71,7 +72,7 @@ export const CLUSTER_NODES: readonly ClusterNode[] = [
     gpu: 'RTX 5090 + RTX PRO 5000',
     role: 'GPU model layer — asleep most of the time, woken by an HA smart plug',
     services: [
-      'Brain: Qwen3.8-Flash-Next on llama.cpp (RTX 5090 + RTX PRO 5000) — also does vision',
+      'Brain: Qwen4-35B-A3B-Unbound on llama.cpp (RTX 5090 alone) — also does vision',
       'STT: Parakeet TDT v2, int8 ONNX on CPU',
     ],
     power: 'wake-on-demand',
@@ -84,24 +85,14 @@ export const CLUSTER_NODES: readonly ClusterNode[] = [
     name: 'Saturn',
     ip: '10.0.0.58',
     gpu: 'RTX 3090',
-    role: 'Backup box: off-box nightly backup target (no runtime services)',
+    role: 'Backup box: off-box nightly backup target; image box for pictures and videos',
     services: [
       'Nightly backups: Jess state, HA config, calendars, budget, spreadsheets',
-      'Spare RTX 3090',
+      'ComfyUI on the RTX 3090: pictures + short videos (make_media, when on)',
     ],
     power: 'always-on',
-    // Nothing the orchestrator probes runs here (the voice is on Jupiter, vision
-    // on the Helios brain), so status is "unknown" rather than a guessed "online".
-    serviceKeys: [],
-  },
-  {
-    id: 'uranus',
-    name: 'Uranus',
-    ip: '10.0.0.173',
-    gpu: '2x RTX 5080',
-    role: 'Test box — currently unreachable',
-    services: ['Test / experimental'],
-    power: 'unreachable',
+    // Nothing the orchestrator probes live runs here (ComfyUI is checked once at
+    // startup), so status is "unknown" rather than a guessed "online".
     serviceKeys: [],
   },
 ] as const;

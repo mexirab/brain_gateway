@@ -8,12 +8,14 @@ Import `settings` to access configuration anywhere:
     url = settings.model_url
 """
 
+import math
+import os
 import re
 from dataclasses import dataclass
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from pydantic import field_validator, model_validator
+from pydantic import PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # Load .env before Settings reads os.environ
@@ -75,6 +77,11 @@ def _ip_or_none(host: str) -> str | None:
     if getattr(ip, "scope_id", None):
         return None
     return str(ip)
+
+
+def _split_names(raw: str) -> List[str]:
+    """Comma-separated names, stripped, empties dropped (VOICE_MATCH_DEVICES)."""
+    return [n.strip() for n in (raw or "").split(",") if n.strip()]
 
 
 def parse_voice_satellite_devices(raw: str) -> tuple[List[SatelliteDevice], List[str]]:
@@ -193,8 +200,8 @@ class Settings(BaseSettings):
     # switch — flip to false to restore chunk-the-finished-string behavior
     # without a code change.
     real_streaming_enabled: bool = True
-    # Thinking on voice turns. Off (default) sends enable_thinking=false for
-    # the fastest first spoken word; turn on for a brain that takes
+    # Thinking on voice turns. Off (default) sends llm_backend.thinking_off_kwargs()
+    # for the fastest first spoken word; turn on for a brain that takes
     # unrequested actions with thinking off (see unified_loop voice mode).
     voice_thinking_enabled: bool = False
 
@@ -210,6 +217,13 @@ class Settings(BaseSettings):
     # (ha_intent): enforce (refuse unrequested calls) | shadow (count + log
     # "would block", still execute) | off. Read at process start.
     ha_intent_gate: str = "enforce"
+    # Write-tool gate (tool_intent): after a tool returned someone else's text
+    # this turn, state-changing tools (memory, reminders, calendar, lists,
+    # tasks, meds, pantry, sheets...) run only when the user's own words ask
+    # for that kind of change; look_it_up URLs must come from the user's
+    # message. enforce | shadow (count + log "would block", still execute) |
+    # off. Read at process start.
+    tool_intent_gate: str = "enforce"
 
     # -- Helios wake-on-demand (PT-C) --------------------------------------------
     # Power-tier the GPU box: Helios runs only the model layer (vLLM/TTS/STT) and
@@ -573,6 +587,51 @@ class Settings(BaseSettings):
     telegram_voice_reply_enabled: bool = True
     telegram_voice_reply_max_chars: int = 1200  # cap the spoken portion (TTS latency/size)
 
+    # -- Light Phone bridge (light_*.py, routes_light.py) -------------------------
+    # The "Jess" tool on a Light Phone III talks to /light/v1/* only. That API is
+    # the one surface meant to be published off the tailnet (Tailscale Funnel →
+    # the light-edge proxy, docs/LIGHT_PHONE.md); it accepts LIGHT_TOKEN and
+    # nothing else, and API_TOKEN opens nothing under /light/. Requests that come
+    # through the edge proxy (light-edge-net) can reach /light/v1/* and nothing
+    # else, whatever token they carry. A new phone also needs the owner's
+    # approval (a pairing window opened by scripts/light_pair.py on the host).
+    light_enabled: bool = False
+    # What LIGHT_ENABLED said before validate_light_config could turn the
+    # bridge off, and the validator's fixed reason if it did (not settings: no
+    # env var reaches a private attribute). Read them as ``light_requested``
+    # (bgw_light_enabled{state="configured"}) and ``light_off_reason``.
+    _light_requested: bool = PrivateAttr(default=False)
+    _light_off_reason: str = PrivateAttr(default="")
+    light_token: str = ""  # ≥ 32 chars, never equal to another secret (secrets.token_urlsafe(32))
+    light_previous_token: str = ""  # rotation grace window: old token still accepted while set
+    light_edge_subnet: str = "10.213.251.0/29"  # light-edge-net (docker-compose.yml); same .env variable
+    light_edge_address: str = "10.213.251.2"  # the orchestrator's fixed address on light-edge-net
+    light_pairing_window_seconds: int = 600  # how long POST /api/light/pairing admits a new phone
+    # Push wake-ups (UnifiedPush through LightOS). The tool registers its endpoint;
+    # only https endpoints on these hosts are ever POSTed to (comma list; ".x" =
+    # subdomains of x — prefer exact hosts). Empty = no push: the phone polls.
+    light_push_allowed_hosts: str = ""
+    light_push_min_interval_seconds: int = 20  # debounce: at most one wake per device per window
+    light_push_ttl_seconds: int = 3600  # TTL header (RFC 8030) for the push service
+    light_show_text: bool = True  # false = generic banner text (like WEBPUSH_SHOW_TEXT)
+    # Chat relay: the phone's message goes through /v1/chat/completions (same Jess
+    # as Telegram and the dashboard). Replies that take longer than the sync window
+    # (Helios asleep → woken, slow tool turn) arrive later via a push wake.
+    light_self_url: str = "http://127.0.0.1:8888"
+    light_chat_sync_seconds: int = 20  # how long POST /light/v1/chat waits before answering 202
+    light_chat_wake_wait_seconds: int = 300  # max wait for the brain after a wake, then give up
+    light_chat_history_turns: int = 12  # rolling RAM-only context window (messages)
+    light_chat_max_chars: int = 1000  # longest message the phone may send
+    light_shortcuts_path: str = "/app/data/light_shortcuts.yaml"  # HA shortcuts the phone may run
+    # Today screen (GET /light/v1/today): the merged calendar (calendar_sources).
+    light_today_enabled: bool = True
+    # Voice (light_voice.py): the phone uploads a WAV, Jupiter transcribes it
+    # (STT on Helios, woken when HELIOS_WAKE_ENABLED), relays the words as a
+    # chat turn and speaks the reply (TTS on Jupiter). RAM only, never logged.
+    light_voice_enabled: bool = True
+    light_voice_max_seconds: int = 30  # longest clip the phone may send (also sizes the body cap)
+    light_voice_stt_wait_seconds: int = 240  # wait for STT after waking Helios (cold wake measured ~121 s)
+
     # -- Voice satellite (ATOM Echo → Jess, no HA voice pipeline) ---------------
     # orchestrator/voice_satellite.py: a forever task connects OUT to each ESPHome
     # voice device's native API (:6053), receives its mic audio after the
@@ -604,6 +663,19 @@ class Settings(BaseSettings):
     # disabled — exported as bgw_satellite_config_problems (alert
     # VoiceSatelliteConfigInvalid), since a skipped device has no other signal.
     voice_satellite_config_problems: int = 0
+    # Voice match (orchestrator/voice_match.py): on the devices listed here
+    # (comma-separated node names from the device list, no spaces — scripts
+    # source .env with bash; empty = off), a question is answered only if it
+    # is in an enrolled voice — filters TV and game audio that false-wakes the
+    # mic. Not a security control. Fails open (model or voiceprints missing →
+    # turns go ahead unchecked, alert VoiceMatchFailing). Cosine-similarity
+    # threshold, 0-1: measured owner 0.4-0.8, TV ≤ 0.3. Model + voiceprints
+    # live on the data volume in a directory named voice_match (left out of
+    # the nightly backup: biometric; re-enroll after a restore).
+    voice_match_devices: str = ""
+    voice_match_threshold: float = 0.35
+    voice_match_model_path: str = "/app/data/voice_match/voxceleb_resnet34_LM.onnx"
+    voice_match_voiceprints_path: str = "/app/data/voice_match/voiceprints.json"
 
     # -- Paperless bridge (F-012) ----------------------------------------------
     # Hands files off to Paperless-ngx for OCR + auto-tagging. Doesn't
@@ -633,6 +705,57 @@ class Settings(BaseSettings):
     # Optional Context7 key (ctx7sk…) for the library_docs source; works
     # without one at a low rate limit.
     research_context7_api_key: str = ""
+
+    # -- Pictures + short videos (media_maker.py, `make_media` tool) ---------------
+    # ComfyUI on another box draws them from fixed graphs; the model fills in only
+    # the prompt, shape and length. Default off. docs/PICTURES_AND_VIDEOS.md.
+    comfyui_enabled: bool = False
+    # Server root. Live: http://10.0.0.195:8188 (Helios GPU1; its unit admits only
+    # Jupiter, tts/comfyui-helios.service). Rollback / other installs:
+    # https://<box>.<tailnet>.ts.net:8188 via Tailscale Serve. ComfyUI has no login.
+    # On MODEL_URL's host with HELIOS_WAKE_ENABLED, make_media wakes Helios first.
+    comfyui_url: str = ""
+    # Optional: connect to this IP instead of resolving the URL's host name
+    # (containers can't resolve Tailscale MagicDNS names). TLS still checks the
+    # certificate against the URL's host name.
+    comfyui_connect_ip: str = ""
+    # Picture graph = Qwen-Image 2.1 family; this is the diffusion model file in
+    # ComfyUI's models/diffusion_models. Empty = no pictures.
+    comfyui_picture_model: str = ""
+    # Optional LoRA in models/loras, applied to every picture at this strength.
+    comfyui_picture_lora: str = ""
+    comfyui_picture_lora_strength: float = 1.0
+    # Before a picture is queued, the brain rewrites its short prompt into the long
+    # paragraph Qwen-Image 2.1 draws best from (media_prompt.py; best effort, one
+    # extra brain call of a few seconds). False sends the brain's prompt as is.
+    comfyui_prompt_rewrite: bool = True
+    # Video graph = Wan 2.2 TI2V 5B (Comfy-Org repackaged files). Empty = no videos.
+    comfyui_video_model: str = "wan2.2_ti2v_5B_fp16.safetensors"
+    # Jobs waiting at once; one more is refused with "wait for the others".
+    comfyui_max_pending: int = 3
+    # Finished files, served to the dashboard by /api/media/{id}; pruned after
+    # comfyui_keep_days. The inbox card is gone after 24 h and nothing else
+    # shows a file, so a week is plenty (Save keeps one on the phone).
+    comfyui_media_dir: str = "/app/data/generated_media"
+    comfyui_keep_days: int = 7
+
+    # -- Songs (music_maker.py, `make_music` tool) --------------------------------
+    # ACE-Step 1.5 on another box makes them through the REST API built into its
+    # web UI; Jess writes the style + lyrics. Default off. docs/MUSIC.md.
+    music_enabled: bool = False
+    # e.g. https://<box>.<tailnet>.ts.net:7860 (tailnet only, via Tailscale Serve)
+    music_url: str = ""
+    # Optional: connect to this IP instead of resolving the URL's host name
+    # (containers can't resolve MagicDNS). TLS still checks the URL's host name.
+    music_connect_ip: str = ""
+    # ACE-Step's --api-key (the box's /etc/acestep.env); sent to MUSIC_URL only.
+    music_api_key: str = ""
+    # Songs being made at once; one more is refused with "wait for the others".
+    music_max_pending: int = 2
+    # Finished songs, served to the dashboard by /api/music/{id}; pruned after
+    # music_keep_days (the inbox card clears after a day; Save keeps one).
+    music_dir: str = "/app/data/generated_music"
+    music_keep_days: int = 7
 
     # -- Coder box gate (coder_gate.py, docs/internal/CODER_PLAN.md) --------------
     # Model access for sandboxed Qwen Code boxes on coder-net. Off = the gate's
@@ -708,6 +831,15 @@ class Settings(BaseSettings):
     self_audit_investigate_max_rounds: int = 12
     self_audit_investigate_max_tool_calls: int = 30
     self_audit_investigate_max_seconds: int = 600
+    # Run the investigator on Claude instead of the local brain (repo + logs
+    # only, no personal content). Empty key = local brain, as before. A month
+    # past SELF_AUDIT_CLAUDE_MONTHLY_USD (estimated from token usage) goes back
+    # to the local brain until the 1st. Derived: self_audit_claude_enabled.
+    self_audit_claude_api_key: str = ""
+    self_audit_claude_model: str = "claude-opus-5-5"
+    self_audit_claude_effort: str = "medium"  # low | medium | high | xhigh | max
+    self_audit_claude_monthly_usd: float = 40.0  # 0 = Claude off
+    self_audit_claude_enabled: bool = False  # derived; setting it in .env does nothing
     # Alertmanager -> POST /api/self_audit/alert. This token is accepted ONLY
     # on that path (Alertmanager never holds API_TOKEN). Empty = the route
     # only accepts API_TOKEN.
@@ -738,6 +870,19 @@ class Settings(BaseSettings):
             return [60, 30, 15, 5]
 
     @property
+    def light_requested(self) -> bool:
+        """LIGHT_ENABLED as configured, even if validate_light_config (or the
+        startup checks in light_auth.start_bridge) then turned the bridge off.
+        ``light_enabled`` is whether it actually serves."""
+        return self._light_requested
+
+    @property
+    def light_off_reason(self) -> str:
+        """Why validate_light_config turned the bridge off: one of its fixed
+        reason strings (names a setting, never a value), or "" if it didn't."""
+        return self._light_off_reason
+
+    @property
     def pihole_url_list(self) -> List[str]:
         """Parse comma-separated Pi-hole URLs into a list."""
         if not self.pihole_urls:
@@ -751,9 +896,37 @@ class Settings(BaseSettings):
             return 1
         return v
 
-    @field_validator("ha_intent_gate")
+    @field_validator(
+        "api_token",
+        "ha_token",
+        "paperless_api_token",
+        "grist_api_key",
+        "model_api_key",
+        "fallback_model_api_key",
+        "tts_api_key",
+        "research_context7_api_key",
+    )
     @classmethod
-    def validate_ha_intent_gate(cls, v: str) -> str:
+    def strip_header_secret(cls, v: str, info: ValidationInfo) -> str:
+        # These go into a request header. A stray space, CR or newline from
+        # `.env` makes httpx raise "Illegal header value b'Bearer <the whole
+        # token> '", and that text can reach a log or a tool result. A control
+        # character left inside the value would fail every request the same
+        # way (escaped, so redaction can't match it): drop the value instead
+        # and name the variable. Passwords are left alone: their whitespace
+        # may be intentional.
+        v = (v or "").strip()
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in v):
+            import logging
+
+            env_var = (info.field_name or "?").upper()
+            logging.getLogger(__name__).error("[CONFIG] %s contains a control character; ignoring it.", env_var)
+            return ""
+        return v
+
+    @field_validator("ha_intent_gate", "tool_intent_gate")
+    @classmethod
+    def validate_intent_gate_mode(cls, v: str) -> str:
         # Anything unrecognised enforces: a typo must not switch a safety gate off.
         v = (v or "").strip().lower()
         return v if v in ("enforce", "shadow", "off") else "enforce"
@@ -832,6 +1005,82 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_light_config(self) -> "Settings":
+        """Auto-disable the Light Phone bridge on an unsafe config. Log + disable,
+        never raise (optional-feature pattern).
+
+        /light/v1 is meant to be reachable from the internet, so a short token,
+        a token shared with another secret (one leak would then open that
+        surface too) or an edge network that doesn't parse (the "edge requests
+        reach /light/v1 only" guard needs it) turns the whole bridge off.
+        """
+        import ipaddress
+        import logging
+        import re
+        from urllib.parse import urlsplit
+
+        log = logging.getLogger(__name__)
+        # Before any turn-off below: LightBridgeOff compares this with the
+        # bridge's real state (bgw_light_enabled, set in light_auth.start_bridge).
+        self._light_requested = self.light_enabled
+        if self.light_enabled:
+            reason = None
+            tokens = [t for t in (self.light_token, self.light_previous_token) if t]
+            # Every other secret-looking setting (same naming rule as redaction).
+            secret_name = re.compile(r"(token|secret|password|api_key|_key)$")
+            others = {
+                value
+                for name in type(self).model_fields
+                if secret_name.search(name) and not name.startswith("light_")
+                for value in [getattr(self, name, "")]
+                if isinstance(value, str) and value
+            }
+            self_url = urlsplit(self.light_self_url)
+            if len(self.light_token) < 32:
+                reason = "LIGHT_TOKEN is missing or shorter than 32 characters"
+            elif any(len(t) < 32 for t in tokens):
+                reason = "LIGHT_PREVIOUS_TOKEN is shorter than 32 characters"
+            elif others & set(tokens):
+                reason = "LIGHT_TOKEN / LIGHT_PREVIOUS_TOKEN must not equal another secret (API_TOKEN, …)"
+            elif self_url.scheme != "http" or self_url.hostname not in ("127.0.0.1", "localhost", "::1"):
+                # The chat relay sends API_TOKEN there: loopback only.
+                reason = "LIGHT_SELF_URL must be http://127.0.0.1:<port> (the relay carries API_TOKEN)"
+            else:
+                try:
+                    net = ipaddress.IPv4Network(self.light_edge_subnet)
+                    if net.prefixlen < 16:
+                        reason = "LIGHT_EDGE_SUBNET is wider than /16"
+                    elif ipaddress.IPv4Address(self.light_edge_address) not in net:
+                        reason = "LIGHT_EDGE_ADDRESS is not inside LIGHT_EDGE_SUBNET"
+                except ValueError:
+                    reason = "LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS is not valid IPv4"
+            if reason:
+                # "bridge OFF", like light_auth's two: one grep finds all three causes.
+                # This runs while the settings load, before JSON logging is set up,
+                # so the line reaches docker logs as bare text with no level (Loki's
+                # level filters and the self-audit miss it): start_bridge logs the
+                # reason again through the JSON handler.
+                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; Light Phone bridge OFF.")
+                self._light_off_reason = reason
+                object.__setattr__(self, "light_enabled", False)
+        clamps = {
+            "light_pairing_window_seconds": (60, 3600),
+            "light_push_min_interval_seconds": (5, 3600),
+            "light_push_ttl_seconds": (60, 86400),
+            "light_chat_sync_seconds": (1, 25),
+            "light_chat_wake_wait_seconds": (30, 900),
+            "light_chat_history_turns": (2, 40),
+            "light_chat_max_chars": (100, 4000),
+            "light_voice_max_seconds": (3, 30),
+            "light_voice_stt_wait_seconds": (10, 600),
+        }
+        for field, (lo, hi) in clamps.items():
+            value = getattr(self, field)
+            if value < lo or value > hi:
+                object.__setattr__(self, field, min(max(value, lo), hi))
+        return self
+
+    @model_validator(mode="after")
     def validate_voice_satellite_config(self) -> "Settings":
         """Auto-disable the voice satellite on an incomplete or malformed config.
 
@@ -855,6 +1104,14 @@ class Settings(BaseSettings):
         clamped = max(0, min(600, self.voice_satellite_helios_timeout_seconds))
         object.__setattr__(self, "voice_satellite_helios_timeout_seconds", clamped)
         object.__setattr__(self, "voice_satellite_config_problems", 0)
+        # Before the enabled check: the enrollment CLI (`score`) uses the
+        # threshold while the bridge is off. A problem only counts when voice
+        # match is asked for.
+        if not (0.0 < self.voice_match_threshold < 1.0):
+            log.error("[CONFIG] VOICE_MATCH_THRESHOLD must be a number between 0 and 1; using 0.35.")
+            object.__setattr__(self, "voice_match_threshold", 0.35)
+            if _split_names(self.voice_match_devices):
+                object.__setattr__(self, "voice_satellite_config_problems", 1)
         if not self.voice_satellite_enabled:
             return self
 
@@ -862,7 +1119,9 @@ class Settings(BaseSettings):
         host = self.voice_satellite_host.strip()
         if self.voice_satellite_devices.strip():
             devices, skipped = parse_voice_satellite_devices(self.voice_satellite_devices)
-            object.__setattr__(self, "voice_satellite_config_problems", len(skipped))
+            object.__setattr__(
+                self, "voice_satellite_config_problems", self.voice_satellite_config_problems + len(skipped)
+            )
             for entry_problem in skipped:
                 log.error("[CONFIG] VOICE_SATELLITE_DEVICES %s; that device is skipped.", entry_problem)
             if not devices:
@@ -888,9 +1147,89 @@ class Settings(BaseSettings):
             log.error("[CONFIG] VOICE_SATELLITE_ENABLED=true but %s; disabling the voice satellite.", problem)
             object.__setattr__(self, "voice_satellite_enabled", False)
             object.__setattr__(self, "voice_satellite_config_problems", self.voice_satellite_config_problems + 1)
-        else:
-            object.__setattr__(self, "voice_satellite_host", host)
+            return self
+        object.__setattr__(self, "voice_satellite_host", host)
+        # Voice match: a name that isn't a configured device would silently leave
+        # that room unfiltered, so it counts as a config problem (alerted).
+        known = {d.name for d in self.voice_satellites()}
+        for i, name in enumerate(_split_names(self.voice_match_devices), start=1):
+            if name not in known:
+                log.error("[CONFIG] VOICE_MATCH_DEVICES entry %d is not a configured device; it is ignored.", i)
+                object.__setattr__(self, "voice_satellite_config_problems", self.voice_satellite_config_problems + 1)
+        # The backup leaves out directories named voice_match; voiceprints (and the
+        # enrollment clips next to them) anywhere else would go off-box.
+        if self.voice_match_device_set() and (
+            os.path.basename(os.path.dirname(os.path.abspath(self.voice_match_voiceprints_path))) != "voice_match"
+        ):
+            log.error(
+                "[CONFIG] VOICE_MATCH_VOICEPRINTS_PATH must be in a directory named voice_match "
+                "(kept out of the backup); voice match stays off until it is."
+            )
+            object.__setattr__(self, "voice_match_devices", "")
+            object.__setattr__(self, "voice_satellite_config_problems", self.voice_satellite_config_problems + 1)
         return self
+
+    @field_validator("voice_match_threshold", mode="before")
+    @classmethod
+    def _voice_match_threshold_parse(cls, v):
+        """A non-number value must not fail startup (optional-feature config
+        logs, never raises): it becomes -1, which the range check in
+        validate_voice_satellite_config logs, resets to 0.35 and counts (when
+        voice match is on). Empty = unset = the default."""
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+        text = "" if v is None else str(v).strip()
+        if not text:
+            return 0.35
+        try:
+            return float(text)
+        except ValueError:
+            return -1.0
+
+    @field_validator("music_enabled", mode="before")
+    @classmethod
+    def _music_enabled_parse(cls, v):
+        """A typo (`MUSIC_ENABLED=ture`) must not stop the orchestrator: it
+        reads as off, with an ERROR line. Optional-feature config logs, never
+        raises."""
+        if isinstance(v, bool) or v is None:
+            return bool(v)
+        text = str(v).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text not in ("", "0", "false", "no", "off"):
+            import logging
+
+            logging.getLogger(__name__).error("[CONFIG] MUSIC_ENABLED is not true/false; make_music stays off.")
+        return False
+
+    @field_validator("music_max_pending", "music_keep_days", mode="before")
+    @classmethod
+    def _music_int_parse(cls, v, info):
+        """A non-number (`MUSIC_KEEP_DAYS=7d`) must not stop the orchestrator:
+        the default, with an ERROR line. Empty = unset = the default."""
+        default = cls.model_fields[info.field_name].default
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+        text = "" if v is None else str(v).strip()
+        if not text:
+            return default
+        try:
+            return int(text)
+        except ValueError:
+            import logging
+
+            logging.getLogger(__name__).error(
+                "[CONFIG] %s is not a whole number; using %d.", info.field_name.upper(), default
+            )
+            return default
+
+    def voice_match_device_set(self) -> frozenset[str]:
+        """Configured devices that have voice match on (empty = off everywhere)."""
+        if not self.voice_satellite_enabled:
+            return frozenset()
+        known = {d.name for d in self.voice_satellites()}
+        return frozenset(n for n in _split_names(self.voice_match_devices) if n in known)
 
     def voice_satellites(self) -> List[SatelliteDevice]:
         """The configured satellites: VOICE_SATELLITE_DEVICES' valid entries, or
@@ -1008,6 +1347,33 @@ class Settings(BaseSettings):
         if self.self_audit_webhook_token and len(self.self_audit_webhook_token) < 24:
             log.error("[CONFIG] SELF_AUDIT_WEBHOOK_TOKEN is shorter than 24 chars; ignoring it.")
             object.__setattr__(self, "self_audit_webhook_token", "")
+        # Claude investigator: derived flag, never taken from the environment.
+        # Off switches: no key, or SELF_AUDIT_CLAUDE_MONTHLY_USD=0.
+        key = self.self_audit_claude_api_key.strip()
+        object.__setattr__(self, "self_audit_claude_api_key", key)  # a stray CR/space breaks the auth header
+        claude_on = False
+        if key and (len(key) < 20 or not key.startswith("sk-ant-")):
+            log.error(
+                "[CONFIG] SELF_AUDIT_CLAUDE_API_KEY doesn't look like an Anthropic key; investigator stays local."
+            )
+            object.__setattr__(self, "self_audit_claude_api_key", "")
+        elif key:
+            claude_on = True
+        if self.self_audit_claude_effort not in ("low", "medium", "high", "xhigh", "max"):
+            log.warning("[CONFIG] SELF_AUDIT_CLAUDE_EFFORT not one of low|medium|high|xhigh|max; using medium.")
+            object.__setattr__(self, "self_audit_claude_effort", "medium")
+        if not re.fullmatch(r"claude-[a-z0-9-]{1,60}", self.self_audit_claude_model or ""):
+            log.error("[CONFIG] SELF_AUDIT_CLAUDE_MODEL is not a claude-* model id; the investigator stays local.")
+            claude_on = False
+        cap = self.self_audit_claude_monthly_usd
+        if not (math.isfinite(cap) and cap > 0):  # 0, negative, NaN, inf
+            if claude_on:
+                log.warning(
+                    "[CONFIG] SELF_AUDIT_CLAUDE_MONTHLY_USD is not a positive number; investigator stays local."
+                )
+            object.__setattr__(self, "self_audit_claude_monthly_usd", 0.0)
+            claude_on = False
+        object.__setattr__(self, "self_audit_claude_enabled", claude_on)
         if not self.self_audit_enabled:
             return self
         url = self.self_audit_loki_url or ""
@@ -1193,6 +1559,136 @@ class Settings(BaseSettings):
                 "[CONFIG] GRIST_ENABLED=true but %s; disabling the spreadsheet tool.", problem
             )
             object.__setattr__(self, "grist_enabled", False)
+        return self
+
+    @model_validator(mode="after")
+    def validate_comfyui_config(self) -> "Settings":
+        """Auto-disable `make_media` on incomplete ComfyUI config and clamp its
+        knobs. Loud error log, never raises (same rule as Grist / Paperless)."""
+        import ipaddress
+        import logging
+        import math
+
+        log = logging.getLogger(__name__)
+        object.__setattr__(self, "comfyui_max_pending", min(max(self.comfyui_max_pending, 1), 10))
+        object.__setattr__(self, "comfyui_keep_days", min(max(self.comfyui_keep_days, 1), 3650))
+        strength = self.comfyui_picture_lora_strength
+        if not math.isfinite(strength):
+            log.error("[CONFIG] COMFYUI_PICTURE_LORA_STRENGTH is not a finite number; using 1.0.")
+            strength = 1.0
+        object.__setattr__(self, "comfyui_picture_lora_strength", min(max(strength, -5.0), 5.0))
+        if not self.comfyui_enabled:
+            return self
+
+        import os.path
+        from pathlib import PurePosixPath
+
+        import httpx
+
+        try:
+            url = httpx.URL(self.comfyui_url) if self.comfyui_url else None
+        except (httpx.InvalidURL, ValueError, TypeError):
+            url = None
+        media_raw = os.path.normpath(self.comfyui_media_dir or ".")
+        if media_raw.startswith("/"):
+            media_raw = "/" + media_raw.lstrip("/")  # normpath keeps a leading "//" (same folder on Linux)
+        media = PurePosixPath(media_raw)
+        data = PurePosixPath("/app/data")
+        problem = None
+        if url is None or url.scheme not in ("http", "https") or not url.host:
+            problem = "COMFYUI_URL is missing or not an http(s) URL"
+        elif url.path not in ("", "/") or url.query or url.fragment:
+            # httpx's join() would drop a path prefix: requests must go to the root.
+            problem = "COMFYUI_URL must be the server root (no path)"
+        elif not (self.comfyui_picture_model.strip() or self.comfyui_video_model.strip()):
+            problem = "neither COMFYUI_PICTURE_MODEL nor COMFYUI_VIDEO_MODEL is set"
+        elif not media.is_absolute() or media == data or media in data.parents:
+            problem = "COMFYUI_MEDIA_DIR must be an absolute folder of its own, not /app/data or above it"
+        elif self.comfyui_connect_ip:
+            try:
+                ipaddress.ip_address(self.comfyui_connect_ip)
+            except ValueError:
+                problem = "COMFYUI_CONNECT_IP is not an IP address"
+        if problem:
+            log.error("[CONFIG] COMFYUI_ENABLED=true but %s; disabling make_media.", problem)
+            object.__setattr__(self, "comfyui_enabled", False)
+            return self
+        if url.scheme == "http":
+            # Plain http on the home LAN is the live layout (Helios, like the brain's
+            # own :8080 traffic); anything farther out gets a warning.
+            target = self.comfyui_connect_ip or url.host
+            try:
+                ip = ipaddress.ip_address(target)
+                private = not ip.is_global  # loopback, the LAN, the tailnet's 100.64/10
+            except ValueError:
+                private = target == "localhost"
+            if not private:
+                log.warning(
+                    "[CONFIG] COMFYUI_URL is plain http to a host off loopback, the LAN and the tailnet: "
+                    "prompts and photos travel unencrypted."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_music_config(self) -> "Settings":
+        """Auto-disable `make_music` on incomplete ACE-Step config and clamp its
+        knobs. Loud error log, never raises (same rule as ComfyUI / Grist).
+        Stricter than ComfyUI on plain http: every request carries the key."""
+        import ipaddress
+        import logging
+
+        log = logging.getLogger(__name__)
+        object.__setattr__(self, "music_max_pending", min(max(self.music_max_pending, 1), 5))
+        object.__setattr__(self, "music_keep_days", min(max(self.music_keep_days, 1), 3650))
+        if not self.music_enabled:
+            return self
+
+        import os.path
+        from pathlib import PurePosixPath
+
+        import httpx
+
+        try:
+            url = httpx.URL(self.music_url) if self.music_url else None
+        except (httpx.InvalidURL, ValueError, TypeError):
+            url = None
+        folder_raw = os.path.normpath(self.music_dir or ".")
+        if folder_raw.startswith("/"):
+            folder_raw = "/" + folder_raw.lstrip("/")  # normpath keeps a leading "//"
+        folder = PurePosixPath(folder_raw)
+        data = PurePosixPath("/app/data")
+        media = PurePosixPath(os.path.normpath(self.comfyui_media_dir or "/"))
+        problem = None
+        if url is None or url.scheme not in ("http", "https") or not url.host:
+            problem = "MUSIC_URL is missing or not an http(s) URL"
+        elif url.path not in ("", "/") or url.query or url.fragment or url.userinfo:
+            problem = "MUSIC_URL must be the server root (no path, query or user)"
+        elif len(key := self.music_api_key.strip()) < 32 or not (key.isascii() and key.isprintable()) or " " in key:
+            problem = "MUSIC_API_KEY is missing, shorter than 32 characters, or not plain printable characters"
+        elif data not in folder.parents or media in (folder, *folder.parents):
+            # Under the data volume, and not make_media's folder or inside it
+            # (/tmp/brain_audio is served without a token). Deletes go by row
+            # (<id>.mp3 of music_jobs), so another folder's files stay safe.
+            problem = "MUSIC_DIR must be a folder of its own under /app/data"
+        elif self.music_connect_ip:
+            try:
+                ipaddress.ip_address(self.music_connect_ip)
+            except ValueError:
+                problem = "MUSIC_CONNECT_IP is not an IP address"
+        if not problem and url.scheme == "http":
+            target = self.music_connect_ip or url.host
+            try:
+                ip = ipaddress.ip_address(target)
+                private = ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+            except ValueError:
+                private = target == "localhost"
+            if not private:
+                problem = (
+                    "MUSIC_URL is plain http to a host off loopback and the tailnet (the key would travel unencrypted)"
+                )
+        if problem:
+            log.error("[CONFIG] MUSIC_ENABLED=true but %s; disabling make_music.", problem)
+            object.__setattr__(self, "music_enabled", False)
         return self
 
     @model_validator(mode="after")

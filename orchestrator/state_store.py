@@ -9,6 +9,7 @@ Uses the same pattern as finance_manager.py (contextmanager + WAL mode).
 
 import logging
 import os
+import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -153,7 +154,9 @@ CREATE TABLE IF NOT EXISTS exercises (
     equipment TEXT NOT NULL DEFAULT 'barbell',
     is_compound INTEGER NOT NULL DEFAULT 1,
     movement_pattern TEXT NOT NULL DEFAULT 'other',
-    requires TEXT NOT NULL DEFAULT '[]'
+    requires TEXT NOT NULL DEFAULT '[]',
+    measure TEXT NOT NULL DEFAULT 'reps',
+    is_custom INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS workout_locations (
@@ -201,7 +204,10 @@ CREATE TABLE IF NOT EXISTS workout_sets (
     rpe REAL,
     completed INTEGER NOT NULL DEFAULT 0,
     completed_at TEXT,
-    notes TEXT
+    notes TEXT,
+    target_seconds INTEGER,
+    seconds INTEGER,
+    rest_seconds INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_workout_sets_workout ON workout_sets(workout_id);
@@ -461,6 +467,38 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_open ON inbox_items(resolved_at, created_at);
 
+-- make_media jobs (orchestrator/media_maker.py): one row per picture/video sent
+-- to ComfyUI. status = queued | done | failed; file = basename in
+-- COMFYUI_MEDIA_DIR once done; error = a short reason code. No prompt text.
+CREATE TABLE IF NOT EXISTS media_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    prompt_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_jobs_status ON media_jobs(status, created_at);
+
+-- make_music jobs (orchestrator/music_maker.py): one row per song sent to
+-- ACE-Step. status = queued | done | failed; seconds = the length asked for;
+-- file = basename in MUSIC_DIR once done; error = a short reason code. Never
+-- the style or the lyrics.
+CREATE TABLE IF NOT EXISTS music_jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    seconds INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    file TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_jobs_status ON music_jobs(status, created_at);
+
 -- Web Push subscriptions (orchestrator/webpush_manager.py), one per device.
 CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     endpoint TEXT PRIMARY KEY,
@@ -468,6 +506,22 @@ CREATE TABLE IF NOT EXISTS webpush_subscriptions (
     auth TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_ok_at TEXT
+);
+
+-- Light Phone bridge (light_push.py): one row per paired phone. approved: 0 until
+-- the owner approves it (pairing window or POST /api/light/devices/{id}/approve).
+-- push_state: none (no endpoint) | ok | gone (the push service answered 404/410).
+CREATE TABLE IF NOT EXISTS light_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    push_endpoint TEXT,
+    push_state TEXT NOT NULL DEFAULT 'none',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_push_at TEXT,
+    last_push_result TEXT
 );
 
 CREATE TABLE IF NOT EXISTS barcode_cache (
@@ -556,6 +610,12 @@ def init_db():
             ("meal_plan_entries", "prep_batch_id", "INTEGER"),
             # How much to buy ("1.5 lb"), totalled from the meal plan's recipes.
             ("shopping_list", "amount", "TEXT"),
+            # Timed sets (planks, cardio moves), rest between sets, own exercises.
+            ("exercises", "measure", "TEXT NOT NULL DEFAULT 'reps'"),
+            ("exercises", "is_custom", "INTEGER NOT NULL DEFAULT 0"),
+            ("workout_sets", "target_seconds", "INTEGER"),
+            ("workout_sets", "seconds", "INTEGER"),
+            ("workout_sets", "rest_seconds", "INTEGER"),
         ]
         for table, col_name, col_def in _workout_migrations:
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -1045,16 +1105,18 @@ def record_announcement(
 
 
 def get_announcement_history(limit: int = 50, announcement_type: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Get recent announcement history."""
+    """Get recent announcement history, newest first (insertion order breaks a
+    timestamp tie or a clock step back: the write-tool gate reads the newest
+    identical row)."""
     with get_db() as conn:
         if announcement_type:
             rows = conn.execute(
-                "SELECT * FROM announcement_history WHERE announcement_type = ? ORDER BY timestamp DESC LIMIT ?",
+                "SELECT * FROM announcement_history WHERE announcement_type = ? ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (announcement_type, limit),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM announcement_history ORDER BY timestamp DESC LIMIT ?",
+                "SELECT * FROM announcement_history ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
     return [dict(r) for r in rows]
@@ -1292,6 +1354,16 @@ def clear_checked_items(list_name: Optional[str] = None) -> int:
         else:
             cursor = conn.execute("DELETE FROM shopping_list WHERE checked = 1")
         return cursor.rowcount
+
+
+def shopping_counts() -> Dict[str, Any]:
+    """Rows in the whole table (open + ticked) and each list's open count, for growth caps."""
+    with get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM shopping_list").fetchone()[0]
+        rows = conn.execute(
+            "SELECT list_name, SUM(CASE WHEN checked = 0 THEN 1 ELSE 0 END) FROM shopping_list GROUP BY list_name"
+        ).fetchall()
+    return {"total": total, "open_by_list": {r[0]: r[1] or 0 for r in rows}}
 
 
 # ---------------------------------------------------------------------------
@@ -1554,9 +1626,11 @@ def seed_exercises(exercises: List[Dict[str, Any]]) -> int:
     """Upsert catalog exercises. Returns count of rows inserted or changed.
 
     Upsert (not insert-or-ignore) so catalog fixes — e.g. a corrected
-    `requires` list — reach existing DBs. Nothing edits catalog rows at
-    runtime, so the seed is the only writer. The WHERE clause skips no-op
-    updates so an unchanged catalog reports 0.
+    `requires` list — reach existing DBs. The seed is the only writer of
+    catalog rows; the user's own exercises (`is_custom = 1`) are separate rows
+    the seed never names. If a later seed adds a name the user already
+    created, the seed row wins (and stops being custom). The WHERE clause
+    skips no-op updates so an unchanged catalog reports 0.
     """
     import json as _json
 
@@ -1566,21 +1640,26 @@ def seed_exercises(exercises: List[Dict[str, Any]]) -> int:
         before = conn.total_changes
         conn.executemany(
             """INSERT INTO exercises
-               (name, primary_muscle, secondary_muscles, equipment, is_compound, movement_pattern, requires)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+               (name, primary_muscle, secondary_muscles, equipment, is_compound, movement_pattern, requires,
+                measure, is_custom)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
                ON CONFLICT(name) DO UPDATE SET
                    primary_muscle = excluded.primary_muscle,
                    secondary_muscles = excluded.secondary_muscles,
                    equipment = excluded.equipment,
                    is_compound = excluded.is_compound,
                    movement_pattern = excluded.movement_pattern,
-                   requires = excluded.requires
+                   requires = excluded.requires,
+                   measure = excluded.measure,
+                   is_custom = 0
                WHERE primary_muscle IS NOT excluded.primary_muscle
                   OR secondary_muscles IS NOT excluded.secondary_muscles
                   OR equipment IS NOT excluded.equipment
                   OR is_compound IS NOT excluded.is_compound
                   OR movement_pattern IS NOT excluded.movement_pattern
-                  OR requires IS NOT excluded.requires""",
+                  OR requires IS NOT excluded.requires
+                  OR measure IS NOT excluded.measure
+                  OR is_custom IS NOT 0""",
             [
                 (
                     ex["name"],
@@ -1590,6 +1669,7 @@ def seed_exercises(exercises: List[Dict[str, Any]]) -> int:
                     1 if ex.get("is_compound", True) else 0,
                     ex.get("movement_pattern", "other"),
                     _json.dumps(exercise_requires(ex)),
+                    ex.get("measure", "reps"),
                 )
                 for ex in exercises
             ],
@@ -1606,6 +1686,8 @@ def _deserialize_exercise(d: Dict[str, Any]) -> Dict[str, Any]:
         except (ValueError, TypeError):
             d[key] = []
     d["is_compound"] = bool(d["is_compound"])
+    d["is_custom"] = bool(d.get("is_custom"))
+    d["measure"] = d.get("measure") or "reps"
     return d
 
 
@@ -1637,10 +1719,80 @@ def get_exercises(
 
 
 def get_exercise(name: str) -> Optional[Dict[str, Any]]:
-    """Get a single exercise by name."""
+    """Get a single exercise by name: exact first, then ignoring case."""
     with get_db() as conn:
         row = conn.execute("SELECT * FROM exercises WHERE name = ?", (name,)).fetchone()
+        if not row:
+            row = conn.execute(
+                "SELECT * FROM exercises WHERE name = ? COLLATE NOCASE ORDER BY name LIMIT 1", (name,)
+            ).fetchone()
     return _deserialize_exercise(dict(row)) if row else None
+
+
+def count_custom_exercises() -> int:
+    with get_db() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM exercises WHERE is_custom = 1").fetchone()
+    return row["n"] if row else 0
+
+
+class CustomExerciseLimitReached(Exception):
+    """create_custom_exercise: the user already has max_custom of their own exercises."""
+
+
+def create_custom_exercise(
+    name: str,
+    primary_muscle: str,
+    equipment: str,
+    requires: List[str],
+    is_compound: bool,
+    measure: str,
+    max_custom: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Insert one of the user's own exercises. None if the name is taken (any case).
+
+    Raises CustomExerciseLimitReached when max_custom own exercises exist.
+    Movement pattern "custom": no planner slot asks for it, so the generator
+    never picks these on its own — they're added by hand (dashboard or chat).
+    """
+    import json as _json
+
+    with get_db() as conn:
+        # Checks and insert in one write transaction, so two saves at the same
+        # moment can't both pass the cap or the any-case name check.
+        conn.execute("BEGIN IMMEDIATE")
+        if max_custom is not None:
+            (count,) = conn.execute("SELECT COUNT(*) FROM exercises WHERE is_custom = 1").fetchone()
+            if count >= max_custom:
+                raise CustomExerciseLimitReached
+        if conn.execute("SELECT 1 FROM exercises WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
+            return None
+        try:
+            conn.execute(
+                """INSERT INTO exercises
+                   (name, primary_muscle, secondary_muscles, equipment, is_compound, movement_pattern, requires,
+                    measure, is_custom)
+                   VALUES (?, ?, '[]', ?, ?, 'custom', ?, ?, 1)""",
+                (name, primary_muscle, equipment, 1 if is_compound else 0, _json.dumps(requires), measure),
+            )
+        except sqlite3.IntegrityError:  # belt and braces: the name check above runs in the same transaction
+            return None
+        row = conn.execute("SELECT * FROM exercises WHERE name = ?", (name,)).fetchone()
+    return _deserialize_exercise(dict(row)) if row else None
+
+
+def delete_custom_exercise(name: str) -> Optional[str]:
+    """Delete one of the user's own exercises (never a catalog row). Returns the stored name, or None.
+
+    Logged sets keep their exercise name, so history is untouched.
+    """
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT name FROM exercises WHERE name = ? COLLATE NOCASE AND is_custom = 1", (name,)
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM exercises WHERE name = ? AND is_custom = 1", (row["name"],))
+    return row["name"]
 
 
 # ---------------------------------------------------------------------------
@@ -1881,7 +2033,7 @@ def get_exercise_sessions(
     """Recent non-deload workouts with >=1 completed set of this exercise, newest first.
 
     Each entry: {workout_id, started_at, location_limits, sets: [{weight_lbs, reps, rpe, target_reps,
-    target_weight_lbs, completed}]} — every row of that exercise in the workout,
+    target_weight_lbs, completed, seconds, target_seconds}]} — every row of that exercise in the workout,
     planned and completed, so callers can tell a skipped planned set from a hit.
     """
     import json as _json
@@ -1899,7 +2051,7 @@ def get_exercise_sessions(
         out = []
         for w in workouts:
             rows = conn.execute(
-                """SELECT weight_lbs, reps, rpe, target_reps, target_weight_lbs, completed
+                """SELECT weight_lbs, reps, rpe, target_reps, target_weight_lbs, completed, seconds, target_seconds
                    FROM workout_sets WHERE workout_id = ? AND exercise_name = ? ORDER BY set_number, id""",
                 (w["id"], exercise_name),
             ).fetchall()
@@ -1946,15 +2098,22 @@ def add_planned_set(
     target_reps: Optional[int],
     target_weight_lbs: Optional[float],
     notes: Optional[str] = None,
+    target_seconds: Optional[int] = None,
+    rest_seconds: Optional[int] = None,
 ) -> int:
-    """Add a planned (uncompleted) set to a workout."""
+    """Add a planned (uncompleted) set to a workout.
+
+    A timed set (plank, jumping jacks) has target_seconds instead of
+    target_reps. rest_seconds is the planned rest after the set.
+    """
     import json as _json
 
     with get_db() as conn:
         cursor = conn.execute(
             """INSERT INTO workout_sets
-               (workout_id, exercise_name, muscle_groups, set_number, target_reps, target_weight_lbs, notes)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (workout_id, exercise_name, muscle_groups, set_number, target_reps, target_weight_lbs, notes,
+                target_seconds, rest_seconds)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 workout_id,
                 exercise_name,
@@ -1963,6 +2122,8 @@ def add_planned_set(
                 target_reps,
                 target_weight_lbs,
                 notes,
+                target_seconds,
+                rest_seconds,
             ),
         )
         return cursor.lastrowid
@@ -1971,27 +2132,33 @@ def add_planned_set(
 def log_completed_set(
     workout_id: int,
     exercise_name: str,
-    weight_lbs: float,
-    reps: int,
+    weight_lbs: Optional[float],
+    reps: Optional[int],
     rpe: Optional[float] = None,
     set_id: Optional[int] = None,
+    seconds: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Record a completed set.
 
-    If set_id is provided, updates that planned set; otherwise inserts a new one
-    after looking up the exercise's muscle groups.
+    If set_id is provided, updates that planned set — only when it belongs to
+    workout_id and exercise_name, else returns {} and writes nothing (a stale
+    or wrong id must not overwrite another workout's set). Otherwise inserts a
+    new one after looking up the exercise's muscle groups. weight_lbs None =
+    bodyweight (no added load); a timed set has seconds and usually no reps.
     """
     import json as _json
 
     now = datetime.now().isoformat()
     with get_db() as conn:
         if set_id:
-            conn.execute(
+            cur = conn.execute(
                 """UPDATE workout_sets
-                   SET weight_lbs = ?, reps = ?, rpe = ?, completed = 1, completed_at = ?
-                   WHERE id = ?""",
-                (weight_lbs, reps, rpe, now, set_id),
+                   SET weight_lbs = ?, reps = ?, rpe = ?, seconds = ?, completed = 1, completed_at = ?
+                   WHERE id = ? AND workout_id = ? AND exercise_name = ?""",
+                (weight_lbs, reps, rpe, seconds, now, set_id, workout_id, exercise_name),
             )
+            if cur.rowcount == 0:
+                return {}
             row = conn.execute("SELECT * FROM workout_sets WHERE id = ?", (set_id,)).fetchone()
         else:
             # Look up muscle groups for this exercise
@@ -2016,8 +2183,8 @@ def log_completed_set(
             cursor = conn.execute(
                 """INSERT INTO workout_sets
                    (workout_id, exercise_name, muscle_groups, set_number,
-                    weight_lbs, reps, rpe, completed, completed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+                    weight_lbs, reps, rpe, seconds, completed, completed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
                 (
                     workout_id,
                     exercise_name,
@@ -2026,6 +2193,7 @@ def log_completed_set(
                     weight_lbs,
                     reps,
                     rpe,
+                    seconds,
                     now,
                 ),
             )

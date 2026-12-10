@@ -238,6 +238,10 @@ services:
       - PUSHOVER_APP_TOKEN=${PUSHOVER_APP_TOKEN:-}
       - PUSHOVER_DEFAULT_PRIORITY=${PUSHOVER_DEFAULT_PRIORITY:-0}
       - PUSHOVER_UPLOAD_TIMEOUT_SECONDS=${PUSHOVER_UPLOAD_TIMEOUT_SECONDS:-10}
+      # Light Phone bridge: the same values the light-edge-net block below
+      # uses, passed explicitly so the edge guard and the network can't drift.
+      - LIGHT_EDGE_SUBNET=${LIGHT_EDGE_SUBNET:-10.213.251.0/29}
+      - LIGHT_EDGE_ADDRESS=${LIGHT_EDGE_ADDRESS:-10.213.251.2}
     networks:
       # host-access carries the default route (gw_priority), so the orchestrator's
       # traffic to Jupiter host services (HA, Pi-hole, VoxCPM) arrives on its bridge,
@@ -248,6 +252,11 @@ services:
       gateway-net: {}
       grist-net: {}
       searxng-net: {}
+      # Light Phone bridge: the light-edge proxy's only neighbour. Requests that
+      # arrive on this address, or from this subnet, may reach /light/v1/* and
+      # nothing else (orchestrator/light_auth.py, which checks it at startup).
+      light-edge-net:
+        ipv4_address: ${LIGHT_EDGE_ADDRESS:-10.213.251.2}
       # Fixed address: the coder gate (orchestrator/coder_gate.py) serves only
       # requests that arrive on it. The orchestrator reads the same variable.
       coder-net:
@@ -596,6 +605,8 @@ services:
       # Client code hits same-origin /api/proxy/* which the Next.js server forwards here.
       - ORCHESTRATOR_URL=http://orchestrator:${SERVICE_ORCHESTRATOR_PORT:-8888}
       - DASHBOARD_TOKEN=${DASHBOARD_TOKEN:-}
+      # Optional read-only kiosk session (frontend/src/lib/kiosk-session.ts); empty = off.
+      - KIOSK_TOKEN=${KIOSK_TOKEN:-}
       - API_TOKEN=${API_TOKEN:?API_TOKEN must be set in .env}
       # Next.js standalone listens on $HOSTNAME, which Docker sets to the
       # container id. With two networks that resolves to ONE of the two IPs,
@@ -627,8 +638,8 @@ services:
         # Same variable as the orchestrator's fixed coder-net address above.
         GATE_URL: http://${CODER_GATE_ADDRESS:-10.213.250.2}:8888/api/coder/v1
         # Qwen Code compacts before this many tokens. Never above the brain's
-        # real context (-c in tts/llama-server-primary.service, 262144 now).
-        CONTEXT_WINDOW: ${CODER_CONTEXT_WINDOW:-131072}
+        # real context (-c in tts/llama-server-primary.service, 65536 now).
+        CONTEXT_WINDOW: ${CODER_CONTEXT_WINDOW:-65536}
       labels:
         jess.coder.inputs: ${JESS_CODER_INPUTS:-unknown}
     entrypoint: ["true"]
@@ -658,6 +669,47 @@ services:
   # The Helios UPS exporter (nut-exporter) moved to its own compose project,
   # monitoring/nut-exporter/docker-compose.helios.yml, deployed to
   # /opt/nut-exporter-helios on Helios (2026-10-21). See monitoring/README.md.
+
+  # Light Phone bridge edge (docs/LIGHT_PHONE.md). The one thing published off
+  # the tailnet: Tailscale Funnel (host, :10000) → 127.0.0.1:8099 → this Caddy,
+  # which forwards /light/v1/* (GET/POST/DELETE, ≤ 16 KB) to the orchestrator
+  # and answers 404 to everything else. The orchestrator re-checks: a request
+  # from light-edge-net reaches /light/v1/* only, with LIGHT_TOKEN only.
+  # Opt-in: COMPOSE_PROFILES=…,light. CI never starts or recreates it: after a
+  # Caddyfile or image change run
+  #   docker compose --profile light up -d --no-deps --force-recreate light-edge
+  # Digest-pinned; bump deliberately.
+  light-edge:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: light-edge
+    profiles: ["light"]
+    restart: unless-stopped
+    logging: *default-logging
+    read_only: true
+    cap_drop:
+      - ALL
+    # The image's caddy binary carries a file capability; without the cap in
+    # the bounding set the exec itself is refused. Port 8080 doesn't need it.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    tmpfs:
+      - /data:size=1m
+      - /config:size=1m
+    volumes:
+      - ${GATEWAY_ROOT_PATH:-.}/deploy/light-edge/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      # Loopback only: tailscaled (Funnel) is its only client.
+      - "127.0.0.1:${LIGHT_EDGE_PORT:-8099}:8080"
+    networks:
+      - light-ingress
+      - light-edge-net
+    depends_on:
+      - orchestrator
 
 networks:
   gateway-net:
@@ -702,6 +754,35 @@ networks:
   searxng-net:
     name: gateway_nerves_searxng-net
     driver: bridge
+  # Light Phone bridge: light-edge (Caddy) + the orchestrator only. internal +
+  # gateway_mode_ipv4=isolated, like coder-net: no host address on the bridge,
+  # so the only peers in LIGHT_EDGE_SUBNET are these two containers. The
+  # orchestrator has a fixed address; Caddy gets one from the upper half
+  # (ip_range), so it can never take the orchestrator's. Changing the subnet
+  # later: set LIGHT_EDGE_SUBNET, LIGHT_EDGE_ADDRESS and LIGHT_EDGE_PROXY_RANGE
+  # together in .env, `docker compose stop light-edge`, `docker network
+  # disconnect gateway_nerves_light-edge-net brain-orchestrator`, `docker
+  # network rm gateway_nerves_light-edge-net`, then bring both back up.
+  light-edge-net:
+    name: gateway_nerves_light-edge-net
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-jesslight
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: ${LIGHT_EDGE_SUBNET:-10.213.251.0/29}
+          ip_range: ${LIGHT_EDGE_PROXY_RANGE:-10.213.251.4/30}
+  # light-edge's published port only (an internal network can't publish one).
+  # Not allow-listed in jess-docker-input: Caddy needs nothing on the host.
+  # Fixed bridge name so an owner DOCKER-USER rule can pin its egress.
+  light-ingress:
+    name: gateway_nerves_light-ingress
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-jesslightin
   # Coder boxes (sandboxed Qwen Code, docs/internal/CODER_PLAN.md) + the
   # orchestrator, whose coder gate is a box's only way to the brain. Boxes join
   # with `docker run --network gateway_nerves_coder-net`; the orchestrator is

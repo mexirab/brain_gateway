@@ -8,6 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from orchestrator import shared, state_store
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import TEMPERATURE_DELTA, TEMPERATURE_GAUGE
 from orchestrator.reminder_manager import _announce_voice
 from orchestrator.shared import profile
@@ -132,7 +133,7 @@ async def check_closet_temperature() -> None:
                 logger.info(f"[TEMP_ALERT] Closet cooled to {temp}°F — alerts cleared")
 
     except Exception as e:
-        logger.error(f"[TEMP_ALERT] Error: {e}")
+        logger.error("[TEMP_ALERT] Error: %s at %s", exc_brief(e), exc_where(e))
 
 
 # ---------------------------------------------------------------------------
@@ -201,8 +202,13 @@ async def check_selfcare():
 async def trigger_routine(routine_id: str):
     """Called by APScheduler at routine trigger time."""
     try:
+        from orchestrator import vacation_mode
         from orchestrator.routine_manager import _active_session, start_routine
 
+        if vacation_mode.is_on():
+            # Its steps speak and can fire ha_action lights: nobody to guide.
+            logger.info(f"[ROUTINE] Skipping scheduled trigger for '{routine_id}' — vacation mode")
+            return
         if _active_session is not None:
             logger.info(f"[ROUTINE] Skipping scheduled trigger for '{routine_id}' — session already active")
             return

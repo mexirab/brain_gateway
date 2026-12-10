@@ -19,13 +19,14 @@ sys.modules before exec (dataclass resolves annotations through it).
 from __future__ import annotations
 
 import base64
-import importlib.util
+import errno
 import ipaddress
 import json
 import logging
 import os
 import queue
 import re
+import socket
 import stat
 import sys
 import threading
@@ -35,54 +36,26 @@ from types import SimpleNamespace
 
 import pytest
 
-_HERE = Path(__file__).resolve()
-_REPO = _HERE.parents[2]
+from orchestrator.tests._helpers import REPO_ROOT
+from orchestrator.tests.fixtures_ops import KIOSK_DIR, Proxy, first_existing, kiosk_module
 
-
-def _first_existing(*candidates: Path) -> Path | None:
-    return next((c for c in candidates if c.is_file()), None)
-
-
-_KIOSK_PATH = _first_existing(
-    _REPO / "scripts" / "jupiter-kiosk" / "kiosk.py",
-    Path("/app/scripts/jupiter-kiosk/kiosk.py"),
-)
-if _KIOSK_PATH is None:
+_KIOSK_PATH = KIOSK_DIR / "kiosk.py"
+if not _KIOSK_PATH.is_file():
     pytest.skip("scripts/jupiter-kiosk/kiosk.py not found", allow_module_level=True)
 
-
-def _load(path: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # before exec: @dataclass looks the module up by name
-    spec.loader.exec_module(mod)
-    return mod
-
-
-kiosk = _load(_KIOSK_PATH, "jupiter_kiosk")
+kiosk = kiosk_module()
 Screen = kiosk.Screen
 Output = kiosk.Output
 ConfigError = kiosk.ConfigError
 CdpError = kiosk.CdpError
 
-EXAMPLE = _KIOSK_PATH.with_name("kiosk.example.json")
-XORG_SHIPPED = _KIOSK_PATH.with_name("jupiter-kiosk.xorg.conf")
+EXAMPLE = KIOSK_DIR / "kiosk.example.json"
+XORG_SHIPPED = KIOSK_DIR / "jupiter-kiosk.xorg.conf"
 
 U_VOICE = "GPU-0a1b2c3d-1111-2222-3333-444455556666"
 U_DISPLAY = "GPU-ffffffff-aaaa-bbbb-cccc-dddddddddddd"
 VOICE_PCI = "0000:0b:00.0"
 DISPLAY_PCI = "0000:0c:00.0"
-
-
-class _Proxy:
-    """A module stand-in: the given attributes, everything else from the real module."""
-
-    def __init__(self, real, **override):
-        self._real = real
-        self.__dict__.update(override)
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
 
 
 def _screen(**over) -> dict:
@@ -285,8 +258,10 @@ def test_example_config_loads(zoneinfo):
         assert host == host.lower()
         assert ip == str(ipaddress.ip_address(ip))
     # The example needs every secret make_logins.py writes.
-    secrets = kiosk.load_secrets({"grafana_user": "u", "grafana_password": "p", "dashboard_session": "a" * 64}, cfg)
-    assert set(secrets) == {"grafana_user", "grafana_password", "dashboard_session"}
+    secrets = kiosk.load_secrets(
+        {"grafana_user": "u", "grafana_password": "p", "dashboard_kiosk_session": "a" * 64}, cfg
+    )
+    assert set(secrets) == {"grafana_user", "grafana_password", "dashboard_kiosk_session"}
 
 
 def test_example_config_with_real_zoneinfo():
@@ -306,19 +281,35 @@ def _cfg_with(*logins: str):
 
 
 def test_load_secrets_only_what_the_logins_need():
-    data = {"grafana_user": "u", "grafana_password": "p", "dashboard_session": GOOD_SESSION, "other": "x"}
+    data = {"grafana_user": "u", "grafana_password": "p", "dashboard_kiosk_session": GOOD_SESSION, "other": "x"}
     assert kiosk.load_secrets(data, _cfg_with("none")) == {}
     assert kiosk.load_secrets(data, _cfg_with("grafana")) == {"grafana_user": "u", "grafana_password": "p"}
-    assert kiosk.load_secrets(data, _cfg_with("dashboard")) == {"dashboard_session": GOOD_SESSION}
+    assert kiosk.load_secrets(data, _cfg_with("dashboard")) == {"dashboard_kiosk_session": GOOD_SESSION}
     assert set(kiosk.load_secrets(data, _cfg_with("grafana", "dashboard"))) == {
         "grafana_user",
         "grafana_password",
-        "dashboard_session",
+        "dashboard_kiosk_session",
     }
 
 
 def test_load_secrets_none_login_needs_no_file_content():
     assert kiosk.load_secrets({}, _cfg_with("none", "none")) == {}
+
+
+@pytest.mark.parametrize("logins", [("dashboard",), ("grafana",), ("none",)])
+def test_load_secrets_refuses_the_old_master_cookie(logins):
+    # Older make_logins.py wrote the full dashboard login as dashboard_session. Refuse to run while
+    # it is still in the file (whatever the screens need), and never echo it.
+    data = {
+        "grafana_user": "u",
+        "grafana_password": "p",
+        "dashboard_kiosk_session": GOOD_SESSION,
+        "dashboard_session": "fedcba9876543210" * 4,
+    }
+    with pytest.raises(ConfigError, match="re-run make_logins.py") as err:
+        kiosk.load_secrets(data, _cfg_with(*logins))
+    assert "fedcba98" not in str(err.value)
+    assert GOOD_SESSION not in str(err.value)
 
 
 @pytest.mark.parametrize(
@@ -329,12 +320,12 @@ def test_load_secrets_none_login_needs_no_file_content():
         pytest.param(("grafana",), {"grafana_user": "u", "grafana_password": ""}, id="grafana-password-empty"),
         pytest.param(("grafana",), {"grafana_user": 5, "grafana_password": "p"}, id="grafana-user-not-str"),
         pytest.param(("dashboard",), {}, id="session-missing"),
-        pytest.param(("dashboard",), {"dashboard_session": GOOD_SESSION.upper()}, id="session-uppercase"),
-        pytest.param(("dashboard",), {"dashboard_session": GOOD_SESSION[:63]}, id="session-63"),
-        pytest.param(("dashboard",), {"dashboard_session": GOOD_SESSION + "0"}, id="session-65"),
-        pytest.param(("dashboard",), {"dashboard_session": GOOD_SESSION + "\n"}, id="session-trailing-newline"),
-        pytest.param(("dashboard",), {"dashboard_session": "g" * 64}, id="session-not-hex"),
-        pytest.param(("dashboard",), {"dashboard_session": 1}, id="session-not-str"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": GOOD_SESSION.upper()}, id="session-uppercase"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": GOOD_SESSION[:63]}, id="session-63"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": GOOD_SESSION + "0"}, id="session-65"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": GOOD_SESSION + "\n"}, id="session-trailing-newline"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": "g" * 64}, id="session-not-hex"),
+        pytest.param(("dashboard",), {"dashboard_kiosk_session": 1}, id="session-not-str"),
     ],
 )
 def test_load_secrets_rejects(logins, data):
@@ -355,16 +346,6 @@ def test_read_json_ok(tmp_path):
     assert kiosk.read_json(str(p)) == {"a": [1, 2]}
 
 
-def test_read_json_missing(tmp_path):
-    with pytest.raises(ConfigError, match="not found"):
-        kiosk.read_json(str(tmp_path / "nope.json"))
-
-
-def test_read_json_directory(tmp_path):
-    with pytest.raises(ConfigError, match="IsADirectoryError"):
-        kiosk.read_json(str(tmp_path))
-
-
 def test_read_json_bad_json_reports_line_not_content(tmp_path):
     p = tmp_path / "k.json"
     p.write_text('{\n"grafana_password": "hunter2-secret",\n', encoding="utf-8")
@@ -373,19 +354,38 @@ def test_read_json_bad_json_reports_line_not_content(tmp_path):
     assert "hunter2" not in str(err.value)
 
 
-def test_read_json_not_utf8(tmp_path):
-    p = tmp_path / "k.json"
+def _missing(p):
+    pass
+
+
+def _directory(p):
+    p.mkdir()
+
+
+def _not_utf8(p):
     p.write_bytes(b'{"a": "\xff\xfe"}')
-    with pytest.raises(ConfigError, match="UnicodeDecodeError"):
-        kiosk.read_json(str(p))
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-000 files")
-def test_read_json_unreadable(tmp_path):
-    p = tmp_path / "k.json"
+def _unreadable(p):
+    if os.geteuid() == 0:
+        pytest.skip("root reads mode-000 files")
     p.write_text("{}", encoding="utf-8")
     p.chmod(0)
-    with pytest.raises(ConfigError, match="not readable"):
+
+
+@pytest.mark.parametrize(
+    ("make", "message"),
+    [
+        pytest.param(_missing, "not found", id="missing"),
+        pytest.param(_directory, "IsADirectoryError", id="directory"),
+        pytest.param(_not_utf8, "UnicodeDecodeError", id="not-utf8"),
+        pytest.param(_unreadable, "not readable", id="unreadable"),
+    ],
+)
+def test_read_json_errors(tmp_path, make, message):
+    p = tmp_path / "k.json"
+    make(p)
+    with pytest.raises(ConfigError, match=message):
         kiosk.read_json(str(p))
 
 
@@ -461,50 +461,73 @@ def _outs(*names_connected: tuple[str, bool]) -> list:
     return [Output(name=n, connected=c, preferred=(1920, 1080)) for n, c in names_connected]
 
 
-def test_assign_outputs_named_first_then_free_in_xrandr_order():
-    screens = (Screen(name="a", url="https://h/"), Screen(name="b", url="https://h/", output="HDMI-0"))
-    assigned, unused, warnings = kiosk.assign_outputs(screens, _outs(("HDMI-0", True), ("HDMI-1", True)))
-    # "a" comes first but must not take HDMI-0, which "b" names.
-    assert [(s.name, o.name) for s, o in assigned] == [("a", "HDMI-1"), ("b", "HDMI-0")]
-    assert unused == []
-    assert warnings == []
+def _scr(name: str, output: str | None = None) -> Screen:
+    return Screen(name=name, url="https://h/", output=output)
 
 
-def test_assign_outputs_named_output_not_connected():
-    screens = (Screen(name="a", url="https://h/", output="DP-0"),)
-    assigned, unused, warnings = kiosk.assign_outputs(screens, _outs(("DP-0", False), ("HDMI-0", True)))
-    assert [(s.name, o.name) for s, o in assigned] == [("a", "HDMI-0")]
-    assert len(warnings) == 1
-    assert "DP-0 is not connected" in warnings[0]
-
-
-def test_assign_outputs_more_screens_than_monitors():
-    screens = tuple(Screen(name=n, url="https://h/") for n in ("a", "b", "c"))
-    assigned, unused, warnings = kiosk.assign_outputs(screens, _outs(("HDMI-0", True), ("HDMI-1", True)))
-    assert [(s.name, o.name) for s, o in assigned] == [("a", "HDMI-0"), ("b", "HDMI-1")]
-    assert warnings == ["screen c: no free connected output; screen skipped"]
-
-
-def test_assign_outputs_unused_in_xrandr_order():
-    screens = (Screen(name="a", url="https://h/", output="HDMI-1"),)
-    outputs = _outs(("DP-0", False), ("HDMI-0", True), ("HDMI-1", True), ("DP-2", True))
-    assigned, unused, warnings = kiosk.assign_outputs(screens, outputs)
-    assert [o.name for _, o in assigned] == ["HDMI-1"]
-    assert unused == ["HDMI-0", "DP-2"]  # disconnected DP-0 is not listed
-
-
-def test_assign_outputs_nothing_connected():
-    screens = (Screen(name="a", url="https://h/", output="HDMI-0"), Screen(name="b", url="https://h/"))
-    assigned, unused, warnings = kiosk.assign_outputs(screens, _outs(("HDMI-0", False)))
-    assert assigned == []
-    assert unused == []
-    assert len(warnings) == 3  # a: not connected + skipped; b: skipped
-
-
-def test_assign_outputs_keeps_screen_order():
-    screens = (Screen(name="b", url="https://h/", output="DP-2"), Screen(name="a", url="https://h/"))
-    assigned, _, _ = kiosk.assign_outputs(screens, _outs(("HDMI-0", True), ("DP-2", True)))
-    assert [(s.name, o.name) for s, o in assigned] == [("b", "DP-2"), ("a", "HDMI-0")]
+@pytest.mark.parametrize(
+    ("screens", "outputs", "assigned", "unused", "warnings"),
+    [
+        # "a" comes first but must not take HDMI-0, which "b" names.
+        pytest.param(
+            (_scr("a"), _scr("b", "HDMI-0")),
+            [("HDMI-0", True), ("HDMI-1", True)],
+            [("a", "HDMI-1"), ("b", "HDMI-0")],
+            [],
+            [],
+            id="named-first-then-free-in-xrandr-order",
+        ),
+        pytest.param(
+            (_scr("a", "DP-0"),),
+            [("DP-0", False), ("HDMI-0", True)],
+            [("a", "HDMI-0")],
+            [],
+            ["DP-0 is not connected"],
+            id="named-output-not-connected",
+        ),
+        pytest.param(
+            (_scr("a"), _scr("b"), _scr("c")),
+            [("HDMI-0", True), ("HDMI-1", True)],
+            [("a", "HDMI-0"), ("b", "HDMI-1")],
+            [],
+            ["screen c: no free connected output; screen skipped"],
+            id="more-screens-than-monitors",
+        ),
+        # Unused outputs come in xrandr order; the disconnected DP-0 is not listed.
+        pytest.param(
+            (_scr("a", "HDMI-1"),),
+            [("DP-0", False), ("HDMI-0", True), ("HDMI-1", True), ("DP-2", True)],
+            [("a", "HDMI-1")],
+            ["HDMI-0", "DP-2"],
+            [],
+            id="unused-in-xrandr-order",
+        ),
+        # a: not connected + skipped; b: skipped
+        pytest.param(
+            (_scr("a", "HDMI-0"), _scr("b")),
+            [("HDMI-0", False)],
+            [],
+            [],
+            ["HDMI-0 is not connected", "screen a: no free", "screen b: no free"],
+            id="nothing-connected",
+        ),
+        pytest.param(
+            (_scr("b", "DP-2"), _scr("a")),
+            [("HDMI-0", True), ("DP-2", True)],
+            [("b", "DP-2"), ("a", "HDMI-0")],
+            [],
+            [],
+            id="keeps-screen-order",
+        ),
+    ],
+)
+def test_assign_outputs(screens, outputs, assigned, unused, warnings):
+    got, got_unused, got_warnings = kiosk.assign_outputs(screens, _outs(*outputs))
+    assert [(s.name, o.name) for s, o in got] == assigned
+    assert got_unused == unused
+    assert len(got_warnings) == len(warnings), got_warnings
+    for want, warning in zip(warnings, got_warnings, strict=True):
+        assert want in warning
 
 
 @pytest.mark.parametrize(
@@ -636,6 +659,220 @@ def test_wait_for_monitor_stops():
     stop = threading.Event()
     stop.set()
     assert kiosk.wait_for_monitor(stop) is None
+
+
+# ---------------------------------------------------------------- X server (jupiter-kiosk-x.service)
+
+
+@pytest.mark.parametrize(
+    "display, expected",
+    [
+        (":0", 0),
+        (":0.0", 0),
+        (":12", 12),
+        (":1.2", 1),
+        ("", None),
+        ("host:0", None),
+        ("unix:0", None),
+        (":", None),
+        (":0.", None),
+        (":1234", None),
+        ("/tmp/.X11-unix/X0", None),
+        (" :0", None),
+        (":0\n", None),
+    ],
+)
+def test_display_number(display, expected):
+    if expected is None:
+        with pytest.raises(ConfigError, match="local display"):
+            kiosk.display_number(display)
+    else:
+        assert kiosk.display_number(display) == expected
+
+
+def test_hold_x_abstract_name_refuses_connects_and_second_holders():
+    n = _free_display()
+    held = kiosk.hold_x_abstract_name(n)
+    try:
+        assert held.type == socket.SOCK_STREAM  # what xcb connects with; abstract names are per type
+        assert not held.get_inheritable()  # Chrome doesn't get it
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with client, pytest.raises(ConnectionRefusedError):
+            client.connect(f"\0/tmp/.X11-unix/X{n}")
+        with pytest.raises(OSError) as e:
+            kiosk.hold_x_abstract_name(n)
+        assert e.value.errno == errno.EADDRINUSE
+    finally:
+        held.close()
+    kiosk.hold_x_abstract_name(n).close()  # free again once closed
+
+
+def test_wait_for_x_polls_until_x_answers(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=15):
+        calls.append(cmd)
+        if len(calls) < 3:
+            raise kiosk.subprocess.CalledProcessError(1, cmd)
+        return ""
+
+    monkeypatch.setattr(kiosk, "_run", fake_run)
+    stop = Proxy(threading.Event(), wait=lambda t: False)  # no real sleeping
+    assert kiosk.wait_for_x(stop) is True
+    assert calls == [["xrandr", "--current"]] * 3
+
+
+_XRANDR_NO_AUTH = "Authorization required, but no authorization protocol specified\n\nCan't open display :0\n"
+
+
+@pytest.mark.parametrize(
+    "error, kind",
+    [
+        (FileNotFoundError("xrandr"), "xrandr not installed"),
+        (kiosk.subprocess.TimeoutExpired(["xrandr"], 10), "xrandr hung"),
+        (kiosk.subprocess.CalledProcessError(1, ["xrandr"], "", "Can't open display :0\n"), "no X server"),
+        (kiosk.subprocess.CalledProcessError(1, ["xrandr"], "", _XRANDR_NO_AUTH), "refused the auth cookie"),
+        (kiosk.subprocess.CalledProcessError(1, ["xrandr"], "", "No protocol specified\n"), "refused the auth cookie"),
+        (kiosk.subprocess.CalledProcessError(1, ["xrandr"]), "no X server"),
+        (PermissionError("xrandr"), "PermissionError"),
+    ],
+)
+def test_wait_for_x_gives_up_and_says_why(monkeypatch, caplog, error, kind):
+    def fake_run(cmd, timeout=15):
+        raise error
+
+    monkeypatch.setattr(kiosk, "_run", fake_run)
+    assert kiosk.wait_for_x(threading.Event(), timeout=0) is False
+    assert "didn't answer within 0 s" in caplog.text
+    assert kind in caplog.text
+    assert "Can't open display" not in caplog.text  # our words, not xrandr's output
+
+
+def test_wait_for_x_stops():
+    stop = threading.Event()
+    stop.set()
+    assert kiosk.wait_for_x(stop) is False
+
+
+UNIX_HEADER = "Num       RefCount Protocol Flags    Type St Inode Path\n"
+# What the host network namespace showed with X in it (2026-11-24), plus an unnamed socket and our
+# own held name.
+UNIX_EXPOSED = UNIX_HEADER + (
+    "0000000000000000: 00000002 00000000 00010000 0001 01 1142426 /tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000003 00000000 00000000 0001 03 1148277 /tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000002 00000000 00000000 0002 01 1141393 @tmp/nvidia-xdriver-5927123a@@@@@@@@@@\n"
+    "0000000000000000: 00000002 00000000 00000000 0002 01 1141394 /tmp/nvidia-xdriver-5927123a\n"
+    "0000000000000000: 00000003 00000000 00000000 0001 03 1151127\n"
+    "0000000000000000: 00000002 00000000 00010000 0001 01 1234 @/tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000003 00000000 00000000 0001 03 15893 /run/systemd/journal/stdout\n"
+)
+
+
+def test_unix_sockets():
+    sockets = kiosk.unix_sockets(UNIX_EXPOSED)
+    assert sockets[0] == ("01", "/tmp/.X11-unix/X0")
+    assert ("03", "/tmp/.X11-unix/X0") in sockets
+    assert ("01", "@/tmp/.X11-unix/X0") in sockets
+    assert len(sockets) == 6  # the unnamed socket has no path; the header isn't a socket
+
+
+def test_visible_x_sockets_finds_x_but_not_our_held_name():
+    assert kiosk.visible_x_sockets(kiosk.unix_sockets(UNIX_EXPOSED), 0) == [
+        "/tmp/.X11-unix/X0",
+        "/tmp/nvidia-xdriver-5927123a",
+        "@tmp/nvidia-xdriver-5927123a@@@@@@@@@@",
+    ]
+    assert kiosk.visible_x_sockets([("01", "/tmp/.X11-unix/X1")], 0) == []  # another display's server
+
+
+# The host network namespace with X in its own (2026-11-24): X's ends of the kiosk's connections
+# carry the listener's path (the kernel makes them in the client's namespace), and the held name.
+UNIX_ISOLATED = UNIX_HEADER + (
+    "0000000000000000: 00000003 00000000 00000000 0001 03 5719952 /tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000003 00000000 00000000 0001 03 5731615 /tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000002 00000000 00000000 0001 01 1234 @/tmp/.X11-unix/X0\n"
+    "0000000000000000: 00000003 00000000 00000000 0001 03 3008124\n"
+    "0000000000000000: 00000002 00000000 00010000 0001 01 15893 /run/systemd/journal/stdout\n"
+)
+
+
+def test_visible_x_sockets_ignores_x_ends_of_our_own_connections():
+    assert kiosk.visible_x_sockets(kiosk.unix_sockets(UNIX_ISOLATED), 0) == []
+
+
+def _proc_net_unix() -> list[tuple[str, str]]:
+    """The kernel's own /proc/self/net/unix, parsed by unix_sockets()."""
+    try:
+        with open(kiosk.NET_UNIX, encoding="utf-8", errors="replace") as f:
+            return kiosk.unix_sockets(f.read())
+    except OSError:
+        pytest.skip(f"{kiosk.NET_UNIX} not readable")
+
+
+def test_held_name_is_exact_and_padding_is_another_name():
+    # xcb connects to the exact name (no trailing NULs); the kernel shows each NUL as "@".
+    n = _free_display()
+    with kiosk.hold_x_abstract_name(n), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as padded:
+        padded.bind(f"\0/tmp/.X11-unix/X{n}\0\0\0".encode())  # a different address: no EADDRINUSE
+        sockets = _proc_net_unix()
+        assert ("01", f"@/tmp/.X11-unix/X{n}") in sockets
+        assert ("01", f"@/tmp/.X11-unix/X{n}@@@") in sockets
+        assert kiosk.visible_x_sockets(sockets, n) == []  # neither is X's listener
+
+
+def test_visible_x_sockets_on_real_kernel_sockets(tmp_path, monkeypatch):
+    # A listener named like the X socket counts; the server end of an accepted connection (all the
+    # host namespace sees of an X in its own) carries the listener's path, St 03, and doesn't.
+    monkeypatch.setattr(kiosk, "X_SOCKET_DIR", str(tmp_path))
+    path = str(tmp_path / "X0")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            client.connect(path)
+            server_end, _ = listener.accept()
+            assert kiosk.visible_x_sockets(_proc_net_unix(), 0) == [path]
+        with server_end:
+            sockets = _proc_net_unix()
+            assert ("03", path) in sockets
+            assert ("01", path) not in sockets
+            assert kiosk.visible_x_sockets(sockets, 0) == []
+
+
+NET_DEV_HEAD = (
+    "Inter-|   Receive                                                |  Transmit\n"
+    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+)
+
+
+def test_interface_names():
+    text = NET_DEV_HEAD + "    lo:  120 2 0 0 0 0 0 0  120 2 0 0 0 0 0 0\n  enp7s0: 9 9 0 0 0 0 0 0 9 9 0 0 0 0 0 0\n"
+    assert kiosk.interface_names(text) == ["lo", "enp7s0"]
+
+
+@pytest.mark.parametrize(
+    "interfaces, expected",
+    # Every network namespace has lo: an empty list means the file didn't parse, so not private.
+    [(["lo"], True), ([], False), (["lo", "enp7s0"], False), (["lo", "tailscale0", "docker0"], False)],
+)
+def test_private_network(tmp_path, interfaces, expected):
+    dev = tmp_path / "dev"
+    dev.write_text(NET_DEV_HEAD + "".join(f"  {i}: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n" for i in interfaces), "utf-8")
+    assert kiosk.private_network(str(dev)) is expected
+
+
+def test_private_network_unreadable_is_not_private(tmp_path):
+    assert kiosk.private_network(str(tmp_path / "missing")) is False
+
+
+def test_private_network_reads_net_dev_at_call_time(tmp_path, monkeypatch):
+    assert kiosk.NET_DEV == "/proc/self/net/dev"
+    dev = tmp_path / "dev"
+    dev.write_text(NET_DEV_HEAD + "  lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", "utf-8")
+    monkeypatch.setattr(kiosk, "NET_DEV", str(dev))
+    assert kiosk.private_network() is True
+    dev.write_text(NET_DEV_HEAD + "  lo: 0\n  enp7s0: 0\n", "utf-8")
+    assert kiosk.private_network() is False
 
 
 # ------------------------------------------------------------------------------------- preflight
@@ -796,7 +1033,7 @@ def test_is_blocked_mocked_stat(monkeypatch, result, expected):
             raise result
         return result
 
-    monkeypatch.setattr(kiosk, "os", _Proxy(os, stat=fake_stat))
+    monkeypatch.setattr(kiosk, "os", Proxy(os, stat=fake_stat))
     assert kiosk.is_blocked("/dev/dri/card1") is expected
 
 
@@ -838,6 +1075,39 @@ def test_preflight_ok(host, caplog):
     assert _preflight(host, caplog) == 0
     assert "preflight ok: display on 0000:0c:00.0" in caplog.text
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_preflight_x_server_needs_a_private_network(host, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="jupiter-kiosk")
+    monkeypatch.setattr(kiosk, "private_network", lambda: False)
+    assert kiosk.preflight(host.cfg, x_server=True) == 1
+    assert "not in a private network namespace" in caplog.text
+    assert "preflight ok" not in caplog.text
+    caplog.clear()
+    assert kiosk.preflight(host.cfg) == 0  # the browser unit keeps the host network: not checked there
+
+
+def test_preflight_x_server_ok_in_a_private_network(host, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="jupiter-kiosk")
+    monkeypatch.setattr(kiosk, "private_network", lambda: True)
+    assert kiosk.preflight(host.cfg, x_server=True) == 0
+    assert "preflight ok" in caplog.text
+
+
+def test_preflight_x_server_still_checks_the_gpu(host, caplog, monkeypatch):
+    monkeypatch.setattr(kiosk, "private_network", lambda: True)
+    host.voice.write_text(f"CUDA_VISIBLE_DEVICES={U_DISPLAY}\n", encoding="utf-8")
+    assert kiosk.preflight(host.cfg, x_server=True) == 1
+    assert "is a voice card" in caplog.text
+
+
+def test_preflight_x_server_checks_the_namespace_first(host, caplog, monkeypatch):
+    monkeypatch.setattr(kiosk, "private_network", lambda: False)
+    host.xorg.unlink()  # an error of its own, if preflight got that far
+    assert kiosk.preflight(host.cfg, x_server=True) == 1
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1  # one clear line, and it's the namespace
+    assert "not in a private network namespace" in errors[0]
 
 
 def test_preflight_warns_when_voice_card_is_reachable(host, caplog):
@@ -1062,7 +1332,7 @@ COOKIE_KEYS = {"name", "value", "url", "path", "secure", "httpOnly", "sameSite"}
 
 def test_screen_cookies_dashboard_and_display_mode():
     s = Screen(name="right", url="https://Host.Example/dashboard", login="dashboard", hide_nav=True)
-    cookies = kiosk.screen_cookies(s, {"dashboard_session": GOOD_SESSION})
+    cookies = kiosk.screen_cookies(s, {"dashboard_kiosk_session": GOOD_SESSION})
     assert [(c["name"], c["value"]) for c in cookies] == [
         ("brain_token", GOOD_SESSION),
         ("__Host-jess_display", "kiosk"),
@@ -1090,27 +1360,20 @@ def test_screen_cookies_keep_the_port():
 )
 def test_screen_cookies_per_screen(login, hide_nav, names):
     s = Screen(name="x", url="https://host.example/", login=login, hide_nav=hide_nav)
-    secrets = {"dashboard_session": GOOD_SESSION} if login == "dashboard" else {}
+    secrets = {"dashboard_kiosk_session": GOOD_SESSION} if login == "dashboard" else {}
     assert [c["name"] for c in kiosk.screen_cookies(s, secrets)] == names
-
-
-def _frontend_lib(name: str) -> Path | None:
-    return _first_existing(_REPO / "frontend" / "src" / "lib" / name, Path("/app/frontend_lib") / name)
 
 
 def test_cookie_names_match_the_frontend():
     assert kiosk.DISPLAY_COOKIE == "__Host-jess_display"
     assert kiosk.DASHBOARD_COOKIE == "brain_token"
-    display = _frontend_lib("display-mode.ts")
+    # brain_token against dashboard-auth.ts: test_jupiter_kiosk_logins.test_constants_match_the_frontend
+    display = first_existing(REPO_ROOT / "frontend" / "src" / "lib" / "display-mode.ts")
     if display is None:
         pytest.skip("frontend/src/lib not mounted")
     m = re.search(r"export const DISPLAY_COOKIE = '([^']+)'", display.read_text(encoding="utf-8"))
     assert m and m.group(1) == kiosk.DISPLAY_COOKIE
     assert "value === 'kiosk'" in display.read_text(encoding="utf-8")
-    auth = _frontend_lib("dashboard-auth.ts")
-    if auth is not None:
-        m = re.search(r"export const COOKIE_NAME = '([^']+)'", auth.read_text(encoding="utf-8"))
-        assert m and m.group(1) == kiosk.DASHBOARD_COOKIE
 
 
 @pytest.mark.parametrize(
@@ -1510,7 +1773,11 @@ def runner_factory(tmp_path, monkeypatch, zoneinfo):
 
     def make(screen: dict, answers: dict | None = None):
         cfg = kiosk.load_config({"chrome": str(chrome), "screens": [screen]})
-        secrets = {"grafana_user": "closet-kiosk", "grafana_password": PASSWORD, "dashboard_session": GOOD_SESSION}
+        secrets = {
+            "grafana_user": "closet-kiosk",
+            "grafana_password": PASSWORD,
+            "dashboard_kiosk_session": GOOD_SESSION,
+        }
         runner = kiosk.ScreenRunner(cfg, cfg.screens[0], (1080, 1920, 0, 0), secrets, threading.Event())
         runner.cdp = ScriptedCdp(answers or {})
         runner.proc = FakeProc()
@@ -1791,12 +2058,16 @@ def test_snapshot_writes_png_mode_600(runner_factory, tmp_path):
 @pytest.fixture
 def main_env(monkeypatch, tmp_path, zoneinfo):
     installed = []
-    monkeypatch.setattr(kiosk, "signal", _Proxy(kiosk.signal, signal=lambda sig, handler: installed.append(sig)))
+    monkeypatch.setattr(kiosk, "signal", Proxy(kiosk.signal, signal=lambda sig, handler: installed.append(sig)))
     monkeypatch.setattr(kiosk.logging, "basicConfig", lambda **kw: None)
     config = tmp_path / "kiosk.json"
     secrets = tmp_path / "secrets.json"
     config.write_text(json.dumps(_cfg(DASH_SCREEN)), encoding="utf-8")
-    secrets.write_text(json.dumps({"dashboard_session": GOOD_SESSION}), encoding="utf-8")
+    secrets.write_text(json.dumps({"dashboard_kiosk_session": GOOD_SESSION}), encoding="utf-8")
+    # main() sets XAUTHORITY itself: set-then-delete makes monkeypatch restore "absent" afterwards, so
+    # the value doesn't leak into later tests.
+    monkeypatch.setenv("XAUTHORITY", "x")
+    monkeypatch.delenv("XAUTHORITY")
     return SimpleNamespace(config=config, secrets=secrets, installed=installed)
 
 
@@ -1806,17 +2077,27 @@ def _argv(env, *extra) -> list[str]:
 
 def test_main_preflight(main_env, monkeypatch):
     seen = []
-    monkeypatch.setattr(kiosk, "preflight", lambda cfg: seen.append(cfg) or 7)
+    monkeypatch.setattr(kiosk, "preflight", lambda cfg, x_server=False: seen.append((cfg, x_server)) or 7)
     assert kiosk.main(_argv(main_env, "--preflight")) == 7
-    assert [s.name for s in seen[0].screens] == ["right"]
+    assert [s.name for s in seen[0][0].screens] == ["right"]
+    assert seen[0][1] is False
     assert kiosk.signal.SIGUSR1 in main_env.installed
+    assert kiosk.main(_argv(main_env, "--preflight", "--x-server")) == 7
+    assert seen[1][1] is True
+
+
+def test_main_x_server_flag_only_with_preflight(main_env, monkeypatch, caplog):
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(kiosk, "run_kiosk", lambda *a: pytest.fail("must not run the kiosk"))
+    assert kiosk.main(_argv(main_env, "--x-server")) == 2
+    assert "--x-server only goes with --preflight" in caplog.text
 
 
 def test_main_refuses_without_secrets(main_env, monkeypatch, caplog):
     monkeypatch.setattr(kiosk, "preflight", lambda cfg: pytest.fail("preflight must not run"))
     main_env.secrets.write_text("{}", encoding="utf-8")
     assert kiosk.main(_argv(main_env, "--preflight")) == 2
-    assert "dashboard_session" in caplog.text
+    assert "dashboard_kiosk_session" in caplog.text
 
 
 def test_main_refuses_bad_config(main_env):
@@ -1828,3 +2109,489 @@ def test_main_needs_display(main_env, monkeypatch):
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.setattr(kiosk, "wait_for_monitor", lambda stop: pytest.fail("must not touch X"))
     assert kiosk.main(_argv(main_env)) == 2
+
+
+@pytest.mark.parametrize("display", ["host:0", "unix/:0", "/tmp/.X11-unix/X0", ":x"])
+def test_main_refuses_a_display_that_is_not_local(main_env, monkeypatch, caplog, display):
+    monkeypatch.setenv("DISPLAY", display)
+    monkeypatch.setattr(kiosk, "hold_x_abstract_name", lambda n: pytest.fail("must not get this far"))
+    assert kiosk.main(_argv(main_env)) == 2
+    assert "DISPLAY must be a local display" in caplog.text
+
+
+def _free_display() -> int:
+    """A display number whose abstract X socket name nobody holds (tests may run in parallel)."""
+    for n in range(700, 1000):
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.bind(f"\0/tmp/.X11-unix/X{n}")
+        except OSError:
+            continue
+        finally:
+            probe.close()
+        return n
+    pytest.skip("no free abstract X display name")
+
+
+def test_main_holds_the_abstract_name_while_it_runs(main_env, monkeypatch, tmp_path):
+    n = _free_display()
+    monkeypatch.setenv("DISPLAY", f":{n}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("XAUTHORITY", "/somewhere/else")  # always the file start-x.sh gave X
+    seen = {}
+
+    def fake_run_kiosk(cfg, secrets, stop, runners, number):
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with client, pytest.raises(ConnectionRefusedError):  # held, not listening: xcb falls back to /tmp
+            client.connect(f"\0/tmp/.X11-unix/X{n}")
+        # A free abstract name refuses connects too: only a second bind failing proves it's held.
+        with pytest.raises(OSError) as taken:
+            kiosk.hold_x_abstract_name(n)
+        seen["errno"] = taken.value.errno
+        seen["xauthority"] = os.environ["XAUTHORITY"]
+        seen["number"] = number
+        return 5
+
+    monkeypatch.setattr(kiosk, "run_kiosk", fake_run_kiosk)
+    assert kiosk.main(_argv(main_env)) == 5
+    assert seen["errno"] == errno.EADDRINUSE
+    assert seen["xauthority"] == str(tmp_path / "jupiter-kiosk.Xauthority")
+    assert seen["number"] == n
+    again = kiosk.hold_x_abstract_name(n)  # released on the way out
+    again.close()
+
+
+def test_main_refuses_when_the_abstract_name_is_taken(main_env, monkeypatch, caplog):
+    n = _free_display()
+    squatter = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    squatter.bind(f"\0/tmp/.X11-unix/X{n}")
+    monkeypatch.setenv("DISPLAY", f":{n}.0")
+    monkeypatch.setattr(kiosk, "run_kiosk", lambda *a: pytest.fail("must not connect to X"))
+    with squatter:
+        assert kiosk.main(_argv(main_env)) == 1
+    assert "abstract socket name is taken" in caplog.text
+
+
+def test_main_other_hold_errors_are_not_called_posing(main_env, monkeypatch, caplog):
+    monkeypatch.setenv("DISPLAY", ":0")
+
+    def no_fds(number):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(kiosk, "hold_x_abstract_name", no_fds)
+    monkeypatch.setattr(kiosk, "run_kiosk", lambda *a: pytest.fail("must not connect to X"))
+    assert kiosk.main(_argv(main_env)) == 1
+    assert "can't hold the X display's abstract socket name (Too many open files)" in caplog.text
+    assert "posing" not in caplog.text
+
+
+def test_main_needs_a_runtime_dir_for_the_cookie(main_env, monkeypatch, caplog):
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setattr(kiosk, "hold_x_abstract_name", lambda n: pytest.fail("must not get this far"))
+    assert kiosk.main(_argv(main_env)) == 2
+    assert "can't find the X auth cookie" in caplog.text
+
+
+def test_main_cookie_falls_back_to_home_like_start_x(main_env, monkeypatch, tmp_path):
+    start_x = KIOSK_DIR / "start-x.sh"
+    if not start_x.is_file():
+        pytest.skip("start-x.sh not found")
+    # ":-": an empty XDG_RUNTIME_DIR counts as unset there, and must here too, or X and kiosk.py
+    # would look for the cookie in different places.
+    assert 'runtime="${XDG_RUNTIME_DIR:-$HOME}"' in start_x.read_text(encoding="utf-8")
+    n = _free_display()
+    monkeypatch.setenv("DISPLAY", f":{n}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen = []
+    monkeypatch.setattr(kiosk, "run_kiosk", lambda *a: seen.append(os.environ["XAUTHORITY"]) or 0)
+    assert kiosk.main(_argv(main_env)) == 0
+    assert seen == [str(tmp_path / "jupiter-kiosk.Xauthority")]
+
+
+def test_main_releases_the_name_when_the_kiosk_raises(main_env, monkeypatch, tmp_path):
+    n = _free_display()
+    monkeypatch.setenv("DISPLAY", f":{n}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+
+    def crash(cfg, secrets, stop, runners, number):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(kiosk, "run_kiosk", crash)
+    with pytest.raises(RuntimeError) as raised:
+        kiosk.main(_argv(main_env))
+    # The traceback keeps main()'s frame, and so the socket object, alive: only closing it on the way
+    # out frees the name.
+    assert raised.traceback
+    kiosk.hold_x_abstract_name(n).close()
+
+
+@pytest.fixture
+def run_env(monkeypatch, tmp_path, zoneinfo):
+    """run_kiosk() with X answering, a clean /proc/net/unix and no monitor (so it returns early)."""
+    net_unix = tmp_path / "unix"
+    net_unix.write_text(UNIX_ISOLATED, "utf-8")
+    monkeypatch.setattr(kiosk, "NET_UNIX", str(net_unix))
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(kiosk, "wait_for_x", lambda stop, timeout=60: True)
+    monkeypatch.setattr(kiosk, "wait_for_monitor", lambda stop: None)
+    cfg = kiosk.load_config(_cfg(DASH_SCREEN))
+    return SimpleNamespace(net_unix=net_unix, cfg=cfg, args=(cfg, {}, threading.Event(), [], 0))
+
+
+def test_run_kiosk_goes_on_when_x_is_isolated(run_env, caplog):
+    assert kiosk.run_kiosk(*run_env.args) == 0
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_run_kiosk_refuses_when_x_shares_the_host_network(run_env, monkeypatch, caplog):
+    run_env.net_unix.write_text(UNIX_EXPOSED, "utf-8")
+    monkeypatch.setattr(kiosk, "wait_for_monitor", lambda stop: pytest.fail("must not lay out the screens"))
+    assert kiosk.run_kiosk(*run_env.args) == 1
+    assert "3 X server socket(s) reachable from the host network namespace" in caplog.text
+    assert "nvidia-xdriver" not in caplog.text  # a count, not names
+
+
+def test_run_kiosk_refuses_without_net_unix(run_env, monkeypatch, caplog):
+    run_env.net_unix.unlink()
+    assert kiosk.run_kiosk(*run_env.args) == 1
+    assert "can't read" in caplog.text
+
+
+def test_run_kiosk_x_not_answering(run_env, monkeypatch):
+    monkeypatch.setattr(kiosk, "wait_for_x", lambda stop, timeout=60: False)  # wait_for_x logs why
+    monkeypatch.setattr(kiosk, "wait_for_monitor", lambda stop: pytest.fail("must not lay out the screens"))
+    assert kiosk.run_kiosk(*run_env.args) == 1
+
+
+def test_run_kiosk_stopped_while_waiting_for_x(run_env, monkeypatch, caplog):
+    monkeypatch.setattr(kiosk, "wait_for_x", lambda stop, timeout=60: False)
+    run_env.args[2].set()
+    assert kiosk.run_kiosk(*run_env.args) == 0
+    assert "didn't answer" not in caplog.text
+
+
+def test_run_kiosk_checks_isolation_after_x_answers(run_env, monkeypatch, caplog):
+    def x_comes_up(stop, timeout=60):
+        run_env.net_unix.write_text(UNIX_EXPOSED, "utf-8")  # X's sockets exist once X runs
+        return True
+
+    monkeypatch.setattr(kiosk, "wait_for_x", x_comes_up)
+    monkeypatch.setattr(kiosk, "wait_for_monitor", lambda stop: pytest.fail("must not lay out the screens"))
+    assert kiosk.run_kiosk(*run_env.args) == 1
+    assert "reachable from the host network namespace" in caplog.text
+
+
+@pytest.fixture
+def loop_env(monkeypatch, tmp_path, zoneinfo):
+    """run_kiosk() past the X checks: the real wait_for_monitor() and setup_display() on a fake xrandr
+    (answers by "--query" / "--current" / command name; a callable is called, an exception raised),
+    ScreenRunner replaced (no thread, no Chrome), and a stop Event whose wait() runs the test's ticks
+    instead of sleeping. When the ticks run out, the kiosk is stopped."""
+    net_unix = tmp_path / "unix"
+    net_unix.write_text(UNIX_ISOLATED, "utf-8")
+    monkeypatch.setattr(kiosk, "NET_UNIX", str(net_unix))
+    monkeypatch.setattr(kiosk, "wait_for_x", lambda stop, timeout=60: True)
+    monkeypatch.setattr(kiosk, "OUTPUT_CHECK_SECONDS", 0)  # look at the monitors on every tick
+    env = SimpleNamespace(xrandr={"--query": XRANDR, "--current": XRANDR}, commands=[], made=[], ticks=[])
+    env.on_start = None
+
+    def fake_run(cmd, timeout=15):
+        env.commands.append(cmd)
+        key = cmd[1] if cmd[0] == "xrandr" and cmd[1] in ("--query", "--current") else cmd[0]
+        answer = env.xrandr.get(key, "")
+        if callable(answer):
+            answer = answer()
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    class FakeRunner:
+        def __init__(self, cfg, screen, geometry, secrets, stop):
+            self.cfg, self.screen, self.geometry, self.secrets, self.stop = cfg, screen, geometry, secrets, stop
+            self.wake = threading.Event()
+            self.snapshot_wanted = threading.Event()
+            self.alive = False
+            self.joined = None
+            env.made.append(self)
+
+        def start(self):
+            self.alive = True
+            if env.on_start:
+                env.on_start(self)
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, timeout=None):
+            self.joined = timeout
+
+    event = threading.Event()
+
+    def wait(timeout):
+        if env.ticks:
+            env.ticks.pop(0)()
+        else:
+            event.set()
+        return event.is_set()
+
+    monkeypatch.setattr(kiosk, "_run", fake_run)
+    monkeypatch.setattr(kiosk, "ScreenRunner", FakeRunner)
+    env.event = event
+    env.stop = Proxy(event, wait=wait)
+    env.runners = []
+    env.secrets = {"dashboard_session": GOOD_SESSION}
+    env.args = (kiosk.load_config(_cfg(GRAFANA_SCREEN, DASH_SCREEN)), env.secrets, env.stop, env.runners, 0)
+    return env
+
+
+def _layout_done(env) -> list[list[str]]:
+    """The commands run_kiosk() ran after setup_display() turned blanking off."""
+    return env.commands[env.commands.index(["xset", "s", "off", "s", "noblank", "-dpms"]) + 1 :]
+
+
+def test_run_kiosk_runs_a_browser_per_placed_screen(loop_env, caplog):
+    caplog.set_level(logging.INFO, logger="jupiter-kiosk")
+    loop_env.ticks.append(lambda: None)  # one steady check: same monitors, nothing restarts
+    assert kiosk.run_kiosk(*loop_env.args) == 0
+    made = loop_env.made
+    # In the list main() passed: its signal handlers wake these runners.
+    assert loop_env.runners == made
+    assert [(r.screen.name, r.geometry) for r in made] == [
+        ("left", (1080, 1920, 0, 0)),
+        ("right", (1080, 1920, 1080, 0)),
+    ]
+    assert all(r.alive and r.secrets is loop_env.secrets and r.stop is loop_env.stop for r in made)
+    assert all(r.wake.is_set() and r.joined == 20 for r in made)  # stopped: woken, then waited for
+    assert loop_env.event.is_set()
+    assert "stopping" in caplog.text
+
+
+def test_run_kiosk_restarts_when_monitors_change(loop_env, caplog):
+    caplog.set_level(logging.INFO, logger="jupiter-kiosk")
+
+    def unplug():
+        loop_env.xrandr["--current"] = XRANDR.replace("DP-2 connected", "DP-2 disconnected")
+
+    loop_env.ticks += [lambda: None, unplug]
+    assert kiosk.run_kiosk(*loop_env.args) == 3
+    assert "monitors changed (2 connected, was 3)" in caplog.text
+    # The read-back, then one look per tick, never re-probing (--query can make a screen flicker).
+    assert _layout_done(loop_env) == [["xrandr", "--current"]] * 3
+    assert loop_env.event.is_set() and all(r.joined == 20 for r in loop_env.made)
+
+
+def test_run_kiosk_rides_out_a_failed_monitor_check(loop_env):
+    def x_hiccup():
+        loop_env.xrandr["--current"] = kiosk.subprocess.TimeoutExpired(["xrandr"], 15)
+
+    def x_back():
+        loop_env.xrandr["--current"] = XRANDR
+
+    loop_env.ticks += [x_hiccup, x_back]
+    assert kiosk.run_kiosk(*loop_env.args) == 0  # not a crash, and not a monitor change
+    assert _layout_done(loop_env) == [["xrandr", "--current"]] * 3
+
+
+def test_run_kiosk_stops_every_screen_when_one_runner_dies(loop_env, caplog):
+    def left_dies():
+        loop_env.made[0].alive = False
+
+    loop_env.ticks.append(left_dies)
+    assert kiosk.run_kiosk(*loop_env.args) == 1
+    assert "screen runner(s) stopped: left" in caplog.text
+    right = loop_env.made[1]
+    assert loop_env.event.is_set() and right.wake.is_set() and right.joined == 20
+
+
+@pytest.mark.parametrize(
+    "key, answer, logged",
+    [
+        pytest.param(
+            "--query",
+            kiosk.subprocess.CalledProcessError(1, ["xrandr"], "", "Can't open display :0\n"),
+            "CalledProcessError",
+            id="x-gone",
+        ),
+        pytest.param(
+            "xrandr",
+            kiosk.subprocess.CalledProcessError(1, ["xrandr"], "", "xrandr: Configure crtc 0 failed\n"),
+            "CalledProcessError",
+            id="layout-refused",
+        ),
+        pytest.param("xset", FileNotFoundError("xset"), "FileNotFoundError", id="no-xset"),
+    ],
+)
+def test_run_kiosk_display_setup_fails(loop_env, caplog, key, answer, logged):
+    loop_env.xrandr[key] = answer
+    assert kiosk.run_kiosk(*loop_env.args) == 1
+    assert f"display setup failed: {logged}\n" in caplog.text  # the error kind only
+    assert "Can't open display" not in caplog.text and "crtc" not in caplog.text
+    assert loop_env.made == []
+
+
+def test_run_kiosk_monitor_gone_before_layout(loop_env, caplog):
+    queries = iter([XRANDR, "HDMI-0 disconnected (normal)\n"])
+    loop_env.xrandr["--query"] = lambda: next(queries)
+    assert kiosk.run_kiosk(*loop_env.args) == 1
+    assert "display setup failed: no connected monitor on the display card" in caplog.text
+    assert loop_env.made == []
+
+
+def test_main_signals_reach_the_runners(main_env, loop_env, monkeypatch, tmp_path):
+    # main()'s handlers act on the runners run_kiosk() starts; Chrome gets the cookie main() chose.
+    handlers = {}
+    monkeypatch.setattr(kiosk, "signal", Proxy(kiosk.signal, signal=lambda sig, h: handlers.__setitem__(sig, h)))
+    n = _free_display()
+    monkeypatch.setenv("DISPLAY", f":{n}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    seen = {}
+
+    def on_start(runner):
+        seen["cookie"] = kiosk.chrome_env(runner.cfg).get("XAUTHORITY")
+        handlers[kiosk.signal.SIGUSR1](kiosk.signal.SIGUSR1, None)
+        seen["snapshot"] = runner.snapshot_wanted.is_set() and runner.wake.is_set()
+        runner.wake.clear()
+        handlers[kiosk.signal.SIGTERM](kiosk.signal.SIGTERM, None)
+        seen["stopped"] = runner.stop.is_set() and runner.wake.is_set()
+
+    loop_env.on_start = on_start
+    assert kiosk.main(_argv(main_env)) == 0
+    assert [r.screen.name for r in loop_env.made] == ["right"]
+    assert seen == {"cookie": str(tmp_path / "jupiter-kiosk.Xauthority"), "snapshot": True, "stopped": True}
+
+
+# ------------------------------------------------------------------------------------- unit files
+# The installed units are hand-copied from these files (README → Install). What keeps X's abstract
+# sockets away from the host network namespace is spread over both units and start-x.sh, so the
+# combination is pinned here.
+
+
+def _unit(name: str) -> dict[tuple[str, str], list[str]]:
+    """{(section, key): [values in order]} of a systemd unit file; comments and continuations aside."""
+    path = KIOSK_DIR / name
+    if not path.is_file():
+        pytest.skip(f"{name} not found")
+    out: dict[tuple[str, str], list[str]] = {}
+    section = ""
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        key, _, value = line.partition("=")
+        out.setdefault((section, key.strip()), []).append(value.strip())
+    return out
+
+
+def _words(unit: dict, section: str, key: str) -> list[str]:
+    return [w for v in unit.get((section, key), []) for w in v.split()]
+
+
+X_UNIT = "jupiter-kiosk-x.service"
+BROWSER_UNIT = "jupiter-kiosk.service"
+VOICE_NODES = {"-/dev/nvidia0", "-/dev/dri/card0", "-/dev/dri/renderD128"}
+
+
+def test_x_unit_has_its_own_network_namespace_and_the_seat():
+    x = _unit(X_UNIT)
+    assert x[("Service", "PrivateNetwork")] == ["yes"]
+    assert x[("Service", "PrivateTmp")] == ["yes"]
+    assert x[("Service", "User")] == ["kiosk"]
+    assert x[("Service", "PAMName")] == ["jupiter-kiosk"]
+    assert x[("Service", "TTYPath")] == ["/dev/tty1"]
+    assert x[("Unit", "Conflicts")] == ["getty@tty1.service"]
+    assert x[("Service", "ExecStartPre")] == ["/usr/local/lib/jupiter-kiosk/kiosk.py --preflight --x-server"]
+    assert x[("Service", "ExecStart")] == ["/usr/local/lib/jupiter-kiosk/start-x.sh"]
+    families = set(_words(x, "Service", "RestrictAddressFamilies"))
+    assert families == {"AF_UNIX", "AF_NETLINK"}  # X needs no IP at all
+    # Follows the browser unit's stops and restarts, and brings it back after an X restart.
+    assert x[("Unit", "PartOf")] == [BROWSER_UNIT]
+    assert x[("Unit", "Wants")] == [BROWSER_UNIT]
+    assert not [k for k in x if k[0] == "Install"]  # started through the browser unit only
+
+
+def test_browser_unit_shares_only_x_tmp_and_keeps_the_host_network():
+    b = _unit(BROWSER_UNIT)
+    # JoinsNamespaceOf= joins every namespace that both units make private: PrivateNetwork= here would
+    # put Chrome into X's network namespace (no network at all). Only /tmp is shared.
+    assert ("Service", "PrivateNetwork") not in b
+    assert ("Service", "NetworkNamespacePath") not in b
+    assert b[("Service", "PrivateTmp")] == ["yes"]
+    assert b[("Unit", "JoinsNamespaceOf")] == [X_UNIT]
+    assert b[("Unit", "BindsTo")] == [X_UNIT]
+    assert X_UNIT in _words(b, "Unit", "After")
+    assert b[("Service", "PAMName")] == ["jupiter-kiosk"]  # into the user slice (memory + IP allow-list)
+    assert ("Service", "TTYPath") not in b  # the seat is X's
+    assert b[("Service", "ExecStartPre")] == ["/usr/local/lib/jupiter-kiosk/kiosk.py --preflight"]
+    assert b[("Service", "ExecStart")] == ["/usr/local/lib/jupiter-kiosk/kiosk.py"]
+    assert b[("Service", "Environment")] == ["DISPLAY=:0"]
+    assert b[("Install", "WantedBy")] == ["graphical.target"]
+
+
+def test_x_unit_is_not_ordered_after_the_browser_unit():
+    # The unit started first sets up the namespaces the other joins; if that were the browser unit,
+    # systemd would drop X's PrivateNetwork= without a word (and --preflight --x-server refuses X).
+    x = _unit(X_UNIT)
+    assert BROWSER_UNIT not in _words(x, "Unit", "After")
+    assert X_UNIT not in _words(_unit(BROWSER_UNIT), "Unit", "Before")  # nor the same thing said there
+
+
+@pytest.mark.parametrize("name", [X_UNIT, BROWSER_UNIT])
+def test_both_units_keep_the_exec_time_hardening(name):
+    u = _unit(name)
+    hidden = set(_words(u, "Service", "InaccessiblePaths"))
+    assert hidden >= VOICE_NODES
+    assert {"-/mnt", "-/home", "-/root", "-/srv"} <= hidden
+    for key, value in (
+        ("NoNewPrivileges", "yes"),
+        ("CapabilityBoundingSet", ""),
+        ("RestrictSUIDSGID", "yes"),
+        ("ProtectSystem", "full"),
+        ("UMask", "0077"),
+        ("Restart", "always"),
+    ):
+        assert u[("Service", key)] == [value], key
+    assert u[("Unit", "StartLimitIntervalSec")] == ["0"]
+
+
+def test_user_manager_hides_the_voice_card_too():
+    path = KIOSK_DIR / "kiosk-user-manager.conf"
+    if not path.is_file():
+        pytest.skip("kiosk-user-manager.conf not found")
+    words = {
+        w
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("InaccessiblePaths=")
+        for w in line.partition("=")[2].split()
+    }
+    assert words >= VOICE_NODES
+
+
+def test_start_x_runs_xorg_without_listeners_on_the_browser_units_display():
+    path = KIOSK_DIR / "start-x.sh"
+    if not path.is_file():
+        pytest.skip("start-x.sh not found")
+    text = path.read_text(encoding="utf-8")
+    code = " ".join(line for line in text.splitlines() if not line.lstrip().startswith("#")).replace("\\", " ")
+    assert "xinit" not in code  # the units, not xinit, tie X and kiosk.py together
+    assert re.search(r"exec /usr/bin/Xorg :0 vt1 ", code)
+    # -noreset: no client holds X open while kiosk.py runs xrandr, so X would otherwise reset (and set
+    # every mode again) each time one of them disconnects.
+    for flag in ("-noreset", "-nolisten tcp", "-nolisten local", '-auth "$XAUTHORITY"', "-config jupiter-kiosk.conf"):
+        assert flag in code
+    assert "add :0 MIT-MAGIC-COOKIE-1" in code
+    assert f'XAUTHORITY="$runtime/{kiosk.XAUTHORITY_NAME}"' in code  # where kiosk.py looks for it
+    display = _unit(BROWSER_UNIT)[("Service", "Environment")][0].partition("=")[2]
+    assert display == ":0"
+
+
+def test_xorg_sideband_socket_stays_in_the_shared_tmp():
+    if not XORG_SHIPPED.is_file():
+        pytest.skip("jupiter-kiosk.xorg.conf not found")
+    settings = re.findall(r'^\s*Option\s+"SidebandSocketPath"\s+"([^"]*)"', XORG_SHIPPED.read_text("utf-8"), re.M)
+    assert settings == ["/tmp"]  # Chrome's GL client falls back to it: it must be in PrivateTmp

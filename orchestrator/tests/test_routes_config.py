@@ -26,14 +26,12 @@ AUTH = {"Authorization": f"Bearer {API_TOKEN}"}
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """Build a TestClient over a fresh FastAPI app with the config router mounted
-    behind a bearer middleware. Isolates state DB + selfcare schedule + profile
+    behind the real BearerAuthMiddleware. Isolates state DB + selfcare schedule + profile
     overrides per test."""
     from unittest.mock import AsyncMock, MagicMock
 
-    from fastapi import FastAPI, Request
-    from fastapi.responses import JSONResponse
+    from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from starlette.middleware.base import BaseHTTPMiddleware
 
     # 1. Isolate persistence paths.
     from orchestrator import (
@@ -80,19 +78,12 @@ def client(tmp_path, monkeypatch):
 
     state_store.init_db()
 
-    # 2. Build an app with bearer auth identical to BearerAuthMiddleware shape.
+    # 2. The real bearer middleware in front of the real config router.
+    import orchestrator.orchestrator as orch
+
+    monkeypatch.setattr(orch, "API_TOKEN", API_TOKEN)
     app = FastAPI()
-
-    class TestBearerMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request: Request, call_next):
-            if request.method == "OPTIONS":
-                return await call_next(request)
-            auth = request.headers.get("authorization", "")
-            if auth == f"Bearer {API_TOKEN}":
-                return await call_next(request)
-            return JSONResponse({"error": "Unauthorized"}, status_code=401)
-
-    app.add_middleware(TestBearerMiddleware)
+    app.add_middleware(orch.BearerAuthMiddleware)
 
     from orchestrator.routes_config import router as config_router
 
@@ -105,8 +96,22 @@ def client(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_get_identity_without_bearer_returns_401(client):
-    r = client.get("/api/config/identity")
+def _config_routes() -> list:
+    from orchestrator.routes_config import router
+
+    found = [
+        pytest.param(method, route.path.replace("{rule_id}", "r1"), id=f"{method} {route.path}")
+        for route in router.routes
+        for method in sorted(route.methods - {"HEAD"})
+    ]
+    assert len(found) >= 20, "routes_config router lost its routes?"
+    return found
+
+
+@pytest.mark.parametrize(("method", "path"), _config_routes())
+def test_every_config_route_without_bearer_returns_401(client, method, path):
+    """The real BearerAuthMiddleware guards every /api/config/* route, reads and writes."""
+    r = client.request(method, path, json={})
     assert r.status_code == 401
 
 
@@ -115,19 +120,9 @@ def test_get_identity_with_bearer_returns_200(client):
     assert r.status_code == 200
 
 
-def test_put_selfcare_without_bearer_returns_401(client):
-    r = client.put("/api/config/selfcare", json={"categories": {"water": {"enabled": True}}})
-    assert r.status_code == 401
-
-
 # ---------------------------------------------------------------------------
 # Feature flags
 # ---------------------------------------------------------------------------
-
-
-def test_get_features_without_bearer_returns_401(client):
-    r = client.get("/api/config/features")
-    assert r.status_code == 401
 
 
 def test_get_features_reflects_settings(client, monkeypatch):
@@ -356,31 +351,20 @@ def test_delete_recurring_happy_then_second_delete_404(client):
 # ---------------------------------------------------------------------------
 
 
-def test_put_identity_malformed_json_returns_400(client):
-    r = client.put(
-        "/api/config/identity",
-        content=b"{not json at all",
-        headers={**AUTH, "Content-Type": "application/json"},
-    )
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("/api/config/identity", b"{not json at all"),
+        ("/api/config/selfcare", b"{["),
+        ("/api/config/quiet_hours", b"not json"),
+        ("/api/config/routines", b"{not json"),
+        ("/api/config/speakers", b"{not json"),
+        ("/api/config/vacation", b"{not json"),
+    ],
+)
+def test_put_malformed_json_returns_400(client, path, body):
+    r = client.put(path, content=body, headers={**AUTH, "Content-Type": "application/json"})
     assert r.status_code == 400, r.text
-
-
-def test_put_selfcare_malformed_json_returns_400(client):
-    r = client.put(
-        "/api/config/selfcare",
-        content=b"{[",
-        headers={**AUTH, "Content-Type": "application/json"},
-    )
-    assert r.status_code == 400
-
-
-def test_put_quiet_hours_malformed_json_returns_400(client):
-    r = client.put(
-        "/api/config/quiet_hours",
-        content=b"not json",
-        headers={**AUTH, "Content-Type": "application/json"},
-    )
-    assert r.status_code == 400
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +404,73 @@ def test_three_puts_produce_three_audit_rows(client):
     panels = [r["panel"] for r in rows]
     assert len(panels) == 3, f"expected 3 audit rows, got {panels}"
     assert panels == ["identity", "selfcare", "quiet_hours"]
+
+
+# ---------------------------------------------------------------------------
+# Vacation mode — /api/config/vacation
+# ---------------------------------------------------------------------------
+
+
+def test_vacation_off_by_default(client):
+    r = client.get("/api/config/vacation", headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == {"enabled": False, "since": None}
+
+
+def test_vacation_on_off_round_trip(client):
+    from orchestrator import vacation_mode
+
+    on = client.put("/api/config/vacation", json={"enabled": True}, headers=AUTH)
+    assert on.status_code == 200, on.text
+    assert on.json()["enabled"] is True and on.json()["since"]
+    assert vacation_mode.is_on() is True
+    assert client.get("/api/config/vacation", headers=AUTH).json() == on.json()
+
+    off = client.put("/api/config/vacation", json={"enabled": False}, headers=AUTH)
+    assert off.json() == {"enabled": False, "since": None}
+    assert vacation_mode.is_on() is False
+
+
+def test_vacation_audit_row_only_on_a_real_change(client):
+    from orchestrator import state_store
+
+    for enabled in (True, True, False, False):
+        assert client.put("/api/config/vacation", json={"enabled": enabled}, headers=AUTH).status_code == 200
+
+    with state_store.get_db() as conn:
+        rows = conn.execute("SELECT panel FROM config_changes WHERE panel = 'vacation'").fetchall()
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"enabled": "false"}, id="string-false"),
+        pytest.param({"enabled": 1}, id="int"),
+        pytest.param({}, id="missing"),
+        pytest.param({"enabled": True, "until": "2026-12-20"}, id="extra-key"),
+        pytest.param([True], id="not-object"),
+    ],
+)
+def test_vacation_bad_body_returns_400_and_changes_nothing(client, body):
+    from orchestrator import vacation_mode
+
+    r = client.put("/api/config/vacation", json=body, headers=AUTH)
+    assert r.status_code == 400, r.text
+    assert vacation_mode.is_on() is False
+
+
+def test_vacation_write_failure_returns_500_and_stays_off(client, monkeypatch):
+    from orchestrator import state_store, vacation_mode
+
+    def _boom(key, value):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(state_store, "set_app_state", _boom)
+    r = client.put("/api/config/vacation", json={"enabled": True}, headers=AUTH)
+    assert r.status_code == 500
+    assert r.json()["detail"] == "Couldn't save vacation mode"
+    assert vacation_mode.is_on() is False
 
 
 # ---------------------------------------------------------------------------
@@ -490,11 +541,6 @@ def test_get_routines_returns_panel_shape(client):
     assert "ha_action" not in meds_step
 
 
-def test_get_routines_without_bearer_returns_401(client):
-    r = client.get("/api/config/routines")
-    assert r.status_code == 401
-
-
 def test_put_routines_happy_path_returns_reload_summary(client):
     """PUT happy path → 200 with response containing _reload.{loaded,rescheduled,removed}."""
     payload = {
@@ -546,15 +592,6 @@ def test_put_routines_empty_routines_returns_400(client):
     else:
         # Pydantic-formatted error list
         assert detail
-
-
-def test_put_routines_malformed_json_returns_400(client):
-    r = client.put(
-        "/api/config/routines",
-        content=b"{not json",
-        headers={**AUTH, "Content-Type": "application/json"},
-    )
-    assert r.status_code == 400, r.text
 
 
 def test_put_routines_preserves_ha_action_round_trip(client):
@@ -634,11 +671,6 @@ def test_get_speakers_returns_routes_and_categories(client):
     assert "default" in body["categories"]
 
 
-def test_get_speakers_without_bearer_returns_401(client):
-    r = client.get("/api/config/speakers")
-    assert r.status_code == 401
-
-
 def test_put_speakers_happy_path(client):
     r = client.put(
         "/api/config/speakers",
@@ -668,15 +700,6 @@ def test_put_speakers_bad_value_returns_400(client):
     )
     assert r.status_code == 400
     assert "must look like" in r.json()["detail"]
-
-
-def test_put_speakers_malformed_json_returns_400(client):
-    r = client.put(
-        "/api/config/speakers",
-        data=b"{not json",
-        headers={**AUTH, "Content-Type": "application/json"},
-    )
-    assert r.status_code == 400
 
 
 def test_put_speakers_empty_value_falls_back_to_legacy(client):

@@ -166,7 +166,7 @@ curl -s -G localhost:9090/api/v1/query --data-urlencode 'query=up{job="jupiter-d
 
 These `curl` commands work from Jupiter (its address is allowed); from any other machine the connection just closes. The `ok` count should go up about every 2 minutes, and `up` should be `1`. Saturn's journal says `first heartbeat received from Alertmanager`, followed by a dry-run "heartbeat is back" line if step 6's dry-run page had already fired.
 
-If the count stays at 0, Saturn's journal names the reason: `rejected heartbeat (unauthorized)` means the tokens differ, and `(forbidden) from <address>` means the connection came from an address that isn't in `DEADMAN_ALLOW_FROM`.
+If the count stays at 0, Saturn's journal names the reason: `rejected heartbeat (unauthorized)` means the tokens differ, and `(forbidden) from <address>` means the connection came from an address that isn't in `DEADMAN_ALLOW_FROM`. `(not_watchdog)` means the body wasn't a firing Watchdog alert (wrong route), and `(bad_request)` / `(too_large)` mean the body wasn't one Alertmanager would send (not UTF-8 JSON, nested more than 32 deep, or over 64 KiB).
 
 ### 8. Arm it [Saturn]
 

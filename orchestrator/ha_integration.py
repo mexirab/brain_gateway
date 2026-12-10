@@ -28,9 +28,21 @@ import httpx
 
 from orchestrator.ha_guard import DEVICE_SETTING_REFUSAL, check_ha_call, device_setting_reason
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
+from orchestrator.log_config import exc_where
 from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED
+from orchestrator.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Why an HA request failed, safe to return to the model or log: the HTTP
+    status, or the exception class. Never str(exc): every request here carries
+    HA_TOKEN, and httpx can quote it ("Illegal header value b'Bearer <token> '")."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HA returned {exc.response.status_code}"
+    return type(exc).__name__
+
 
 # Try to import rapidfuzz for better matching, fall back to simple matching
 try:
@@ -140,6 +152,15 @@ class ExecutionResult:
     entity_id: str
     message: str
     details: Optional[Dict[str, Any]] = None
+
+    @property
+    def reason(self) -> str:
+        """Why a call failed, safe to log: the HTTP status, exception class or
+        validation failure ``call_service`` put in ``details["error"]``. Log this,
+        never ``message``, which can carry HA's error body. Only ``call_service``
+        failures set it: a success, or a failure from the NLP path
+        (``execute_command``), reads "unknown"."""
+        return str((self.details or {}).get("error") or "unknown")
 
 
 class HomeAssistantClient:
@@ -703,7 +724,7 @@ class HomeAssistantClient:
                 success=False,
                 action=cmd.action,
                 entity_id=entity.entity_id,
-                message=f"Failed to execute: {e}",
+                message=f"Failed to execute: {_failure_reason(e)}",
             )
 
     def _get_service_for_action(self, action: str, domain: str) -> Optional[str]:
@@ -768,6 +789,7 @@ class HomeAssistantClient:
                 action="unknown",
                 entity_id=entity_id or "",
                 message="Missing entity_id or service",
+                details={"error": "missing entity_id or service"},
             )
 
         # Validate entity_id and service to prevent URL injection
@@ -779,6 +801,7 @@ class HomeAssistantClient:
                 action=service or "unknown",
                 entity_id=entity_id,
                 message=f"Invalid entity_id format: {entity_id}",
+                details={"error": "invalid entity_id"},
             )
         if not re.match(r"^[a-z_]+$", service):
             return ExecutionResult(
@@ -786,6 +809,7 @@ class HomeAssistantClient:
                 action=service or "unknown",
                 entity_id=entity_id,
                 message=f"Invalid service format: {service}",
+                details={"error": "invalid service"},
             )
 
         # Extract domain from entity_id
@@ -825,18 +849,24 @@ class HomeAssistantClient:
                 details={"service_data": service_data},
             )
         except httpx.HTTPStatusError as e:
+            # HA's error body goes back to the model (it names a bad data key),
+            # scrubbed of configured secrets and URL credentials (an integration
+            # can echo a media URL); details["error"] is the content-free reason
+            # for a log line.
             return ExecutionResult(
                 success=False,
                 action=f"{domain}.{service}",
                 entity_id=entity_id,
-                message=f"HA API error: {e.response.status_code} - {e.response.text[:100]}",
+                message=f"HA API error: {e.response.status_code} - {redact_secrets(e.response.text[:100])}",
+                details={"error": _failure_reason(e)},
             )
         except Exception as e:
             return ExecutionResult(
                 success=False,
                 action=f"{domain}.{service}",
                 entity_id=entity_id,
-                message=f"Failed: {str(e)}",
+                message=f"Failed: {_failure_reason(e)}",
+                details={"error": _failure_reason(e)},
             )
 
     async def get_entity_state(self, entity_id: str) -> Optional[Dict[str, Any]]:
@@ -850,7 +880,10 @@ class HomeAssistantClient:
             resp.raise_for_status()
             return resp.json()
         except Exception as e:
-            print(f"[ha_integration] Error getting state for {entity_id}: {e}")
+            # Domain only: an entity id can carry a device (phone) name.
+            logger.warning(
+                "[HA] State read (%s) failed: %s at %s", entity_id.split(".", 1)[0], _failure_reason(e), exc_where(e)
+            )
             return None
 
     def format_entity_summary(self) -> str:

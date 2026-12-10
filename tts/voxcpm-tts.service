@@ -1,10 +1,14 @@
 # VoxCPM2 TTS server (cloned voice + per-utterance style notes) — Helios copy, ROLLBACK ONLY.
 #
 # The live voice runs on one of Jupiter's RTX 5080s (tts/voxcpm-tts-jupiter.service, TTS_URL
-# http://host.docker.internal:8004). It moved there so the brain can use GPU1 for its 262144 context. This
-# unit stays installed on Helios but DISABLED. It does NOT fit next to the 262K brain unit, and its
-# ExecStartPre refuses to start while that unit is installed. Enable it only together with the 64K
-# brain rollback, in the order given in the header of tts/llama-server-primary.service.
+# http://host.docker.internal:8004). It moved there (2026-11) so the brain could use GPU1 for its 262144
+# context. This unit stays installed on Helios but DISABLED: keep it so. It does NOT fit next to a 262K
+# two-GPU brain unit (the Qwen4 Q8 or Flash-Next rollbacks), and its ExecStartPre refuses to start while
+# one is installed. Since 2026-12-08 the live brain is 64K on the RTX 5090 alone, so the guard no longer
+# fires; GPU1 runs ComfyUI for make_media (tts/comfyui-helios.service) instead. To put the voice back on
+# Helios together with the 64K Flash-Next rollback, follow the order in the header of
+# tts/llama-server-primary-flash-next.service (stop ComfyUI first).
+# This Helios copy has NO API key and admits the LAN: never enable it as is (add a key file first).
 #
 # History: the live voice on Helios GPU1 (TTS_URL :8004) from 2026-10-15 until the move to Jupiter.
 # Measured there: 7.4 GiB fresh, growing to ~9.7 GiB after long texts. qwen-tts.service (port 8002)
@@ -112,8 +116,8 @@ IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 10.0.0.0/24 100.64.0.0/10 172.16.0.0/12
 
 WorkingDirectory=/home/labadmin/voxcpm
-# Refuse to start next to the 262K brain unit: it leaves GPU1 ~4 GiB, VoxCPM2 needs 7.4+, and an
-# out-of-memory here can take the brain down with it. The 64K rollback unit lets this start.
+# Refuse to start next to a 262K two-GPU brain unit: it leaves GPU1 ~4 GiB, VoxCPM2 needs 7.4+, and an
+# out-of-memory here can take the brain down with it. The 64K units (live Unbound, Flash-Next 64K) let this start.
 ExecStartPre=/bin/sh -c '! grep -q -- " -c 262144 " /etc/systemd/system/llama-server-primary.service'
 ExecStart=/home/labadmin/voxcpm/.venv/bin/python /home/labadmin/voxcpm/voxcpm_server.py
 

@@ -23,6 +23,8 @@ import type {
   GenerateWorkoutResponse,
   ExerciseCatalogEntry,
   ExerciseInfo,
+  ExerciseMeasure,
+  CreateExerciseResult,
   WorkoutLocationsResponse,
   WorkoutProgram,
   WorkoutSet,
@@ -59,6 +61,26 @@ async function inboxPost(path: string, body: object): Promise<InboxActionResult>
   } catch {
     return { ok: false, error: `http_${res.status}` };
   }
+}
+
+/** A make_media picture / video (inbox card kind `media`) as a Blob; null once
+ *  it is gone (not finished, failed, or pruned). One whole-file fetch, so a
+ *  <video> plays from a blob: URL without HTTP range support in the proxy. */
+async function mediaBlob(id: string, signal?: AbortSignal): Promise<Blob | null> {
+  const res = await fetch(`${PROXY}/api/media/${encodeURIComponent(id)}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  return res.blob();
+}
+
+/** A make_music song (inbox card kind `music`) as an mp3 Blob; null once it is
+ *  gone (not finished, failed, or pruned). One whole-file fetch, so <audio>
+ *  seeks in a blob: URL without HTTP range support in the proxy. */
+async function musicBlob(id: string, signal?: AbortSignal): Promise<Blob | null> {
+  const res = await fetch(`${PROXY}/api/music/${encodeURIComponent(id)}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  return res.blob();
 }
 
 // Server-side fetcher (uses internal Docker URL)
@@ -242,10 +264,38 @@ export const api = {
     ),
   workoutLocations: () => fetcher<WorkoutLocationsResponse>('/api/workouts/locations'),
   workoutProgram: () => fetcher<{ program: WorkoutProgram | null }>('/api/workouts/program'),
+  // Own exercises. Returns the JSON body on 4xx too, so the form can show
+  // "already in the exercise list" instead of a generic failure.
+  createExercise: async (body: {
+    name: string;
+    primary_muscle: string;
+    equipment: string;
+    measure: ExerciseMeasure;
+  }): Promise<CreateExerciseResult> => {
+    const res = await fetch(`${PROXY}/api/workouts/exercises`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status >= 500) throw new Error(`API ${res.status}: ${res.statusText}`);
+    try {
+      return (await res.json()) as CreateExerciseResult;
+    } catch {
+      return { ok: false, error: `http_${res.status}` };
+    }
+  },
+  deleteExercise: (name: string) =>
+    fetcher<{ ok: boolean; removed?: string }>(
+      `/api/workouts/exercises?name=${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
   logSet: (body: {
     exercise: string;
-    weight_lbs: number;
-    reps: number;
+    /** null = bodyweight (no added load). */
+    weight_lbs: number | null;
+    reps: number | null;
+    /** Timed sets only. */
+    seconds?: number | null;
     rpe?: number | null;
     set_id?: number;
     workout_id?: number;
@@ -326,6 +376,8 @@ export const api = {
   },
   // Dashboard inbox (reminder + selfcare cards with Done / Snooze)
   inbox: () => fetcher<InboxResponse>('/api/inbox'),
+  mediaBlob,
+  musicBlob,
   inboxAction: (id: string, action: 'done' | 'snooze' | 'dismiss', minutes?: number) =>
     inboxPost(`/api/inbox/${encodeURIComponent(id)}/${action}`, minutes ? { minutes } : {}),
   // Web Push

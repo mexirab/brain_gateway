@@ -3,14 +3,16 @@
 import asyncio
 import json
 import logging
-from typing import Optional
+import math
+from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from orchestrator import exercise_library, state_store, workout_setup
 from orchestrator.exercises_seed import EQUIPMENT_TOKENS, LOCATION_TEMPLATES
 from orchestrator.workout_manager import (
+    MAX_MODIFY_NAMES,
     generate_workout,
     get_history,
     get_program_overview,
@@ -26,7 +28,53 @@ router = APIRouter()
 # Hard limits — anything past these is data corruption, not a real workout.
 _MAX_WEIGHT_LBS = 2000.0
 _MAX_REPS = 1000
+_MAX_SECONDS = 3600
+_MAX_ID = 2**62
+# Path ids: a value SQLite can't bind (>= 2**63) would otherwise be a 500. Annotated, not a
+# shared `= Path(...)` default: FastAPI writes the parameter name into a shared Path object.
+IdPath = Annotated[int, Path(ge=1, lt=_MAX_ID)]
 _MAX_NAME_LEN = 200
+
+
+class _BadNumber(ValueError):
+    pass
+
+
+def _opt_number(value: Any, lo: float, hi: float, *, integer: bool) -> Optional[float]:
+    """None for missing/blank; else a finite number in [lo, hi] (whole when integer). Raises _BadNumber."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool):
+        raise _BadNumber
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError) as e:  # OverflowError: a 400-digit JSON int
+        raise _BadNumber from e
+    if not math.isfinite(f) or not (lo <= f <= hi) or (integer and not f.is_integer()):
+        raise _BadNumber
+    return f
+
+
+def _opt_id(value: Any) -> Optional[int]:
+    """None for missing/blank; else a row id in 1.._MAX_ID (SQLite integers are 64-bit). Raises _BadNumber.
+
+    Whole numbers only: a bool, 1.9, Infinity or a 400-digit number is refused, not truncated.
+    """
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool):
+        raise _BadNumber
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise _BadNumber
+        value = int(value)
+    try:
+        i = int(value)
+    except (TypeError, ValueError, OverflowError) as e:
+        raise _BadNumber from e
+    if not (0 < i < _MAX_ID):
+        raise _BadNumber
+    return i
 
 
 async def _safe_json(req: Request) -> dict:
@@ -122,6 +170,27 @@ async def workouts_exercises(
     return JSONResponse(rows)
 
 
+@router.post("/api/workouts/exercises")
+async def workouts_exercise_create(req: Request) -> JSONResponse:
+    """Save one of the user's own exercises. Body: {name, primary_muscle, equipment, measure?, is_compound?}."""
+    body = await _safe_json(req)
+    result = await asyncio.to_thread(
+        workout_setup.add_custom_exercise,
+        body.get("name"),
+        body.get("primary_muscle"),
+        body.get("equipment"),
+        body.get("measure") or "reps",
+        body.get("is_compound"),
+    )
+    return _setup_response(result, ok_status=201)
+
+
+@router.delete("/api/workouts/exercises")
+async def workouts_exercise_delete(name: str = Query(..., min_length=1, max_length=_MAX_NAME_LEN)) -> JSONResponse:
+    """Delete one of the user's own exercises (?name=). Built-in exercises can't be deleted."""
+    return _setup_response(await asyncio.to_thread(workout_setup.remove_custom_exercise, name))
+
+
 @router.get("/api/workouts/exercise-info")
 async def workouts_exercise_info(name: str = Query(..., min_length=1, max_length=_MAX_NAME_LEN)) -> JSONResponse:
     """How-to for one exercise: steps + photo frame URLs, or a video-search link."""
@@ -148,7 +217,7 @@ async def workouts_exercise_photo(lib_id: str, frame: int) -> FileResponse | JSO
 def _setup_response(result: dict, ok_status: int = 200) -> JSONResponse:
     if result.get("ok"):
         return JSONResponse(result, status_code=ok_status)
-    status = 404 if result.get("error") in ("location not found", "no active program") else 400
+    status = 404 if result.get("error") in ("location not found", "no active program", "exercise not found") else 400
     return JSONResponse(result, status_code=status)
 
 
@@ -207,7 +276,7 @@ async def workouts_locations_create(req: Request) -> JSONResponse:
 
 
 @router.patch("/api/workouts/locations/{location_id}")
-async def workouts_locations_update(location_id: int, req: Request) -> JSONResponse:
+async def workouts_locations_update(req: Request, location_id: IdPath) -> JSONResponse:
     """Body: any of {name, equipment, add_equipment, remove_equipment, limits}."""
     body = await _safe_json(req)
     result = await asyncio.to_thread(
@@ -223,63 +292,87 @@ async def workouts_locations_update(location_id: int, req: Request) -> JSONRespo
 
 
 @router.delete("/api/workouts/locations/{location_id}")
-async def workouts_locations_delete(location_id: int) -> JSONResponse:
+async def workouts_locations_delete(location_id: IdPath) -> JSONResponse:
     return _setup_response(await asyncio.to_thread(workout_setup.remove_location, location_id))
 
 
 @router.post("/api/workouts/sets")
 async def workouts_log_set(req: Request) -> JSONResponse:
-    """Record a completed set. Body: {exercise, weight_lbs, reps, rpe?, set_id?, workout_id?}."""
+    """Record a completed set. Body: {exercise, weight_lbs?, reps?, seconds?, rpe?, set_id?, workout_id?}.
+
+    weight_lbs missing, blank or 0 = bodyweight. Needs reps or seconds (timed
+    sets: planks, cardio moves).
+    """
     body = await _safe_json(req)
-    exercise = str(body.get("exercise") or "").strip()[:_MAX_NAME_LEN]
-    if not exercise:
+    raw_name = body.get("exercise")
+    if not isinstance(raw_name, str) or not raw_name.strip():
         return JSONResponse({"error": "exercise is required"}, status_code=400)
-    try:
-        weight = float(body.get("weight_lbs"))
-        reps = int(body.get("reps"))
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "weight_lbs and reps must be numeric"}, status_code=400)
-    if not (0 < weight <= _MAX_WEIGHT_LBS):
+    # Same rule as the user's own exercise names: the name is echoed into tool results.
+    exercise = workout_setup.valid_exercise_name(raw_name)
+    if not exercise:
         return JSONResponse(
-            {"error": f"weight_lbs must be between 0 and {_MAX_WEIGHT_LBS}"},
-            status_code=400,
+            {"error": f"exercise name not accepted ({workout_setup.EXERCISE_NAME_RULE})"}, status_code=400
         )
-    if not (0 < reps <= _MAX_REPS):
-        return JSONResponse({"error": f"reps must be between 1 and {_MAX_REPS}"}, status_code=400)
+    try:
+        weight = _opt_number(body.get("weight_lbs"), 0, _MAX_WEIGHT_LBS, integer=False)
+    except _BadNumber:
+        return JSONResponse({"error": f"weight_lbs must be between 0 and {_MAX_WEIGHT_LBS:g}"}, status_code=400)
+    try:
+        reps_f = _opt_number(body.get("reps"), 1, _MAX_REPS, integer=True)
+    except _BadNumber:
+        return JSONResponse({"error": f"reps must be a whole number from 1 to {_MAX_REPS}"}, status_code=400)
+    try:
+        seconds_f = _opt_number(body.get("seconds"), 1, _MAX_SECONDS, integer=True)
+    except _BadNumber:
+        return JSONResponse({"error": f"seconds must be a whole number from 1 to {_MAX_SECONDS}"}, status_code=400)
+    if reps_f is None and seconds_f is None:
+        return JSONResponse({"error": "reps or seconds is required"}, status_code=400)
+    reps = int(reps_f) if reps_f is not None else None
+    seconds = int(seconds_f) if seconds_f is not None else None
 
     rpe_raw = body.get("rpe")
     rpe: Optional[float] = None
     if rpe_raw not in (None, ""):
         try:
             rpe = float(rpe_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return JSONResponse({"error": "rpe must be numeric"}, status_code=400)
         if not (0 < rpe <= 10):
             return JSONResponse({"error": "rpe must be between 1 and 10"}, status_code=400)
 
-    workout_id = body.get("workout_id")
-    set_id = body.get("set_id")
     try:
-        wid = int(workout_id) if workout_id not in (None, "") else None
-        sid = int(set_id) if set_id not in (None, "") else None
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "workout_id/set_id must be integers"}, status_code=400)
+        wid = _opt_id(body.get("workout_id"))
+        sid = _opt_id(body.get("set_id"))
+    except _BadNumber:
+        return JSONResponse({"error": "workout_id/set_id must be whole numbers in range"}, status_code=400)
 
-    result = await asyncio.to_thread(log_set, exercise, weight, reps, rpe, wid, sid)
+    result = await asyncio.to_thread(log_set, exercise, weight or None, reps, rpe, wid, sid, seconds)
+    if not result.get("ok"):
+        status = 404 if result.get("error") in ("workout not found", "set not found") else 400
+        return JSONResponse(result, status_code=status)
     return JSONResponse(result)
 
 
 @router.patch("/api/workouts/{workout_id}")
-async def workouts_modify(workout_id: int, req: Request) -> JSONResponse:
+async def workouts_modify(req: Request, workout_id: IdPath) -> JSONResponse:
     body = await _safe_json(req)
-    remove = _str_list(body.get("remove_exercises"))
-    add = _str_list(body.get("add_exercises"))
-    result = await asyncio.to_thread(modify_workout, workout_id, remove, add)
+    lists = {}
+    for key in ("remove_exercises", "add_exercises"):
+        value = body.get(key)
+        if value is not None and not isinstance(value, list):
+            return JSONResponse({"ok": False, "error": f"{key} must be a list of names"}, status_code=400)
+        if value and len(value) > MAX_MODIFY_NAMES:
+            return JSONResponse(
+                {"ok": False, "error": f"at most {MAX_MODIFY_NAMES} exercises to add or remove at a time"},
+                status_code=400,
+            )
+        lists[key] = _str_list(value)
+    result = await asyncio.to_thread(modify_workout, workout_id, lists["remove_exercises"], lists["add_exercises"])
     return JSONResponse(result)
 
 
 @router.post("/api/workouts/{workout_id}/end")
-async def workouts_end(workout_id: int, req: Request) -> JSONResponse:
+async def workouts_end(req: Request, workout_id: IdPath) -> JSONResponse:
     body = await _safe_json(req)
     notes_raw = body.get("notes")
     notes = str(notes_raw)[:1000] if notes_raw else None
@@ -288,12 +381,12 @@ async def workouts_end(workout_id: int, req: Request) -> JSONResponse:
 
 
 @router.delete("/api/workouts/sets/{set_id}")
-async def workouts_delete_set(set_id: int) -> JSONResponse:
+async def workouts_delete_set(set_id: IdPath) -> JSONResponse:
     ok = await asyncio.to_thread(state_store.delete_workout_set, set_id)
     return JSONResponse({"ok": ok})
 
 
 @router.delete("/api/workouts/{workout_id}")
-async def workouts_delete(workout_id: int) -> JSONResponse:
+async def workouts_delete(workout_id: IdPath) -> JSONResponse:
     ok = await asyncio.to_thread(state_store.delete_workout, workout_id)
     return JSONResponse({"ok": ok})
