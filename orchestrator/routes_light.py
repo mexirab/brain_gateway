@@ -175,7 +175,8 @@ async def register_device(request: Request):
             "chat": True,
             "shortcuts": bool(shortcuts),
             "reminders": True,
-            "messaging": False,
+            "messaging": _messaging_on(),
+            "sources": _message_sources(),
             # Off when they could never work: no calendar, or no STT / TTS configured.
             "today": settings.light_today_enabled and _calendar_configured(),
             "voice": settings.light_voice_enabled and _voice_configured(),
@@ -188,6 +189,44 @@ async def register_device(request: Request):
     if outcome["push_error"]:
         answer["push_error"] = outcome["push_error"]
     return JSONResponse(answer)
+
+
+def _messaging_on() -> bool:
+    from orchestrator import jobs_messages
+
+    return jobs_messages.available()
+
+
+def _message_sources() -> List[str]:
+    from orchestrator import jobs_messages
+
+    return jobs_messages.enabled_sources() if jobs_messages.available() else []
+
+
+_unread_failing = False
+
+
+async def _messages_unread() -> Optional[int]:
+    """Unread messages in unmuted threads, or None when messaging is off or
+    the store can't be read: a messages problem must never break the phone's
+    /status and /sync (its reminders and replies ride on them)."""
+    global _unread_failing
+    from orchestrator import messages_store
+    from orchestrator.log_config import exc_brief
+
+    if not _messaging_on():
+        return None
+    try:
+        count = await asyncio.to_thread(messages_store.unread_total)
+    except Exception as e:  # noqa: BLE001
+        if not _unread_failing:
+            logger.warning("[LIGHT] Message store unreadable for the unread count: %s", exc_brief(e))
+        _unread_failing = True
+        return None
+    if _unread_failing:
+        logger.info("[LIGHT] Message store readable again")
+    _unread_failing = False
+    return count
 
 
 def _calendar_configured() -> bool:
@@ -278,6 +317,7 @@ async def status(request: Request):
             "brain": await _brain_state(),
             "pending": len(cards),
             "replies": light_chat.pending_replies(_device(request)),
+            "messages_unread": await _messages_unread(),
         }
     )
 
@@ -301,6 +341,7 @@ async def sync(request: Request, ack: str = ""):
             "cards": [_card(i) for i in items],
             "chat_replies": replies,
             "banner": _banner(items, len(replies)),
+            "messages_unread": await _messages_unread(),
         }
     )
 
@@ -729,7 +770,8 @@ async def remove_device(device_id: str):
 
 
 def reset_for_tests() -> None:
-    global _last_pairing_card
+    global _last_pairing_card, _unread_failing
+    _unread_failing = False
     _reminder_answers.clear()
     _today_cache.clear()
     _last_pairing_card = -1e9

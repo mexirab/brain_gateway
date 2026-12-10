@@ -2504,3 +2504,73 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)
+
+# -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
+#    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
+#    states only: never names or text. Series for an enabled source are created at 0 at startup
+#    (jobs_messages.preseed_metrics), so increase() sees the first failure after a restart.
+MESSAGES_SOURCE_UP = Gauge(
+    "bgw_messages_source_up",
+    "1 when the last poll of a message source (imessage) worked, 0 when it failed or hasn't run yet",
+    ["source"],
+)
+MESSAGES_LAST_OK = Gauge(
+    "bgw_messages_last_ok_timestamp_seconds",
+    "When a message source last answered a poll (seeded at startup from the store's cursor)",
+    ["source"],
+)
+# reason: timeout | unreachable | transport_error | bad_password | throttled | http_3xx | http_4xx |
+#         http_5xx | bad_response | poll_timeout (the whole run over budget) | error (Jupiter side)
+MESSAGES_POLL_ERRORS_TOTAL = Counter(
+    "bgw_messages_poll_errors_total",
+    "Failed polls of a message source",
+    ["source", "reason"],
+)
+MESSAGES_POLL_DURATION = Histogram(
+    "bgw_messages_poll_duration_seconds",
+    "Time one poll of a message source took",
+    ["source"],
+    buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30),
+)
+# direction: in (someone else's message) | out (sent by the owner from another device).
+# The first run's backfill isn't counted.
+MESSAGES_INGESTED_TOTAL = Counter(
+    "bgw_messages_ingested_total",
+    "Messages stored from a source",
+    ["source", "direction"],
+)
+# reason: tapback | event (group renamed, added, left) | empty (no text, no attachment) | malformed
+MESSAGES_SKIPPED_TOTAL = Counter(
+    "bgw_messages_skipped_total",
+    "Messages from a source that were not stored",
+    ["source", "reason"],
+)
+# result: sent | timeout / transport_error / http_5xx / bad_response (may have gone out: left
+#   'sending' until the poll sees it) | unreachable | bad_password | throttled | http_3xx |
+#   http_4xx | send_failed (definite failures: 'failed') | busy | rate_limited (refused by the
+#   phone's limits) | error (Jupiter side)
+MESSAGES_SENT_TOTAL = Counter(
+    "bgw_messages_sent_total",
+    "Replies sent from the Light Phone",
+    ["source", "result"],
+)
+# result: ok | error (BlueBubbles can't read the Mac's Contacts: threads show numbers)
+MESSAGES_CONTACT_LOOKUPS_TOTAL = Counter(
+    "bgw_messages_contact_lookups_total",
+    "Contact-name lookups against a message source",
+    ["source", "result"],
+)
+# kind: threads | messages
+MESSAGES_STORED = Gauge(
+    "bgw_messages_stored",
+    "Threads and messages in the message store (refreshed at start and after each prune)",
+    ["source", "kind"],
+)
+MESSAGES_LAST_PRUNE = Gauge(
+    "bgw_messages_last_prune_timestamp_seconds",
+    "When the message store last pruned old messages (at start and nightly; the 14-day promise)",
+)
+MESSAGES_CONFIG_PROBLEMS = Gauge(
+    "bgw_messages_config_problems",
+    "Messages were asked for but can't run: a refused setting, or a store that didn't come up",
+)

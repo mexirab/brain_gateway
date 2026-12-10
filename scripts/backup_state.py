@@ -111,6 +111,9 @@ METRICS_PATH = os.environ.get("JESS_BACKUP_METRICS_PATH", "").strip()
 # generated_media: make_media pictures/videos (big; the originals stay on the
 # ComfyUI box, and Jess prunes her copies after COMFYUI_KEEP_DAYS).
 # generated_music: make_music songs (same reasoning; MUSIC_KEEP_DAYS).
+# messages: the Light Phone's message store and its key (messages_store.py). A
+# short-lived cache of conversations whose history stays on the iPhone / Mac;
+# never copied off-box, so the backups hold no one else's messages.
 EXCLUDE_DIRS = {
     "hf_cache",
     "backups",
@@ -121,6 +124,7 @@ EXCLUDE_DIRS = {
     "voice_match",
     "generated_media",
     "generated_music",
+    "messages",
 }
 EXCLUDE_DIR_PREFIXES = ("app-backup-",)
 

@@ -95,6 +95,8 @@ from orchestrator.routes_config import router as config_router
 # Light Phone bridge (/light/v1/* for the phone, /api/light/* for the owner)
 from orchestrator.routes_light import admin_router as light_admin_router
 from orchestrator.routes_light import router as light_router
+from orchestrator.routes_light_messages import admin_router as messages_admin_router
+from orchestrator.routes_light_messages import router as messages_router
 from orchestrator.routes_light_shopping import router as light_shopping_router
 
 # First-boot setup wizard (`/api/setup/*`)
@@ -447,6 +449,10 @@ app.include_router(setup_router)
 app.include_router(light_router)
 app.include_router(light_shopping_router)
 app.include_router(light_admin_router)
+# Messages on the Light Phone (/light/v1/messages/*, same auth as the bridge;
+# /api/messages/status for the owner). 404 feature_off while MESSAGES_ENABLED is off.
+app.include_router(messages_router)
+app.include_router(messages_admin_router)
 
 
 # Global exception handler for typed Brain Gateway errors
@@ -826,6 +832,37 @@ async def _startup_logic():
     # Light Phone bridge: edge-net check + push init, fails closed (bridge off)
     # and records configured vs effective for LightBridgeOff. Never raises.
     light_auth.start_bridge()
+    # The message store behind the phone's Messages screen (never backed up).
+    # Opened when messages are on, and also when they're off but a store is
+    # still on disk: other people's messages must keep being pruned
+    # (MESSAGES_KEEP_DAYS) until the owner removes data/app/messages/.
+    from orchestrator import jobs_messages, messages_store
+
+    if _cfg.messages_enabled or (
+        messages_store.layout_ok(_cfg.messages_db_path) and os.path.exists(_cfg.messages_db_path)
+    ):
+        try:
+            await asyncio.to_thread(messages_store.init)
+        except Exception as e:
+            if _cfg.messages_enabled:  # counted: alert MessagesConfigInvalid
+                object.__setattr__(_cfg, "messages_config_problems", _cfg.messages_config_problems + 1)
+            logger.error("[MESSAGES] Store init failed, messages OFF: %s at %s", exc_brief(e), exc_where(e))
+        else:
+            if not _cfg.messages_enabled:
+                logger.warning(
+                    "[MESSAGES] Messages are off but a store is still on disk: pruning it only."
+                    " Remove data/app/messages/ to drop it (docs/MESSAGES.md → Turning it off)"
+                )
+            elif not _cfg.light_enabled:
+                object.__setattr__(_cfg, "messages_config_problems", _cfg.messages_config_problems + 1)
+                logger.error("[MESSAGES] MESSAGES_ENABLED but the Light bridge is off: nothing polls or reads them")
+            else:
+                logger.info(
+                    "[MESSAGES] Store ready; sources: %s",
+                    ", ".join(jobs_messages.enabled_sources())
+                    or "none (IMESSAGE_ENABLED off or refused: see [CONFIG])",
+                )
+    jobs_messages.preseed_metrics(polling=_cfg.messages_enabled and _cfg.light_enabled and messages_store.is_ready())
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
         # prune old files, then pick up jobs a restart interrupted. Separate
@@ -1729,6 +1766,42 @@ async def _startup_logic():
             replace_existing=True,
         )
         logger.info(f"[SCHEDULER] Closet temperature check every 10 min ({shared.profile.closet_temp_sensor})")
+
+    # Messages on the Light Phone: poll each source (iMessage via BlueBubbles)
+    # while the Light bridge (their one reader so far) is on; prune the store
+    # at startup and nightly whenever it's open, whatever else is on.
+    from orchestrator import jobs_messages, messages_store
+
+    if messages_store.is_ready():
+        polling = _cfg.messages_enabled and _cfg.light_enabled and bool(jobs_messages.enabled_sources())
+        if polling:
+            jobs_messages.quiet_scheduler_lines()
+            scheduler.add_job(
+                jobs_messages.poll_messages,
+                trigger="interval",
+                seconds=_cfg.messages_poll_seconds,
+                id="messages_poll",
+                name=jobs_messages.POLL_JOB_NAME,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        scheduler.add_job(
+            jobs_messages.prune_messages,
+            trigger="cron",
+            hour=3,
+            minute=30,
+            id="messages_prune",
+            name="Prune the message store",
+            replace_existing=True,
+        )
+        await jobs_messages.prune_messages()  # also at start: a missed 03:30 never stretches the 14 days
+        logger.info(
+            "[SCHEDULER] Messages: %s, prune daily 03:30",
+            f"poll every {_cfg.messages_poll_seconds}s ({', '.join(jobs_messages.enabled_sources())})"
+            if polling
+            else "no polling",
+        )
 
 
 def _cleanup_audio_files(max_age_hours: int = 1) -> None:

@@ -124,6 +124,18 @@ def parse_voice_satellite_devices(raw: str) -> tuple[List[SatelliteDevice], List
     return devices, problems
 
 
+# Where a message bridge (BlueBubbles) may live: LAN ranges, the tailnet, IPv6 ULA.
+def _messages_networks():
+    import ipaddress
+
+    return tuple(
+        ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+    )
+
+
+_MESSAGES_NETWORKS = _messages_networks()
+
+
 class Settings(BaseSettings):
     """
     Brain Gateway configuration.
@@ -632,6 +644,27 @@ class Settings(BaseSettings):
     light_voice_max_seconds: int = 30  # longest clip the phone may send (also sizes the body cap)
     light_voice_stt_wait_seconds: int = 240  # wait for STT after waking Helios (cold wake measured ~121 s)
 
+    # -- Messages on the Light Phone (Phase 2: messages_store.py, imessage_source.py,
+    # jobs_messages.py, routes_light_messages.py; docs/MESSAGES.md) -------------
+    # A local store of recent conversations the phone reads and answers through
+    # /light/v1/messages/*. Never backed up (a cache: the history stays on the
+    # iPhone / Mac); names and bodies encrypted at rest with their own key.
+    messages_enabled: bool = False
+    messages_db_path: str = "/app/data/messages/messages.db"  # its dir also holds messages.key
+    messages_poll_seconds: int = 30  # how often each source is asked what's new
+    messages_keep_days: int = 14  # message bodies older than this are deleted nightly
+    messages_reply_max_chars: int = 1000  # longest reply the phone may send
+    # iMessage via BlueBubbles Server on the Mac mini (Private API off). The URL
+    # must be http(s) on a private address (LAN / tailnet), no userinfo: the
+    # password travels as a query parameter.
+    imessage_enabled: bool = False
+    bluebubbles_url: str = ""  # e.g. http://10.0.0.50:1234
+    bluebubbles_password: str = ""  # BlueBubbles' server password (≥ 16 of A-Z a-z 0-9 . _ ~ -, no other secret's)
+    imessage_backfill_hours: int = 48  # first start reads this much history (marked read)
+    # Set by validate_messages_config: settings that asked for messages but were
+    # refused (exported as bgw_messages_config_problems, alert MessagesConfigInvalid).
+    messages_config_problems: int = 0
+
     # -- Voice satellite (ATOM Echo → Jess, no HA voice pipeline) ---------------
     # orchestrator/voice_satellite.py: a forever task connects OUT to each ESPHome
     # voice device's native API (:6053), receives its mic audio after the
@@ -1078,6 +1111,92 @@ class Settings(BaseSettings):
             value = getattr(self, field)
             if value < lo or value > hi:
                 object.__setattr__(self, field, min(max(value, lo), hi))
+        return self
+
+    @model_validator(mode="after")
+    def validate_messages_config(self) -> "Settings":
+        """Turn iMessage (or the whole message store) off on an unsafe config.
+        Log + disable, never raise (optional-feature pattern); each refusal
+        counts in ``messages_config_problems``.
+
+        BlueBubbles takes its password as a URL query parameter, so the URL must
+        be http(s) on an address in ``_MESSAGES_NETWORKS`` (LAN, the tailnet,
+        IPv6 ULA): a typo can't send it off the LAN, and a hostname is refused
+        too (DNS could point it anywhere). The password must be long, need no
+        URL encoding (so the log scrub matches it as sent), and not equal
+        another secret. The store must sit in its own ``messages`` directory:
+        backups skip that directory by name, and the store makes it 0700.
+        """
+        import ipaddress
+        import logging
+        import os
+        import re
+        from urllib.parse import urlsplit
+
+        log = logging.getLogger(__name__)
+        object.__setattr__(self, "messages_config_problems", 0)
+        clamps = {
+            "messages_poll_seconds": (15, 300),
+            "messages_keep_days": (1, 30),
+            "messages_reply_max_chars": (100, 2000),
+            "imessage_backfill_hours": (0, 168),
+        }
+        for field, (lo, hi) in clamps.items():
+            value = getattr(self, field)
+            if value < lo or value > hi:
+                object.__setattr__(self, field, min(max(value, lo), hi))
+
+        def refuse(flag: str, why: str) -> None:
+            log.error(f"[CONFIG] {flag.upper()}=true but {why}; {flag.split('_')[0]} OFF.")
+            object.__setattr__(self, flag, False)
+            if self.messages_enabled or flag == "messages_enabled":  # only a problem if messages were asked for
+                object.__setattr__(self, "messages_config_problems", self.messages_config_problems + 1)
+
+        db_path = self.messages_db_path
+        if self.messages_enabled and (
+            not os.path.isabs(db_path) or os.path.basename(os.path.dirname(os.path.normpath(db_path))) != "messages"
+        ):
+            refuse("messages_enabled", "MESSAGES_DB_PATH must be an absolute path inside a directory named messages")
+        if not self.imessage_enabled:
+            return self
+        if not self.messages_enabled:
+            log.warning("[CONFIG] IMESSAGE_ENABLED=true does nothing while MESSAGES_ENABLED is off.")
+        reason = None
+        secret_name = re.compile(r"(token|secret|password|api_key|_key)$")
+        others = {
+            value
+            for name in type(self).model_fields
+            if secret_name.search(name) and name != "bluebubbles_password"
+            for value in [getattr(self, name, "")]
+            if isinstance(value, str) and value
+        }
+        try:
+            url = urlsplit(self.bluebubbles_url)
+            host = url.hostname or ""
+            port_ok = url.port is None or 0 < url.port < 65536
+        except ValueError:
+            url, host, port_ok = None, "", False
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            address = None
+        allowed = address is not None and any(
+            address.version == net.version and address in net for net in _MESSAGES_NETWORKS
+        )
+        if url is None or url.scheme not in ("http", "https") or not port_ok:
+            reason = "BLUEBUBBLES_URL must be http(s)://<private IP>:<port>"
+        elif url.username or url.password or "@" in url.netloc:
+            reason = "BLUEBUBBLES_URL must not carry a user or password"
+        elif not allowed:
+            reason = "BLUEBUBBLES_URL must use a LAN or tailnet IP address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), not a hostname"
+        elif url.query or url.fragment or url.path not in ("", "/"):
+            reason = "BLUEBUBBLES_URL must be just scheme://address:port"
+        elif not re.fullmatch(r"[A-Za-z0-9._~-]{16,}", self.bluebubbles_password):
+            reason = "BLUEBUBBLES_PASSWORD must be at least 16 characters of A-Z a-z 0-9 . _ ~ -"
+        elif self.bluebubbles_password in others:
+            reason = "BLUEBUBBLES_PASSWORD must not equal another secret"
+        if reason:
+            refuse("imessage_enabled", reason)
         return self
 
     @model_validator(mode="after")

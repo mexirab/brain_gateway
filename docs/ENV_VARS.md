@@ -589,6 +589,28 @@ At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_A
 
 Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
+## Messages on the Light Phone
+
+The store and sources behind the phone's Messages screen (`messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `routes_light_messages.py`). Setup, what is stored and limits: `docs/MESSAGES.md`. Read once at start: change them, then `docker compose up -d --force-recreate orchestrator`.
+
+`validate_messages_config` in `config.py` (logs an ERROR, never raises; each refusal counts in `bgw_messages_config_problems`, alert `MessagesConfigInvalid`):
+- turns the store off when `MESSAGES_DB_PATH` isn't absolute or its directory isn't named `messages` (backups skip that directory by name, and the store makes it 0700);
+- turns iMessage off when `BLUEBUBBLES_URL` isn't `http(s)://<IP>[:port]` with an IP in 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7 (no hostname, user, path or query), or `BLUEBUBBLES_PASSWORD` isn't ≥ 16 characters of `A-Z a-z 0-9 . _ ~ -` or equals another secret.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `MESSAGES_ENABLED` | `false` | The message store and `/light/v1/messages/*`. Off: those routes answer 404 `feature_off` and the phone's Messages button is dimmed. |
+| `MESSAGES_DB_PATH` | `/app/data/messages/messages.db` | The store (own SQLite; its directory, which must be named `messages`, also holds `messages.key`). `backup_state.py` skips that directory on purpose. |
+| `MESSAGES_POLL_SECONDS` | `30` | How often each source is polled (15–300). All sources share one run budget of 80 % of it. |
+| `MESSAGES_KEEP_DAYS` | `14` | Message text older than this is deleted at start and nightly at 03:30 (1–30). Threads idle for 90 days go too. |
+| `MESSAGES_REPLY_MAX_CHARS` | `1000` | Longest reply the phone may send (100–2000). |
+| `IMESSAGE_ENABLED` | `false` | Poll and send iMessage through BlueBubbles Server. Needs `MESSAGES_ENABLED`. |
+| `BLUEBUBBLES_URL` | — | BlueBubbles on the Mac, e.g. `http://10.0.0.50:1234`, or its tailnet address (encrypted on the wire). IP only, see above. |
+| `BLUEBUBBLES_PASSWORD` | — | BlueBubbles' server password (≥ 16 of `A-Z a-z 0-9 . _ ~ -`: it travels as a URL parameter, the only way BlueBubbles takes it, and is never logged). |
+| `IMESSAGE_BACKFILL_HOURS` | `48` | How much history the first poll reads (0–168): the newest 500 messages at most. It starts out read. |
+
+Metrics and alerts: `monitoring/README.md` → Messages on the Light Phone.
+
 ## Voice satellite (ATOM Echo)
 
 `orchestrator/voice_satellite.py`: one or more ESPHome voice devices (one per room) talk to Jess without HA's voice pipeline (how it works, decisions, setup, firmware: `docs/VOICE_AND_TTS.md` → Voice satellite). Validator `validate_voice_satellite_config` (`config.py`) logs `[CONFIG] VOICE_SATELLITE_ENABLED=true but …; disabling the voice satellite.` and turns the feature off on a bad or incomplete config; it never raises. Also needs `STT_URL`, `TTS_URL`, `HA_URL`, `HA_TOKEN`. Read at process start: any change needs `docker compose up -d --force-recreate orchestrator` (`restart` isn't enough). Enable only after the change is deployed (the `VoiceSatelliteDisconnected` / `VoiceSatelliteConfigInvalid` alerts ship with it).

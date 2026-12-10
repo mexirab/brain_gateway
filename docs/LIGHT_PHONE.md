@@ -5,14 +5,13 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
 - see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
 - set and cancel reminders;
-- run a few Home Assistant shortcuts.
+- run a few Home Assistant shortcuts;
+- read and answer messages (iMessage now; Signal and WhatsApp later), once `MESSAGES_ENABLED` is on: `docs/MESSAGES.md`.
 
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
 
 Default off (`LIGHT_ENABLED=false`).
-
-Not built yet: WhatsApp / Signal messages. That's a later phase; the API reports `features.messaging: false`.
 
 ## How it is exposed
 
@@ -152,7 +151,7 @@ These rules don't survive a reboot unless you save them.
 4. Clear `LIGHT_PREVIOUS_TOKEN` and recreate again.
 
 For a lost phone:
-- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works. Remove **every row the phone owns**: `--list` shows one per tool (`<model> - Shopping`, …).
+- `scripts/light_pair.py --remove <id8>` cuts that phone off at once, even if the token still works. Remove **every row the phone owns**: `--list` shows one per tool (`<model> - Shopping`, …). Do this first when messaging is on: an approved phone reads 14 days of messages and can reply as you.
 - Set a new `LIGHT_TOKEN` with no previous token, then run `docker compose up -d --force-recreate orchestrator`, so a finder can't re-pair either. Until the recreate, the old token still works.
 
 To cut everything off at once:

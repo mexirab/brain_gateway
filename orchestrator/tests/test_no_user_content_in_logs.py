@@ -79,6 +79,17 @@ SENSITIVE = {
     "program",
     "expression",
     "med_tokens",
+    # messages (Light Phone Phase 2): other people's words, names and addresses.
+    # (Not "body" / "address": elsewhere those are HTTP bodies and network
+    # addresses; the message modules name them outgoing / words / sender.)
+    "outgoing",
+    "words",
+    "sender",
+    "addresses",
+    "handle",
+    "participants",
+    "display_name",
+    "contact",
 }
 SENSITIVE_SUFFIXES = ("_text", "_query", "_title", "_message", "_content", "_desc")
 

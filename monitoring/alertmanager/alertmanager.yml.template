@@ -166,6 +166,14 @@ route:
         - alertname=~"ContainerFirewallNotRunning|ContainerFirewallCheckFailing|ContainerFirewallRejecting|ContainerFirewallStillObserving"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # Messages on the Light Phone (docs/MESSAGES.md): a source that can't be
+    # polled (a Mac left asleep stays that way until someone wakes it), replies
+    # that don't go out, a refused config, a prune that stopped. Each waits for
+    # an owner fix, so twice a day is enough.
+    - matchers:
+        - alertname=~"MessagesSourceDown|MessagesSendFailing|MessagesConfigInvalid|MessagesPruneStale"
+      receiver: "pushover-quiet"
+      repeat_interval: 12h
     # Brain API-key mismatch (llama-server --api-key-file): quiet, actionable.
     - matchers:
         - alertname=~"BrainAuthRejected|BrainMetricsScrapeRejected"

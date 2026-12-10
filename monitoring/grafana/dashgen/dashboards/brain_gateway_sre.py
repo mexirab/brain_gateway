@@ -1579,6 +1579,127 @@ def build() -> dict:
     row, y = grid_row(inbox_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
+    # ------------------------------------------------- Light Phone Messages
+    # The store behind the Light Phone's Messages screen (jobs_messages.py,
+    # docs/MESSAGES.md, off by default): each source (iMessage = BlueBubbles on
+    # the Mac mini) polled every MESSAGES_POLL_SECONDS. No data = MESSAGES_ENABLED
+    # is off. Alerts: MessagesSourceDown, MessagesSendFailing, MessagesConfigInvalid,
+    # MessagesPruneStale (monitoring/README.md → Messages on the Light Phone).
+    r, y = row_divider("Light Phone Messages", y)
+    panels.append(r)
+    messages_stats = [
+        stat(
+            "Message Sources",
+            "max by (source) (bgw_messages_source_up)",
+            legend="{{source}}",
+            graph_mode="none",
+            color_mode="background",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "0": {"text": "DOWN", "color": "red", "index": 0},
+                        "1": {"text": "UP", "color": "green", "index": 1},
+                    },
+                }
+            ],
+            description="Last poll worked (UP) or failed / not run yet (DOWN). No data = messages are off.",
+        ),
+        stat(
+            "Since Last Good Poll",
+            "time() - max by (source) (bgw_messages_last_ok_timestamp_seconds)",
+            legend="{{source}}",
+            unit="s",
+            graph_mode="none",
+            thresholds=[(None, "green"), (600, "yellow"), (1800, "red")],
+            description="MessagesSourceDown fires after 30 min (also when the poller stops).",
+        ),
+        stat(
+            "Stored",
+            "sum by (kind) (bgw_messages_stored)",
+            legend="{{kind}}",
+            graph_mode="none",
+            description="Threads and messages in the store; refreshed at start and after the nightly prune.",
+        ),
+        stat(
+            "Since Last Prune",
+            "time() - (bgw_messages_last_prune_timestamp_seconds > 0)",
+            unit="s",
+            graph_mode="none",
+            thresholds=[(None, "green"), (93600, "red")],
+            description="Prune runs at start and 03:30; over 26 h → MessagesPruneStale (messages outliving MESSAGES_KEEP_DAYS).",
+        ),
+    ]
+    messages_stats.append(
+        stat(
+            "Config Problems",
+            "max(bgw_messages_config_problems)",
+            graph_mode="none",
+            thresholds=[(None, "green"), (1, "red")],
+            description="Messages asked for but not running: a refused setting, a store that didn't open, or Light off (MessagesConfigInvalid).",
+        )
+    )
+    row, y = grid_row(messages_stats, y, heights=[5, 5, 5, 5, 5])
+    panels.extend(row)
+    messages_graphs = [
+        timeseries(
+            "Poll Errors by Reason (1h)",
+            [("sum by (source, reason) (increase(bgw_messages_poll_errors_total[1h])) > 0", "{{source}} {{reason}}")],
+            unit="none",
+            description=(
+                "timeout/unreachable: Mac asleep or its IP changed. bad_password: BLUEBUBBLES_PASSWORD changed. "
+                "http_5xx: macOS reset Full Disk Access. bad_response: BlueBubbles' API changed. poll_timeout: "
+                "a backlog (it catches up window by window). error: Jupiter side, see the [MESSAGES] ERROR line."
+            ),
+        ),
+        timeseries(
+            "Poll Duration p50 / p95 (1h)",
+            [
+                (
+                    "histogram_quantile(0.5, sum by (le, source) (rate(bgw_messages_poll_duration_seconds_bucket[1h])))",
+                    "{{source}} p50",
+                ),
+                (
+                    "histogram_quantile(0.95, sum by (le, source) (rate(bgw_messages_poll_duration_seconds_bucket[1h])))",
+                    "{{source}} p95",
+                ),
+            ],
+            unit="s",
+            description="One run's budget is 80 % of MESSAGES_POLL_SECONDS (24 s at the default 30 s).",
+        ),
+        timeseries(
+            "Messages In / Out (1h)",
+            [("sum by (source, direction) (increase(bgw_messages_ingested_total[1h]))", "{{source}} {{direction}}")],
+            unit="none",
+            description="in = from others; out = sent by the owner from the iPhone or Mac (Light replies: next panel).",
+        ),
+        timeseries(
+            "Light Replies by Result (1d)",
+            [("sum by (result) (increase(bgw_messages_sent_total[1d])) > 0", "{{result}}")],
+            unit="none",
+            description=(
+                "sent = out. timeout/transport_error/http_5xx/bad_response = may have gone out (left 'sending' "
+                "until the poll sees it). busy/rate_limited = refused by the phone's limits."
+            ),
+        ),
+    ]
+    messages_graphs.append(
+        timeseries(
+            "Skipped / Contact Lookups (1d)",
+            [
+                ("sum by (reason) (increase(bgw_messages_skipped_total[1d])) > 0", "skipped {{reason}}"),
+                ("sum by (result) (increase(bgw_messages_contact_lookups_total[1d])) > 0", "lookups {{result}}"),
+            ],
+            unit="none",
+            description=(
+                "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' "
+                "answers changed. lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers)."
+            ),
+        )
+    )
+    row, y = grid_row(messages_graphs, y, heights=[8, 8, 8, 8, 8])
+    panels.extend(row)
+
     # ------------------------------------------------- Research Helper (look_it_up)
     # Jess's sandboxed research helper (research_helper.py, off by default):
     # its own tool loop over Context7 / SearXNG / public pages, inside the chat
