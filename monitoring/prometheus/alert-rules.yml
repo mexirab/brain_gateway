@@ -1797,3 +1797,19 @@ groups:
         annotations:
           summary: "Jupiter's container firewall has been in observe mode for 3+ days"
           description: "Observe mode logs but blocks nothing. Read `sudo jess-docker-input summary --hours 72`, then follow monitoring/README.md -> Container -> host firewall -> Switch to enforce."
+
+  # Messages on the Light Phone (jobs_messages.py, docs/MESSAGES.md).
+  - name: light_messages
+    rules:
+      - alert: MessagesSourceDown
+        # Each enabled source (iMessage via BlueBubbles on the Mac mini) is
+        # polled every MESSAGES_POLL_SECONDS; the gauge is 0 while polls fail.
+        # 30 min rides out a Mac reboot or a BlueBubbles update. No series while
+        # MESSAGES_ENABLED / IMESSAGE_ENABLED are off, so nothing fires then.
+        expr: bgw_messages_source_up == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Messages from {{ $labels.source }} aren't reaching Jess"
+          description: "Polls of {{ $labels.source }} have failed for 30+ minutes, so the Light Phone's Messages screen is stale and replies can't go out. `docker logs brain-orchestrator | grep '\\[MESSAGES\\]'` names the error code; `curl -s -H \"Authorization: Bearer $API_TOKEN\" localhost:8888/api/messages/status` shows it too. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running (bad_password = BLUEBUBBLES_PASSWORD no longer matches)? docs/MESSAGES.md → What breaks."

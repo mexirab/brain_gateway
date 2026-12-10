@@ -2446,3 +2446,48 @@ LIGHT_VOICE_STAGE_SECONDS = Histogram(
 )
 for _s in ("transcribe", "think", "speak"):
     LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+
+# -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
+#    routes_light_messages.py). Counts and states only: never names or text.
+MESSAGES_SOURCE_UP = Gauge(
+    "bgw_messages_source_up",
+    "1 when the last poll of a message source (imessage) worked, 0 when it failed",
+    ["source"],
+)
+MESSAGES_LAST_OK = Gauge(
+    "bgw_messages_last_ok_timestamp_seconds",
+    "When a message source last answered a poll (0 = not since start)",
+    ["source"],
+)
+# code: timeout | unreachable | bad_password | throttled | http_3xx | http_4xx | http_5xx |
+#       bad_response | poll_timeout (the whole run over budget) | error
+MESSAGES_POLL_ERRORS_TOTAL = Counter(
+    "bgw_messages_poll_errors_total",
+    "Failed polls of a message source",
+    ["source", "code"],
+)
+MESSAGES_POLL_SECONDS = Histogram(
+    "bgw_messages_poll_seconds",
+    "Time one poll of a message source took",
+    ["source"],
+    buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30),
+)
+# direction: in (someone else's message) | out (sent by the owner from another device)
+MESSAGES_INGESTED_TOTAL = Counter(
+    "bgw_messages_ingested_total",
+    "Messages stored from a source",
+    ["source", "direction"],
+)
+# result: sent | timeout (may still have gone out; the poll confirms) | send_failed | unreachable |
+#         bad_password | throttled | http_3xx | http_4xx | http_5xx | bad_response | error
+MESSAGES_SENT_TOTAL = Counter(
+    "bgw_messages_sent_total",
+    "Replies sent from the Light Phone",
+    ["source", "result"],
+)
+# kind: threads | messages
+MESSAGES_STORED = Gauge(
+    "bgw_messages_stored",
+    "Threads and messages in the message store (refreshed nightly and at start)",
+    ["source", "kind"],
+)

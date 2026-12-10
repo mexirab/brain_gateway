@@ -1,0 +1,586 @@
+"""The message store behind the Light Phone's Messages screen (Phase 2).
+
+One local SQLite file, separate from brain_state.db: ``MESSAGES_DB_PATH``
+(default ``/app/data/messages/messages.db``). It holds the recent part of
+conversations whose full history stays on the iPhone / Mac mini, so:
+
+- it is short-lived: message bodies are kept ``MESSAGES_KEEP_DAYS`` (default
+  14), a thread with no message for ``THREAD_IDLE_DAYS`` is deleted;
+- it is never backed up: ``scripts/backup_state.py`` excludes
+  ``data/app/messages/`` (store and key). Losing it loses a cache, nothing else.
+
+**At rest.** Contact names, the source's chat id (it can hold a phone
+number), senders and bodies are Fernet-encrypted with a key of their own
+(``messages.key`` next to the DB, 0600, made on first use; not the auto_learn
+key). Ids, timestamps, flags and counts stay plaintext so lists, limits and
+unread counts work in SQL. ``secure_delete`` overwrites pruned rows.
+
+**Ids.** A thread's id is ``sha256(source, chat id)[:20]`` and a message's
+dedupe key is ``sha256(source, message id)[:32]``: opaque, so no phone number
+or chat id ever appears in a URL, a metric or a log line, and the store keeps
+no plaintext copy of either.
+
+**Dedupe.** Incoming messages: ``UNIQUE(msg_key)``. Replies from the phone:
+``UNIQUE(thread_id, client_msg_id)``, so a retry never sends twice. A reply's
+own copy coming back through the poll is matched to the reply row (by the key
+the send returned, or by text within ``RECONCILE_SECONDS`` if the send
+timed out), never stored twice.
+
+**Unread** = messages from others newer than the thread's ``last_read_at``.
+Opening the thread on the phone marks it read here only (BlueBubbles can mark
+an iMessage chat read only with its Private API, which stays off). A message
+the owner sent from anywhere counts as having read the thread up to it.
+
+**Muted** threads (the owner's exclusion list, set from the phone) are stored
+and readable but never counted, and later never triaged, bannered or put in a
+digest.
+
+Sync SQLite, called through ``asyncio.to_thread`` (same as ``inbox.py``).
+Logs carry id prefixes and counts, never names, addresses or text.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import logging
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from orchestrator.config import settings
+
+logger = logging.getLogger(__name__)
+
+SOURCES = ("imessage", "signal", "whatsapp")
+STATUSES = ("received", "sending", "sent", "failed")
+THREAD_IDLE_DAYS = 90
+RECONCILE_SECONDS = 600  # a timed-out reply's echo is matched by text this long
+SENDING_EXPIRES_SECONDS = 900  # a reply still "sending" after this is shown as failed
+MAX_BODY_CHARS = 4000  # longer incoming messages are cut (the phone shows a screenful)
+MAX_NAME_CHARS = 80
+PREVIEW_CHARS = 80
+UNREADABLE = "[unreadable]"
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS msg_threads (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    ref_enc TEXT NOT NULL,
+    name_enc TEXT,
+    is_group INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    last_at REAL NOT NULL DEFAULT 0,
+    last_read_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS msg_threads_by_last ON msg_threads (muted, last_at DESC);
+
+CREATE TABLE IF NOT EXISTS msg_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES msg_threads(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    msg_key TEXT UNIQUE,
+    from_me INTEGER NOT NULL,
+    sender_enc TEXT,
+    body_enc TEXT NOT NULL,
+    at REAL NOT NULL,
+    status TEXT NOT NULL,
+    client_msg_id TEXT,
+    UNIQUE (thread_id, client_msg_id)
+);
+CREATE INDEX IF NOT EXISTS msg_messages_by_thread ON msg_messages (thread_id, at);
+
+CREATE TABLE IF NOT EXISTS msg_cursors (
+    source TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+"""
+
+_cipher: Any = None
+_cipher_lock = threading.Lock()
+_ready = False
+
+
+# ---------------------------------------------------------------------------
+# Database + key
+# ---------------------------------------------------------------------------
+
+
+def _db_path() -> str:
+    return settings.messages_db_path
+
+
+def _key_path() -> str:
+    return os.path.join(os.path.dirname(_db_path()) or ".", "messages.key")
+
+
+@contextlib.contextmanager
+def _db() -> Iterator[sqlite3.Connection]:
+    from orchestrator.db import get_db
+
+    with get_db(_db_path(), foreign_keys=True) as conn:
+        conn.execute("PRAGMA secure_delete=ON")
+        yield conn
+
+
+def init() -> None:
+    """Create the store (0700 directory, 0600 files) and load or make its key."""
+    global _ready
+    from orchestrator.db import init_db
+
+    directory = os.path.dirname(_db_path()) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(directory, 0o700)
+    init_db(_db_path(), SCHEMA_SQL, foreign_keys=True)
+    for path in (_db_path(), _db_path() + "-wal", _db_path() + "-shm"):
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+    _get_cipher()
+    _ready = True
+
+
+def is_ready() -> bool:
+    return _ready
+
+
+def _get_cipher() -> Any:
+    global _cipher
+    if _cipher is not None:
+        return _cipher
+    from cryptography.fernet import Fernet
+
+    with _cipher_lock:
+        if _cipher is not None:
+            return _cipher
+        path = _key_path()
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                key = f.read().strip()
+        else:
+            key = Fernet.generate_key()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(key)
+            logger.info("[MESSAGES] Made a new store key")
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+        _cipher = Fernet(key)
+        return _cipher
+
+
+def _enc(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    return _get_cipher().encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def _dec(token: Optional[str]) -> Optional[str]:
+    if token is None:
+        return None
+    try:
+        return _get_cipher().decrypt(token.encode("ascii")).decode("utf-8")
+    except Exception:  # noqa: BLE001 — a wrong key or a damaged row reads as unreadable
+        return UNREADABLE
+
+
+def _hash(*parts: str, n: int) -> str:
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:n]
+
+
+def thread_id(source: str, ref: str) -> str:
+    """The opaque id of a source's chat."""
+    return _hash(source, ref, n=20)
+
+
+def msg_key(source: str, source_msg_id: str) -> str:
+    """The opaque dedupe key of a source's message."""
+    return _hash(source, source_msg_id, n=32)
+
+
+def _clip(value: Optional[str], limit: int) -> str:
+    return (value or "").strip()[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Ingest (pollers)
+# ---------------------------------------------------------------------------
+
+
+def ingest(source: str, items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+    """Store messages a source returned. Each item: ``thread_ref``, ``thread_name``
+    (or None), ``is_group``, ``msg_id``, ``from_me``, ``sender`` (or None),
+    ``text``, ``at`` (epoch seconds).
+
+    Returns ``{"new": n, "incoming": n, "matched": n}``: rows added, how many of
+    those came from someone else, and echoes of the phone's own replies matched
+    to their reply row.
+    """
+    out = {"new": 0, "incoming": 0, "matched": 0}
+    now = time.time()
+    with _db() as conn:
+        for item in items:
+            ref = str(item["thread_ref"])
+            tid = thread_id(source, ref)
+            at = float(item["at"])
+            from_me = bool(item["from_me"])
+            body = _clip(item.get("text"), MAX_BODY_CHARS)
+            _upsert_thread(conn, source, tid, ref, item.get("thread_name"), bool(item.get("is_group")), now)
+            key = msg_key(source, str(item["msg_id"]))
+            if conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone():
+                continue
+            if from_me and _match_reply(conn, tid, key, body, at):
+                out["matched"] += 1
+            else:
+                conn.execute(
+                    "INSERT INTO msg_messages (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        uuid.uuid4().hex,
+                        tid,
+                        source,
+                        key,
+                        int(from_me),
+                        None if from_me else _enc(_clip(item.get("sender"), MAX_NAME_CHARS) or None),
+                        _enc(body),
+                        at,
+                        "sent" if from_me else "received",
+                    ),
+                )
+                out["new"] += 1
+                out["incoming"] += 0 if from_me else 1
+            conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
+            if from_me:
+                conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
+    return out
+
+
+def _upsert_thread(
+    conn: sqlite3.Connection, source: str, tid: str, ref: str, name: Optional[str], is_group: bool, now: float
+) -> None:
+    row = conn.execute("SELECT name_enc, is_group FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+    name = _clip(name, MAX_NAME_CHARS) or None
+    if row is None:
+        conn.execute(
+            "INSERT INTO msg_threads (id, source, ref_enc, name_enc, is_group, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (tid, source, _enc(ref), _enc(name), int(is_group), now),
+        )
+        return
+    if name and _dec(row["name_enc"]) != name:
+        conn.execute("UPDATE msg_threads SET name_enc = ? WHERE id = ?", (_enc(name), tid))
+    if bool(row["is_group"]) != is_group:
+        conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
+
+
+def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> bool:
+    """Attach an echo of the phone's own reply to its reply row (no second copy)."""
+    rows = conn.execute(
+        "SELECT id, body_enc, at FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND msg_key IS NULL"
+        " AND status IN ('sending', 'failed') AND at >= ? ORDER BY at",
+        (tid, at - RECONCILE_SECONDS),
+    ).fetchall()
+    for row in rows:
+        if _dec(row["body_enc"]) == body:
+            conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, row["id"]))
+            return True
+    return False
+
+
+def get_cursor(source: str) -> Optional[str]:
+    with _db() as conn:
+        row = conn.execute("SELECT cursor FROM msg_cursors WHERE source = ?", (source,)).fetchone()
+    return row["cursor"] if row else None
+
+
+def set_cursor(source: str, cursor: str) -> None:
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO msg_cursors (source, cursor, updated_at) VALUES (?, ?, ?)"
+            " ON CONFLICT(source) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
+            (source, cursor, time.time()),
+        )
+
+
+def refs_without_names(source: str, limit: int = 50) -> List[Tuple[str, str]]:
+    """``(thread_id, ref)`` of one-to-one threads whose name is still missing or
+    equal to the raw ref (an address), for a contact lookup."""
+    out: List[Tuple[str, str]] = []
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, ref_enc, name_enc FROM msg_threads WHERE source = ? AND is_group = 0"
+            " ORDER BY last_at DESC LIMIT 500",
+            (source,),
+        ).fetchall()
+    for row in rows:
+        ref = _dec(row["ref_enc"])
+        name = _dec(row["name_enc"]) if row["name_enc"] else None
+        if ref and ref != UNREADABLE and (not name or name == ref or looks_like_address(name)):
+            out.append((row["id"], ref))
+            if len(out) >= limit:
+                break
+    return out
+
+
+_PHONE_CHARS = frozenset("+0123456789 -().")
+
+
+def looks_like_address(value: str) -> bool:
+    """A phone number or an email address rather than a contact's name."""
+    value = value.strip()
+    return bool(value) and ("@" in value or (set(value) <= _PHONE_CHARS and any(c.isdigit() for c in value)))
+
+
+def set_thread_name(tid: str, name: str) -> None:
+    with _db() as conn:
+        conn.execute("UPDATE msg_threads SET name_enc = ? WHERE id = ?", (_enc(_clip(name, MAX_NAME_CHARS)), tid))
+
+
+# ---------------------------------------------------------------------------
+# Reads (the phone)
+# ---------------------------------------------------------------------------
+
+
+def _thread_view(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
+    last = conn.execute(
+        "SELECT from_me, body_enc FROM msg_messages WHERE thread_id = ? ORDER BY at DESC LIMIT 1", (row["id"],)
+    ).fetchone()
+    unread = conn.execute(
+        "SELECT COUNT(*) FROM msg_messages WHERE thread_id = ? AND from_me = 0 AND at > ?",
+        (row["id"], row["last_read_at"]),
+    ).fetchone()[0]
+    preview = _dec(last["body_enc"]) if last else ""
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "name": _dec(row["name_enc"]) or ("Group" if row["is_group"] else "Unknown"),
+        "is_group": bool(row["is_group"]),
+        "muted": bool(row["muted"]),
+        "unread": int(unread),
+        "last_at": row["last_at"],
+        "last_preview": (preview or "")[:PREVIEW_CHARS],
+        "last_from_me": bool(last["from_me"]) if last else False,
+    }
+
+
+def list_threads(limit: int = 30, before: Optional[float] = None) -> Dict[str, Any]:
+    """Unmuted threads, newest first (``before``: last_at of the previous
+    page's last row), and on the first page the muted ones (newest first)."""
+    limit = max(1, min(limit, 50))
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM msg_threads WHERE muted = 0 AND last_at > 0 AND last_at < ? ORDER BY last_at DESC LIMIT ?",
+            (before if before is not None else float("inf"), limit + 1),
+        ).fetchall()
+        items = [_thread_view(conn, r) for r in rows[:limit]]
+        muted: List[Dict[str, Any]] = []
+        if before is None:
+            muted_rows = conn.execute(
+                "SELECT * FROM msg_threads WHERE muted = 1 AND last_at > 0 ORDER BY last_at DESC LIMIT 50"
+            ).fetchall()
+            muted = [_thread_view(conn, r) for r in muted_rows]
+    next_before = items[-1]["last_at"] if len(rows) > limit and items else None
+    return {"items": items, "muted": muted, "next_before": next_before}
+
+
+def get_thread(tid: str) -> Optional[Dict[str, Any]]:
+    """A thread's public view plus its decrypted ``ref`` (for sending), or None."""
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+        if row is None:
+            return None
+        view = _thread_view(conn, row)
+    view["ref"] = _dec(row["ref_enc"])
+    return view
+
+
+def thread_messages(tid: str, limit: int = 30, before: Optional[float] = None) -> Dict[str, Any]:
+    """The newest ``limit`` messages before ``before``, oldest first."""
+    limit = max(1, min(limit, 50))
+    now = time.time()
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM msg_messages WHERE thread_id = ? AND at < ? ORDER BY at DESC LIMIT ?",
+            (tid, before if before is not None else float("inf"), limit + 1),
+        ).fetchall()
+    page = list(reversed(rows[:limit]))
+    items = []
+    for r in page:
+        status = r["status"]
+        if status == "sending" and now - r["at"] > SENDING_EXPIRES_SECONDS:
+            status = "failed"
+        items.append(
+            {
+                "id": r["id"],
+                "from_me": bool(r["from_me"]),
+                "sender": _dec(r["sender_enc"]) if r["sender_enc"] else None,
+                "text": _dec(r["body_enc"]),
+                "at": r["at"],
+                "status": status,
+            }
+        )
+    return {"items": items, "next_before": page[0]["at"] if len(rows) > limit and page else None}
+
+
+def unread_total() -> int:
+    """Unread messages across unmuted threads (Home's count)."""
+    with _db() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM msg_messages m JOIN msg_threads t ON t.id = m.thread_id"
+                " WHERE t.muted = 0 AND m.from_me = 0 AND m.at > t.last_read_at"
+            ).fetchone()[0]
+        )
+
+
+def counts() -> Dict[str, Any]:
+    """Per-source thread / message counts (owner status page, metrics)."""
+    out: Dict[str, Any] = {s: {"threads": 0, "messages": 0} for s in SOURCES}
+    with _db() as conn:
+        for row in conn.execute("SELECT source, COUNT(*) AS n FROM msg_threads GROUP BY source"):
+            out.setdefault(row["source"], {"threads": 0, "messages": 0})["threads"] = row["n"]
+        for row in conn.execute("SELECT source, COUNT(*) AS n FROM msg_messages GROUP BY source"):
+            out.setdefault(row["source"], {"threads": 0, "messages": 0})["messages"] = row["n"]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Writes (the phone)
+# ---------------------------------------------------------------------------
+
+
+def mark_read(tid: str) -> bool:
+    with _db() as conn:
+        return (
+            conn.execute(
+                "UPDATE msg_threads SET last_read_at = MAX(last_read_at,"
+                " COALESCE((SELECT MAX(at) FROM msg_messages WHERE thread_id = ?), 0)) WHERE id = ?",
+                (tid, tid),
+            ).rowcount
+            > 0
+        )
+
+
+def mark_all_read(source: str) -> int:
+    """Every thread of a source read up to its newest message (after a backfill)."""
+    with _db() as conn:
+        return conn.execute(
+            "UPDATE msg_threads SET last_read_at = MAX(last_read_at, last_at) WHERE source = ?", (source,)
+        ).rowcount
+
+
+def set_muted(tid: str, muted: bool) -> bool:
+    with _db() as conn:
+        return conn.execute("UPDATE msg_threads SET muted = ? WHERE id = ?", (int(muted), tid)).rowcount > 0
+
+
+def add_outgoing(tid: str, client_msg_id: str, text: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Store a reply before it is sent. Returns ``(row, created)``; a retry with
+    the same ``client_msg_id`` returns the first row and ``created=False``.
+    ``(None, False)`` when the thread doesn't exist (pruned meanwhile)."""
+    now = time.time()
+    with _db() as conn:
+        thread = conn.execute("SELECT source FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+        if thread is None:
+            return None, False
+        source = thread["source"]
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO msg_messages (id, thread_id, source, from_me, body_enc, at, status, client_msg_id)"
+            " VALUES (?, ?, ?, 1, ?, ?, 'sending', ?)",
+            (uuid.uuid4().hex, tid, source, _enc(text), now, client_msg_id),
+        )
+        created = cur.rowcount > 0
+        row = conn.execute(
+            "SELECT id, status, at FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
+        ).fetchone()
+        if created:
+            conn.execute(
+                "UPDATE msg_threads SET last_at = MAX(last_at, ?), last_read_at = MAX(last_read_at, ?) WHERE id = ?",
+                (now, now, tid),
+            )
+    status = row["status"]
+    if status == "sending" and now - row["at"] > SENDING_EXPIRES_SECONDS:
+        status = "failed"
+    return {"id": row["id"], "status": status}, created
+
+
+def get_outgoing(tid: str, client_msg_id: str) -> Optional[Dict[str, Any]]:
+    """``{id, status}`` of a reply the phone already sent with this id, or None.
+    A reply stuck in ``sending`` past SENDING_EXPIRES_SECONDS reads as failed."""
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT id, status, at FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
+        ).fetchone()
+    if row is None:
+        return None
+    status = row["status"]
+    if status == "sending" and time.time() - row["at"] > SENDING_EXPIRES_SECONDS:
+        status = "failed"
+    return {"id": row["id"], "status": status}
+
+
+def retry_outgoing(tid: str, client_msg_id: str) -> bool:
+    """A failed reply the phone sends again (same client_msg_id): back to sending."""
+    with _db() as conn:
+        return (
+            conn.execute(
+                "UPDATE msg_messages SET status = 'sending', at = ? WHERE thread_id = ? AND client_msg_id = ?"
+                " AND msg_key IS NULL AND (status = 'failed' OR (status = 'sending' AND at < ?))",
+                (time.time(), tid, client_msg_id, time.time() - SENDING_EXPIRES_SECONDS),
+            ).rowcount
+            > 0
+        )
+
+
+def set_sent(message_id: str, source: str, source_msg_id: Optional[str]) -> None:
+    """The source accepted a reply. With its message id, an echo the poll
+    already stored for it is folded into this row."""
+    with _db() as conn:
+        if not source_msg_id:
+            conn.execute("UPDATE msg_messages SET status = 'sent' WHERE id = ? AND msg_key IS NULL", (message_id,))
+            return
+        key = msg_key(source, source_msg_id)
+        current = conn.execute("SELECT msg_key FROM msg_messages WHERE id = ?", (message_id,)).fetchone()
+        if current is None or current["msg_key"] == key:
+            return
+        conn.execute("DELETE FROM msg_messages WHERE msg_key = ? AND id != ? AND from_me = 1", (key, message_id))
+        conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, message_id))
+
+
+def set_failed(message_id: str) -> None:
+    with _db() as conn:
+        conn.execute(
+            "UPDATE msg_messages SET status = 'failed' WHERE id = ? AND status = 'sending' AND msg_key IS NULL",
+            (message_id,),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Retention
+# ---------------------------------------------------------------------------
+
+
+def prune(keep_days: Optional[int] = None) -> Dict[str, int]:
+    """Drop message bodies older than ``keep_days`` and threads idle for
+    THREAD_IDLE_DAYS. Returns the counts removed."""
+    keep_days = keep_days or settings.messages_keep_days
+    now = time.time()
+    with _db() as conn:
+        messages = conn.execute("DELETE FROM msg_messages WHERE at < ?", (now - keep_days * 86400,)).rowcount
+        threads = conn.execute(
+            "DELETE FROM msg_threads WHERE last_at < ? AND created_at < ?",
+            (now - THREAD_IDLE_DAYS * 86400, now - THREAD_IDLE_DAYS * 86400),
+        ).rowcount
+    if messages or threads:
+        logger.info("[MESSAGES] Pruned %d messages, %d idle threads", messages, threads)
+    return {"messages": messages, "threads": threads}
+
+
+def reset_for_tests() -> None:
+    global _cipher, _ready
+    _cipher = None
+    _ready = False

@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from orchestrator.log_config import configure_logging, exc_where
+from orchestrator.log_config import configure_logging, exc_brief, exc_where
 from orchestrator.metrics import (
     AUTO_LEARN_DROPPED,
     CODER_GUARD_BLOCKED_TOTAL,
@@ -94,6 +94,8 @@ from orchestrator.routes_config import router as config_router
 # Light Phone bridge (/light/v1/* for the phone, /api/light/* for the owner)
 from orchestrator.routes_light import admin_router as light_admin_router
 from orchestrator.routes_light import router as light_router
+from orchestrator.routes_light_messages import admin_router as messages_admin_router
+from orchestrator.routes_light_messages import router as messages_router
 
 # First-boot setup wizard (`/api/setup/*`)
 from orchestrator.routes_setup import router as setup_router
@@ -438,6 +440,10 @@ app.include_router(setup_router)
 # off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
 app.include_router(light_router)
 app.include_router(light_admin_router)
+# Messages on the Light Phone (/light/v1/messages/*, same auth as the bridge;
+# /api/messages/status for the owner). 404 feature_off while MESSAGES_ENABLED is off.
+app.include_router(messages_router)
+app.include_router(messages_admin_router)
 
 
 # Global exception handler for typed Brain Gateway errors
@@ -829,6 +835,19 @@ async def _startup_logic():
         # Fail closed: an unchecked edge setup must not serve the bridge.
         object.__setattr__(_cfg, "light_enabled", False)
         logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
+    if _cfg.messages_enabled:
+        # The message store behind the phone's Messages screen (never backed up).
+        try:
+            from orchestrator import jobs_messages, messages_store
+
+            await asyncio.to_thread(messages_store.init)
+            await jobs_messages.refresh_gauges()
+            logger.info(
+                "[MESSAGES] Store ready; sources: %s",
+                ", ".join(jobs_messages.enabled_sources()) or "none (IMESSAGE_ENABLED is off)",
+            )
+        except Exception as e:
+            logger.error("[MESSAGES] Store init failed, messages OFF: %s at %s", exc_brief(e), exc_where(e))
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
         # prune old files, then pick up jobs a restart interrupted. Separate
@@ -1757,6 +1776,39 @@ async def _startup_logic():
             replace_existing=True,
         )
         logger.info(f"[SCHEDULER] Closet temperature check every 10 min ({shared.profile.closet_temp_sensor})")
+
+    # Messages on the Light Phone: poll each source (iMessage via BlueBubbles),
+    # prune the store nightly. Only once the store came up at startup.
+    from orchestrator import messages_store
+
+    if _cfg.messages_enabled and messages_store.is_ready():
+        from orchestrator import jobs_messages
+
+        if jobs_messages.enabled_sources():
+            scheduler.add_job(
+                jobs_messages.poll_messages,
+                trigger="interval",
+                seconds=_cfg.messages_poll_seconds,
+                id="messages_poll",
+                name="Poll message sources",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        scheduler.add_job(
+            jobs_messages.prune_messages,
+            trigger="cron",
+            hour=3,
+            minute=30,
+            id="messages_prune",
+            name="Prune the message store",
+            replace_existing=True,
+        )
+        logger.info(
+            "[SCHEDULER] Messages: poll every %ds (%s), prune daily 03:30",
+            _cfg.messages_poll_seconds,
+            ", ".join(jobs_messages.enabled_sources()) or "no source",
+        )
 
 
 def _cleanup_audio_files(max_age_hours: int = 1) -> None:

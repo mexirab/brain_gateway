@@ -175,7 +175,8 @@ async def register_device(request: Request):
             "chat": True,
             "shortcuts": bool(shortcuts),
             "reminders": True,
-            "messaging": False,
+            "messaging": _messaging_on(),
+            "sources": _message_sources(),
             # Off when they could never work: no calendar, or no STT / TTS configured.
             "today": settings.light_today_enabled and _calendar_configured(),
             "voice": settings.light_voice_enabled and _voice_configured(),
@@ -186,6 +187,27 @@ async def register_device(request: Request):
     if outcome["push_error"]:
         answer["push_error"] = outcome["push_error"]
     return JSONResponse(answer)
+
+
+def _messaging_on() -> bool:
+    from orchestrator import jobs_messages
+
+    return jobs_messages.available()
+
+
+def _message_sources() -> List[str]:
+    from orchestrator import jobs_messages
+
+    return jobs_messages.enabled_sources() if jobs_messages.available() else []
+
+
+async def _messages_unread() -> Optional[int]:
+    """Unread messages in unmuted threads, or None when messaging is off."""
+    from orchestrator import messages_store
+
+    if not _messaging_on():
+        return None
+    return await asyncio.to_thread(messages_store.unread_total)
 
 
 def _calendar_configured() -> bool:
@@ -276,6 +298,7 @@ async def status(request: Request):
             "brain": await _brain_state(),
             "pending": len(cards),
             "replies": light_chat.pending_replies(_device(request)),
+            "messages_unread": await _messages_unread(),
         }
     )
 
@@ -299,6 +322,7 @@ async def sync(request: Request, ack: str = ""):
             "cards": [_card(i) for i in items],
             "chat_replies": replies,
             "banner": _banner(items, len(replies)),
+            "messages_unread": await _messages_unread(),
         }
     )
 
