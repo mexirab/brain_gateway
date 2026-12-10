@@ -4,6 +4,33 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone "Shopping" tool routes (2026-12-09)
+
+Branch `feat/light-shopping`.
+
+### Why
+The Light Phone's Jess tool reaches the shopping list only through chat, which needs Helios (usually asleep, ~2 min to wake). A single-purpose Shopping tool (jess-light, its own Toolbox entry) ticks items off in the shop instantly, with no LLM in the path. Workout and Pantry tools follow the same pattern.
+
+### Added
+- **`/light/v1/shopping/*`** (`orchestrator/routes_light_shopping.py`): list (open items newest first, then items ticked in the last 12 h, `truncated` past 200), add (deduped against an open same-name item, `client_msg_id` replay), check / uncheck, delete, clear ticked items of one list. Every route needs an approved device. Caps for phone adds: 150 open items a list, 20 lists, 2000 rows; adds are serialized. A database error answers 503 `server_error`. Shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
+- **`orchestrator/light_replay.py`**: bounded RAM replay cache for non-idempotent Light writes, keyed (scope, device, client_msg_id).
+- **`state_store.shopping_counts()`**: table total and open items per list.
+- **`features.shopping: true`** in `POST /light/v1/device`.
+- **`bgw_light_tool_actions_total{tool,action,result}`**, pre-seeded (`monitoring/README.md` → Light Phone bridge).
+
+### Changed
+- **`light_push.MAX_DEVICES` 5 → 8**: each Light tool pairs as its own device.
+- **`scripts/light_pair.py`** says "the tool", not "the Jess tool": run it once per tool.
+- **`docs/LIGHT_PHONE.md`**: Tools section, one pairing run per tool, rotation and lost-phone steps cover every tool device, known limit: tool devices mask `LightPhoneSilent` and get the whole `/light/v1` surface.
+
+### Upgrade actions
+None on Jupiter: merging rebuilds the orchestrator, and Caddy already forwards `/light/v1/*`. Then pair the Shopping tool: `docs/LIGHT_PHONE.md` → Setup on Jupiter, step 7 (one run per tool).
+
+### Files
+`orchestrator/routes_light_shopping.py` (new), `orchestrator/light_replay.py` (new), `orchestrator/tests/test_routes_light_shopping.py` (new), `orchestrator/routes_light.py`, `orchestrator/orchestrator.py`, `orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/state_store.py`, `scripts/light_pair.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
 ## [Unreleased] — Alert when the Light Phone bridge turns itself off (2026-12-09)
 
 Branch `fix/light-bridge-off-alert` (PR #236), built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).

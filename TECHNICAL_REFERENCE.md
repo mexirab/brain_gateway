@@ -706,7 +706,7 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 
 | Method + path | Body | Answer |
 |---------------|------|--------|
-| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false, today, voice, show_text}}` (`today` needs a calendar source, `voice` needs `STT_URL` + a TTS backend; `show_text` = `LIGHT_SHOW_TEXT`). Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (5); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
+| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false, today, voice, show_text, shopping: true}}` (`today` needs a calendar source, `voice` needs `STT_URL` + a TTS backend; `show_text` = `LIGHT_SHOW_TEXT`). Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (8: each Light tool is its own device); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
 | `DELETE /light/v1/device` | — | `{ok}`: an approved phone unpairs itself; 409 `not_registered` / `not_approved` (a pending row stays until the owner removes it) |
 | `DELETE /light/v1/device/push` | — | `{ok}` (stop wake-ups) |
 | `GET /light/v1/status` | — | `{ok, brain: "awake"\|"asleep", pending, replies}` |
@@ -727,6 +727,16 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 | `GET /light/v1/voice/jobs/{id}/audio/{n}` | — | The segment (`audio/wav`, `Cache-Control: no-store`); 404 `not_ready` |
 | `GET /light/v1/ha/shortcuts` | — | `{ok, items: [{id, label}]}` |
 | `POST /light/v1/ha/shortcuts/{id}/run` | — | `{ok, message}`; 404 `unknown_shortcut` / `unknown_entity`, 403 `refused` (+ the `ha_guard` message), 502 `ha_error`, 503 `ha_not_configured` |
+
+**Shopping tool** (`routes_light_shopping.py`; the jess-light "Shopping" tool, its own device). Same auth, and every route needs an approved device. No LLM. The same `shopping_list` rows as `/api/shopping` and the `shopping_list` tool. Item = `{id, item, amount, checked, checked_at}`. A database error is 503 `server_error`.
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `GET /light/v1/shopping?list=grocery` | — | `{ok, list, lists: [{name, open}], items: [item], truncated}`. Items: open ones newest first, then the ones ticked in the last 12 h, newest first, ≤ 200 (`truncated` when cut). Lists: grocery first, then by name, plus the one asked for. 400 `bad_list` (over 50 chars, a control character or a bidi override; blank = grocery) |
+| `POST /light/v1/shopping/items` | `{item ≤ 200, list?, client_msg_id?}` | `{ok, item, duplicate}`: an open item with the same name (ignoring case) is answered instead of a new row. A retried `client_msg_id` gets the first answer (`light_replay`, 1 h, RAM). 409 `list_full` (+`max_items`: 150 open on the list, or 2000 rows in the table, ticked ones included) / `too_many_lists` (+`max_lists`: 20); 400 `bad_item` / `bad_list` / `bad_client_msg_id` / `bad_body` |
+| `POST /light/v1/shopping/items/{id}/check` · `/uncheck` | — | `{ok, id, checked}`; 404 `not_found`, 400 `bad_id` |
+| `DELETE /light/v1/shopping/items/{id}` | — | `{ok, id}`; 404 `not_found`, 400 `bad_id` |
+| `POST /light/v1/shopping/clear-checked` | `{list?}` (no body = grocery) | `{ok, cleared}`: that list's ticked items only; 400 `bad_body` for a body that isn't a JSON object |
 
 **Owner routes** (`/api/light/*`, API_TOKEN, 404 from the edge; `scripts/light_pair.py` drives them):
 
