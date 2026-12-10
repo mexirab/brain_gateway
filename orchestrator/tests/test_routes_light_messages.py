@@ -135,6 +135,14 @@ class TestGate:
         r = phone.get("/api/messages/status", headers={"Authorization": f"Bearer {API}"})
         assert r.status_code == 404  # the edge reaches /light/v1 only
 
+    def test_admin_status_survives_a_broken_store(self, app, monkeypatch):
+        def broken():
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(messages_store, "counts", broken)
+        r = TestClient(app).get("/api/messages/status", headers={"Authorization": f"Bearer {API}"})
+        assert r.status_code == 200 and r.json()["store_error"] == "OperationalError"
+
     def test_admin_status(self, app):
         _seed(3)
         r = TestClient(app).get("/api/messages/status", headers={"Authorization": f"Bearer {API}"})

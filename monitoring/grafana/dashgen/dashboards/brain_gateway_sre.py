@@ -1623,14 +1623,23 @@ def build() -> dict:
         ),
         stat(
             "Since Last Prune",
-            "time() - bgw_messages_last_prune_timestamp_seconds",
+            "time() - (bgw_messages_last_prune_timestamp_seconds > 0)",
             unit="s",
             graph_mode="none",
             thresholds=[(None, "green"), (93600, "red")],
             description="Prune runs at start and 03:30; over 26 h → MessagesPruneStale (messages outliving MESSAGES_KEEP_DAYS).",
         ),
     ]
-    row, y = grid_row(messages_stats, y, heights=[5, 5, 5, 5])
+    messages_stats.append(
+        stat(
+            "Config Problems",
+            "max(bgw_messages_config_problems)",
+            graph_mode="none",
+            thresholds=[(None, "green"), (1, "red")],
+            description="Messages asked for but not running: a refused setting, a store that didn't open, or Light off (MessagesConfigInvalid).",
+        )
+    )
+    row, y = grid_row(messages_stats, y, heights=[5, 5, 5, 5, 5])
     panels.extend(row)
     messages_graphs = [
         timeseries(
@@ -1674,7 +1683,21 @@ def build() -> dict:
             ),
         ),
     ]
-    row, y = grid_row(messages_graphs, y, heights=[8, 8, 8, 8])
+    messages_graphs.append(
+        timeseries(
+            "Skipped / Contact Lookups (1d)",
+            [
+                ("sum by (reason) (increase(bgw_messages_skipped_total[1d])) > 0", "skipped {{reason}}"),
+                ("sum by (result) (increase(bgw_messages_contact_lookups_total[1d])) > 0", "lookups {{result}}"),
+            ],
+            unit="none",
+            description=(
+                "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' "
+                "answers changed. lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers)."
+            ),
+        )
+    )
+    row, y = grid_row(messages_graphs, y, heights=[8, 8, 8, 8, 8])
     panels.extend(row)
 
     # ------------------------------------------------- Research Helper (look_it_up)

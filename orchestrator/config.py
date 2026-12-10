@@ -1121,7 +1121,8 @@ class Settings(BaseSettings):
         def refuse(flag: str, why: str) -> None:
             log.error(f"[CONFIG] {flag.upper()}=true but {why}; {flag.split('_')[0]} OFF.")
             object.__setattr__(self, flag, False)
-            object.__setattr__(self, "messages_config_problems", self.messages_config_problems + 1)
+            if self.messages_enabled or flag == "messages_enabled":  # only a problem if messages were asked for
+                object.__setattr__(self, "messages_config_problems", self.messages_config_problems + 1)
 
         db_path = self.messages_db_path
         if self.messages_enabled and (

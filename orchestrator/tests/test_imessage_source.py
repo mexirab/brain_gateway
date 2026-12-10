@@ -224,6 +224,50 @@ class TestPoll:
             await _poll()
         assert len(fake.queries) == 2 and store.cursor_updated_at("imessage") == before
 
+    @pytest.mark.parametrize("rowid", [5, 0, 500])
+    async def test_rows_outside_the_window_are_refused(self, bb_on, rowid):
+        """A BlueBubbles that ignored `where` must not pour old history in or move the cursor."""
+        store.set_cursor("imessage", "100")
+        with respx.mock() as router:
+            router.post(f"{BB}/api/v1/message/query").mock(return_value=_ok([_msg(rowid)]))
+            with pytest.raises(im.BlueBubblesError) as err:
+                await _poll()
+        assert err.value.code == "bad_response" and store.get_cursor("imessage") == "100"
+        assert store.counts() == {}
+
+    async def test_exists_after_not_past_is_refused(self, bb_on):
+        store.set_cursor("imessage", "100")
+        answers = iter([_ok([]), _ok([_msg(3)])])  # empty window, then an "after" row that isn't after
+        with respx.mock() as router:
+            router.post(f"{BB}/api/v1/message/query").mock(side_effect=lambda r: next(answers))
+            with pytest.raises(im.BlueBubblesError):
+                await _poll()
+        assert store.get_cursor("imessage") == "100"
+
+    async def test_rename_sweep_skipped_after_the_deadline(self, bb_on):
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(1)])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()  # names the thread's address once (a miss)
+            im._names.clear()
+            im._last_rename_sweep = -1e9
+            await _poll(deadline=time.monotonic() - 1)
+        assert len(fake.contact_queries) == 1
+
+    @pytest.mark.parametrize(
+        ("a", "b", "same"),
+        [
+            ("+46 8 555 1234", "(468) 555-1234", False),
+            ("+1 (555) 123-0000", "555-123-0000", True),
+            ("15551230000", "+15551230000", True),
+            ("+4915125550123", "+1 512 555 0123", False),
+            ("Dana@Example.com", "dana@example.com", True),
+        ],
+    )
+    def test_number_matching(self, a, b, same):
+        assert (im._norm(a) == im._norm(b)) is same
+
     async def test_rowids_missing_is_loud(self, bb_on):
         store.set_cursor("imessage", "0")
         row = _msg(1)
@@ -400,14 +444,14 @@ class TestHealth:
         status = jobs_messages.sources_status()["imessage"]
         assert status["up"] is False and status["error"] == "unreachable"
         assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 0
-        assert sum("not reachable (unreachable)" in r.getMessage() for r in caplog.records) == 1
+        assert sum("not answering (unreachable)" in r.getMessage() for r in caplog.records) == 1
         fake = FakeBB([_msg(1)])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
             await jobs_messages.poll_messages()
         assert jobs_messages.sources_status()["imessage"]["up"] is True
         assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 1
-        assert any("reachable again" in r.getMessage() for r in caplog.records)
+        assert any("answering again" in r.getMessage() for r in caplog.records)
         logged = "\n".join(r.getMessage() for r in caplog.records)
         assert PASSWORD not in logged and "hello" not in logged and "+1555" not in logged
 
@@ -436,15 +480,36 @@ class TestHealth:
         monkeypatch.setattr(settings, "imessage_enabled", False)
         assert jobs_messages.available() is False and jobs_messages.enabled_sources() == []
 
-    def test_preseed(self, bb_on, monkeypatch):
+    def test_preseed_when_polling(self, bb_on, monkeypatch):
         store.set_cursor("imessage", "5")
         monkeypatch.setattr(settings, "messages_config_problems", 2)
-        jobs_messages.preseed_metrics()
+        jobs_messages.preseed_metrics(polling=True)
         assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 0
         assert metric_value(jobs_messages.MESSAGES_LAST_OK, source="imessage") == pytest.approx(time.time(), abs=60)
         assert metric_value(jobs_messages.MESSAGES_CONFIG_PROBLEMS) == 2
+        assert metric_value(jobs_messages.MESSAGES_LAST_PRUNE) == pytest.approx(time.time(), abs=60)
         sample = [s for m in jobs_messages.MESSAGES_SENT_TOTAL.collect() for s in m.samples]
         assert any(s.labels == {"source": "imessage", "result": "send_failed"} for s in sample)
+
+    def test_no_source_series_unless_polling(self, bb_on):
+        """Store failed / Light off: MessagesConfigInvalid names it, not a
+        MessagesSourceDown that would blame the Mac."""
+        jobs_messages.MESSAGES_SOURCE_UP.labels(source="imessage").set(1)
+        jobs_messages.preseed_metrics(polling=False)
+        assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 1
+
+    def test_prune_gauge_zero_without_a_store(self, monkeypatch):
+        """MessagesPruneStale ignores 0; a fresh process with no store must read 0."""
+        store.reset_for_tests()
+        jobs_messages.MESSAGES_LAST_PRUNE.set(0)
+        jobs_messages.preseed_metrics(polling=False)
+        assert metric_value(jobs_messages.MESSAGES_LAST_PRUNE) == 0
+
+    async def test_confirmed_replies_counted(self, bb_on):
+        before = metric_value(jobs_messages.MESSAGES_SENT_TOTAL, source="imessage", result="confirmed")
+        jobs_messages._count("imessage", {"matched": 2})
+        after = metric_value(jobs_messages.MESSAGES_SENT_TOTAL, source="imessage", result="confirmed")
+        assert after - before == 2
 
     async def test_prune_job_and_gauges(self, bb_on):
         item = {"thread_ref": DM, "thread_name": "x", "is_group": False, "msg_id": "m1"}

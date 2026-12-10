@@ -20,7 +20,7 @@ Triage by the local brain, digests and message banners are planned (slice 3). Un
   - What it doesn't: anyone who can read `data/app/messages/` (root or uid 1000 on Jupiter, the orchestrator itself) can decrypt. The key doesn't rotate.
 - **Opaque ids:** a thread's id is a keyed hash (HMAC, key derived from `messages.key`) of its chat id. A plain hash of `iMessage;-;+1…` could be reversed by trying every phone number; this one can't without the key. So no phone number can be recovered from a URL, a metric or a log line.
 - **Outside text:** names and messages come from other people. Control and bidi-override characters are stripped on the way in, so a name can't disguise itself as another.
-- **Short-lived:** message text older than `MESSAGES_KEEP_DAYS` (default 14) is deleted at every start and nightly at 03:30, and the WAL file is truncated after it; a thread with no message for 90 days goes too. `MessagesPruneStale` fires if that stops happening.
+- **Short-lived:** message text older than `MESSAGES_KEEP_DAYS` (default 14) is deleted at every start and nightly at 03:30, and the WAL file is truncated after it; a thread with no message for 90 days goes too. This runs whenever a store is on disk, even with messages or the Light bridge switched off. `MessagesPruneStale` fires if it stops happening.
 - **Never backed up:** `scripts/backup_state.py` skips `data/app/messages/` (the store must sit in a directory named `messages`; config refuses any other path). The store is a cache: the full history stays on the iPhone and the Mac.
 - **Losing the key:** a new key is made and the old rows are wiped (their ids and ciphertext belong to the old key); the next poll backfills. To start over, remove `data/app/messages/` as a whole and restart. Never delete the key alone.
 - **Not stored at all:** attachments (shown as `[attachment]`), tapbacks, group events (renamed, added, left).
@@ -44,9 +44,9 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
    - log in automatically after a restart (Users & Groups);
    - never sleep (Energy: prevent automatic sleeping; start up automatically after a power failure);
    - a fixed address: a DHCP reservation on the router, or better, its **tailnet address** (100.x) if the Mac is on Tailscale: BlueBubbles is plain http, so on the LAN its password and every message cross the network in clear text, while the tailnet encrypts them. Check that the orchestrator container reaches it first (`docker exec brain-orchestrator python -c "import urllib.request as u; u.urlopen('http://<100.x>:1234/api/v1/ping', timeout=5)"` should fail with `HTTP Error 401`: reached, no password sent; a timeout means the container can't reach it).
-5. **Check from Jupiter** (the password stays in your shell, never in a file you share):
+5. **Check from Jupiter**, once the password is in `.env` (step 1 below); this reads it from there, so it never lands in your shell history or `ps`:
    ```
-   curl -s "http://<mac IP>:1234/api/v1/ping?guid=$BLUEBUBBLES_PASSWORD"
+   curl -s -G --data-urlencode "guid@<(grep '^BLUEBUBBLES_PASSWORD=' .env | cut -d= -f2- | tr -d '\n')" http://<mac IP>:1234/api/v1/ping
    ```
    It should answer `{"status":200,"message":"Ping received!","data":"pong"}`.
 
@@ -75,7 +75,8 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
 ## How it works
 
 - **Poll** (`jobs_messages.poll_messages`, every `MESSAGES_POLL_SECONDS`): BlueBubbles always sorts its answers by date, while only chat.db's row id grows with arrival. So Jupiter asks for complete row-id windows (`ROWID > a AND ROWID <= a + 100`) and moves its cursor to the highest row id stored. A message that arrives late with an old date (a Mac catching up on a backlog) is never skipped, and a gap of deleted messages is stepped over.
-  - Each window is stored and the cursor saved before the next one. A run stops starting windows at its deadline (80 % of the interval), so a slow Mac or a backlog catches up over several polls without losing what was done.
+  - Each window is stored and the cursor saved before the next one. A run starts no new window after its soft deadline (60 % of its budget; the hard limit is 80 % of the interval), so a slow Mac or a backlog catches up over several polls without losing what was done.
+  - Jupiter refuses an answer with rows outside the window it asked for (`bad_response`): a BlueBubbles that ignored the filter would otherwise pour old history into the store.
   - Photos and other attachments show as `[attachment]`; nothing is downloaded.
 - **Why polling, not BlueBubbles webhooks:** its webhooks carry no signature, so an inbound endpoint would take anyone on the network at their word. Polling needs no port on Jupiter.
 - **Names:** from the Mac's Contacts (BlueBubbles' contact lookup), cached for a day. A number not in Contacts shows as the number; a contact added later renames the thread within a day.
@@ -98,7 +99,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 | A macOS update resets Full Disk Access / Automation | Polls fail or sends fail | `MessagesSourceDown` (polls, often `http_5xx`), `MessagesSendFailing` (sends). Re-grant the permissions |
 | BlueBubbles loses the Contacts permission | Threads show numbers instead of names | One WARNING `[MESSAGES] iMessage contact lookup failed`; `bgw_messages_contact_lookups_total{result="error"}` |
 | The BlueBubbles password changed | Every poll answers 401 | `MessagesSourceDown`, reason `bad_password`: update `BLUEBUBBLES_PASSWORD` and recreate |
-| A setting refused, or the store won't open | Messages off | `MessagesConfigInvalid`; `[CONFIG]` / `[MESSAGES]` ERROR names it |
+| A setting refused, the store won't open, or the Light bridge is off | Messages off | `MessagesConfigInvalid`; `[CONFIG]` / `[MESSAGES]` ERROR names it |
 | The Mac's IP changed | Polls fail (`unreachable`) | `MessagesSourceDown`; give the Mac a DHCP reservation or use its tailnet address |
 | SMS (green bubbles) | Reach the Mac only while the iPhone is on and forwards texts to it | — |
 
@@ -112,3 +113,8 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **Plain http on the LAN** unless `BLUEBUBBLES_URL` is the Mac's tailnet address: BlueBubbles has one password for its whole API (read and send), and it crosses the network every 30 s.
 - **A lost phone** with its LIGHT_TOKEN can read 14 days of messages (2FA codes forwarded to the Mac included) and send as you until it's removed: `scripts/light_pair.py --remove <id8>` first (docs/LIGHT_PHONE.md → Rotating the token / losing the phone).
 - **Edits and unsends** made after a message was stored aren't picked up (the store keeps what arrived first).
+- **AppleScript escaping** of a reply's text is BlueBubbles' own; Jupiter only removes control characters. Only an approved phone can send.
+
+## Turning it off
+
+Set `MESSAGES_ENABLED=false` and recreate the orchestrator. The store stays on disk and keeps being pruned (a startup WARNING says so) until you remove it: `docker compose stop orchestrator`, `rm -r data/app/messages/`, `docker compose up -d orchestrator`. Removing the directory is also how to wipe everything Jess holds of your conversations.

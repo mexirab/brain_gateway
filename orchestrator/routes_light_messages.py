@@ -303,20 +303,28 @@ async def _mark_failed(message_id: str) -> None:
 
 @admin_router.get("/status")
 async def status():
+    """Owner diagnostics: works even when the store doesn't (``store_error``)."""
+    from orchestrator.log_config import exc_brief
+
     if not settings.messages_enabled:
-        return JSONResponse({"ok": True, "enabled": False})
+        return JSONResponse({"ok": True, "enabled": False, "store_ready": messages_store.is_ready()})
     ready = messages_store.is_ready()
-    return JSONResponse(
-        {
-            "ok": True,
-            "enabled": True,
-            "store_ready": ready,
-            "sources": jobs_messages.sources_status(),
-            "counts": await asyncio.to_thread(messages_store.counts) if ready else {},
-            "unread": await asyncio.to_thread(messages_store.unread_total) if ready else 0,
-            "keep_days": settings.messages_keep_days,
-        }
-    )
+    answer: Dict[str, Any] = {
+        "ok": True,
+        "enabled": True,
+        "store_ready": ready,
+        "config_problems": settings.messages_config_problems,
+        "light_enabled": settings.light_enabled,
+        "sources": jobs_messages.sources_status(),
+        "keep_days": settings.messages_keep_days,
+    }
+    if ready:
+        try:
+            answer["counts"] = await asyncio.to_thread(messages_store.counts)
+            answer["unread"] = await asyncio.to_thread(messages_store.unread_total)
+        except Exception as e:  # noqa: BLE001 — the page the runbooks point at must answer
+            answer["store_error"] = exc_brief(e)
+    return JSONResponse(answer)
 
 
 def reset_for_tests() -> None:

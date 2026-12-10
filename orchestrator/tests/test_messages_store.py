@@ -316,6 +316,12 @@ class TestReplies:
 
 
 class TestOutsideText:
+    def test_invisible_characters_stripped_but_joiners_kept(self, msg_store):
+        msg_store.ingest("imessage", [_item(1, name="M\u200bom\ufeff", text="a\u2028b \U0001f468\u200d\U0001f469")])
+        thread = store.list_threads()["items"][0]
+        assert thread["name"] == "Mom"
+        assert store.thread_messages(thread["id"])["items"][0]["text"] == "a\nb \U0001f468\u200d\U0001f469"
+
     def test_unsafe_characters_stripped(self, msg_store):
         msg_store.ingest(
             "imessage",
@@ -449,9 +455,19 @@ class TestConfig:
     def test_store_must_sit_in_a_messages_dir(self, path, ok):
         assert _settings({"MESSAGES_ENABLED": "true", "MESSAGES_DB_PATH": path}).messages_enabled is ok
 
+    def test_imessage_refusal_not_a_problem_while_messages_are_off(self):
+        env = {"IMESSAGE_ENABLED": "true", "BLUEBUBBLES_URL": "http://8.8.8.8:1", "BLUEBUBBLES_PASSWORD": BB_PASSWORD}
+        s = _settings(env)
+        assert s.imessage_enabled is False and s.messages_config_problems == 0
+
     @pytest.mark.parametrize("password", ["has+plus/and=equals0123", "with space 0123456789", "pct%41encoded0123456"])
     def test_password_needs_no_url_encoding(self, password):
-        env = {"IMESSAGE_ENABLED": "true", "BLUEBUBBLES_URL": "http://10.0.0.50:1234", "BLUEBUBBLES_PASSWORD": password}
+        env = {
+            "MESSAGES_ENABLED": "true",
+            "IMESSAGE_ENABLED": "true",
+            "BLUEBUBBLES_URL": "http://10.0.0.50:1234",
+            "BLUEBUBBLES_PASSWORD": password,
+        }
         s = _settings(env)
         assert s.imessage_enabled is False and s.messages_config_problems == 1
 

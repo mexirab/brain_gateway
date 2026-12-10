@@ -232,15 +232,21 @@ def to_items(messages: Iterable[Any]) -> List[Dict[str, Any]]:
 
 
 def _norm(address: str) -> str:
-    """A comparable form: an email lowercased; a phone number as all its
-    digits, a leading NANP ``1`` on an 11-digit number dropped."""
+    """A comparable form: an email lowercased; a North American number as its
+    10 digits (``+1``, ``1`` + 10 or a bare 10); any other ``+`` number as
+    ``+`` and all its digits, so ``+46 8 555 1234`` never equals a contact's
+    ``(468) 555-1234``."""
     address = address.strip().lower()
     if "@" in address:
         return address
     digits = re.sub(r"\D", "", address)
+    if not digits:
+        return address
+    if address.startswith("+"):
+        return digits[1:] if digits.startswith("1") and len(digits) == 11 else "+" + digits
     if len(digits) == 11 and digits.startswith("1"):
-        digits = digits[1:]
-    return digits or address
+        return digits[1:]
+    return digits
 
 
 def _contact_name(contact: Dict[str, Any]) -> Optional[str]:
@@ -370,12 +376,21 @@ async def _window(client: httpx.AsyncClient, lo: int, hi: int) -> List[Dict[str,
             "args": {"startRowId": lo, "endRowId": hi},
         }
     ]
-    return await _page(client, {"with": WITH, "where": where, "sort": "ASC", "limit": PAGE})
+    rows = await _page(client, {"with": WITH, "where": where, "sort": "ASC", "limit": PAGE})
+    # Never trust the server to keep to the window: a BlueBubbles that ignored
+    # `where` would hand back years-old history (and, filtered out, look like
+    # an endless gap to step over). Rows outside it: refused, loudly.
+    if any((r := _rowid(m)) is None or not lo < r <= hi for m in rows):
+        raise BlueBubblesError("bad_response")
+    return rows
 
 
 async def _exists_after(client: httpx.AsyncClient, rowid: int) -> bool:
     where = [{"statement": "message.ROWID > :startRowId", "args": {"startRowId": rowid}}]
-    return bool(await _page(client, {"where": where, "limit": 1}))
+    rows = await _page(client, {"where": where, "limit": 1})
+    if any((r := _rowid(m)) is None or r <= rowid for m in rows):
+        raise BlueBubblesError("bad_response")  # `where` ignored: don't step anywhere
+    return bool(rows)
 
 
 async def _store(client: httpx.AsyncClient, rows: List[Dict[str, Any]]) -> Dict[str, int]:
@@ -432,7 +447,7 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
                 out["fetched"] += len(rows)
                 for k in ("new", "incoming", "matched"):
                     out[k] += result.get(k, 0)
-                lo = _max_rowid(rows) or lo
+                lo = max(lo, _max_rowid(rows) or lo)
                 size = PAGE
             elif await _exists_after(client, hi):
                 lo, size = hi, min(size * 4, MAX_WINDOW)  # a gap (deleted messages): step over it
@@ -443,7 +458,9 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
     finally:
         if lo != saved:  # a window was stored, then the next one failed
             await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))
-    out["named"] = await _name_old_threads(client)
+    # The rename sweep only with time to spare: a slow contact lookup must not
+    # turn a run that stored everything into a poll_timeout.
+    out["named"] = await _name_old_threads(client) if time.monotonic() < soft_deadline else 0
     return out
 
 

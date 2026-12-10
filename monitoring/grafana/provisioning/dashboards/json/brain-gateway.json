@@ -10645,7 +10645,7 @@
       "description": "Last poll worked (UP) or failed / not run yet (DOWN). No data = messages are off.",
       "gridPos": {
         "h": 5,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 300
       },
@@ -10717,8 +10717,8 @@
       "description": "MessagesSourceDown fires after 30 min (also when the poller stops).",
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
         "y": 300
       },
       "id": 139
@@ -10781,8 +10781,8 @@
       "description": "Threads and messages in the store; refreshed at start and after the nightly prune.",
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 8,
         "y": 300
       },
       "id": 140
@@ -10801,7 +10801,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "time() - bgw_messages_last_prune_timestamp_seconds",
+          "expr": "time() - (bgw_messages_last_prune_timestamp_seconds > 0)",
           "legendFormat": "__auto",
           "range": false,
           "instant": true,
@@ -10849,11 +10849,79 @@
       "description": "Prune runs at start and 03:30; over 26 h \u2192 MessagesPruneStale (messages outliving MESSAGES_KEEP_DAYS).",
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 12,
         "y": 300
       },
       "id": 141
+    },
+    {
+      "type": "stat",
+      "title": "Config Problems",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "max(bgw_messages_config_problems)",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Messages asked for but not running: a refused setting, a store that didn't open, or Light off (MessagesConfigInvalid).",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 300
+      },
+      "id": 142
     },
     {
       "type": "timeseries",
@@ -10935,11 +11003,11 @@
       "description": "timeout/unreachable: Mac asleep or its IP changed. bad_password: BLUEBUBBLES_PASSWORD changed. http_5xx: macOS reset Full Disk Access. bad_response: BlueBubbles' API changed. poll_timeout: a backlog (it catches up window by window). error: Jupiter side, see the [MESSAGES] ERROR line.",
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 305
       },
-      "id": 142
+      "id": 143
     },
     {
       "type": "timeseries",
@@ -11033,11 +11101,11 @@
       "description": "One run's budget is 80 % of MESSAGES_POLL_SECONDS (24 s at the default 30 s).",
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
         "y": 305
       },
-      "id": 143
+      "id": 144
     },
     {
       "type": "timeseries",
@@ -11119,11 +11187,11 @@
       "description": "in = from others; out = sent by the owner from the iPhone or Mac (Light replies: next panel).",
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 8,
         "y": 305
       },
-      "id": 144
+      "id": 145
     },
     {
       "type": "timeseries",
@@ -11205,11 +11273,109 @@
       "description": "sent = out. timeout/transport_error/http_5xx/bad_response = may have gone out (left 'sending' until the poll sees it). busy/rate_limited = refused by the phone's limits.",
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 12,
         "y": 305
       },
-      "id": 145
+      "id": 146
+    },
+    {
+      "type": "timeseries",
+      "title": "Skipped / Contact Lookups (1d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(bgw_messages_skipped_total[1d])) > 0",
+          "legendFormat": "skipped {{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_messages_contact_lookups_total[1d])) > 0",
+          "legendFormat": "lookups {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' answers changed. lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers).",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 305
+      },
+      "id": 147
     },
     {
       "type": "row",
@@ -11222,7 +11388,7 @@
         "x": 0,
         "y": 313
       },
-      "id": 146
+      "id": 148
     },
     {
       "type": "timeseries",
@@ -11307,7 +11473,7 @@
         "x": 0,
         "y": 314
       },
-      "id": 147
+      "id": 149
     },
     {
       "type": "timeseries",
@@ -11405,7 +11571,7 @@
         "x": 8,
         "y": 314
       },
-      "id": 148
+      "id": 150
     },
     {
       "type": "timeseries",
@@ -11490,7 +11656,7 @@
         "x": 16,
         "y": 314
       },
-      "id": 149
+      "id": 151
     },
     {
       "type": "row",
@@ -11503,7 +11669,7 @@
         "x": 0,
         "y": 322
       },
-      "id": 150
+      "id": 152
     },
     {
       "type": "timeseries",
@@ -11589,7 +11755,7 @@
         "x": 0,
         "y": 323
       },
-      "id": 151
+      "id": 153
     },
     {
       "type": "timeseries",
@@ -11687,7 +11853,7 @@
         "x": 12,
         "y": 323
       },
-      "id": 152
+      "id": 154
     },
     {
       "type": "row",
@@ -11700,7 +11866,7 @@
         "x": 0,
         "y": 331
       },
-      "id": 153
+      "id": 155
     },
     {
       "type": "timeseries",
@@ -11786,7 +11952,7 @@
         "x": 0,
         "y": 332
       },
-      "id": 154
+      "id": 156
     },
     {
       "type": "timeseries",
@@ -11884,7 +12050,7 @@
         "x": 12,
         "y": 332
       },
-      "id": 155
+      "id": 157
     },
     {
       "type": "row",
@@ -11897,7 +12063,7 @@
         "x": 0,
         "y": 340
       },
-      "id": 156
+      "id": 158
     },
     {
       "type": "timeseries",
@@ -11983,7 +12149,7 @@
         "x": 0,
         "y": 341
       },
-      "id": 157
+      "id": 159
     },
     {
       "type": "timeseries",
@@ -12081,7 +12247,7 @@
         "x": 8,
         "y": 341
       },
-      "id": 158
+      "id": 160
     },
     {
       "type": "timeseries",
@@ -12167,7 +12333,7 @@
         "x": 16,
         "y": 341
       },
-      "id": 159
+      "id": 161
     },
     {
       "type": "row",
@@ -12180,7 +12346,7 @@
         "x": 0,
         "y": 349
       },
-      "id": 160
+      "id": 162
     },
     {
       "type": "timeseries",
@@ -12266,7 +12432,7 @@
         "x": 0,
         "y": 350
       },
-      "id": 161
+      "id": 163
     },
     {
       "type": "timeseries",
@@ -12363,7 +12529,7 @@
         "x": 4,
         "y": 350
       },
-      "id": 162
+      "id": 164
     },
     {
       "type": "timeseries",
@@ -12472,7 +12638,7 @@
         "x": 8,
         "y": 350
       },
-      "id": 163
+      "id": 165
     },
     {
       "type": "timeseries",
@@ -12557,7 +12723,7 @@
         "x": 12,
         "y": 350
       },
-      "id": 164
+      "id": 166
     },
     {
       "type": "stat",
@@ -12639,7 +12805,7 @@
         "x": 16,
         "y": 350
       },
-      "id": 165
+      "id": 167
     },
     {
       "type": "timeseries",
@@ -12737,7 +12903,7 @@
         "x": 0,
         "y": 358
       },
-      "id": 166
+      "id": 168
     },
     {
       "type": "timeseries",
@@ -12823,7 +12989,7 @@
         "x": 8,
         "y": 358
       },
-      "id": 167
+      "id": 169
     },
     {
       "type": "stat",
@@ -12891,7 +13057,7 @@
         "x": 16,
         "y": 358
       },
-      "id": 168
+      "id": 170
     },
     {
       "type": "row",
@@ -12904,7 +13070,7 @@
         "x": 0,
         "y": 366
       },
-      "id": 169
+      "id": 171
     },
     {
       "type": "timeseries",
@@ -13002,7 +13168,7 @@
         "x": 0,
         "y": 367
       },
-      "id": 170
+      "id": 172
     },
     {
       "type": "timeseries",
@@ -13087,7 +13253,7 @@
         "x": 8,
         "y": 367
       },
-      "id": 171
+      "id": 173
     },
     {
       "type": "timeseries",
@@ -13173,7 +13339,7 @@
         "x": 16,
         "y": 367
       },
-      "id": 172
+      "id": 174
     },
     {
       "type": "timeseries",
@@ -13271,7 +13437,7 @@
         "x": 0,
         "y": 375
       },
-      "id": 173
+      "id": 175
     },
     {
       "type": "timeseries",
@@ -13357,7 +13523,7 @@
         "x": 8,
         "y": 375
       },
-      "id": 174
+      "id": 176
     },
     {
       "type": "timeseries",
@@ -13455,7 +13621,7 @@
         "x": 16,
         "y": 375
       },
-      "id": 175
+      "id": 177
     },
     {
       "type": "timeseries",
@@ -13541,7 +13707,7 @@
         "x": 0,
         "y": 383
       },
-      "id": 176
+      "id": 178
     },
     {
       "type": "timeseries",
@@ -13627,7 +13793,7 @@
         "x": 12,
         "y": 383
       },
-      "id": 177
+      "id": 179
     },
     {
       "type": "timeseries",
@@ -13725,7 +13891,7 @@
         "x": 0,
         "y": 391
       },
-      "id": 178
+      "id": 180
     },
     {
       "type": "timeseries",
@@ -13835,7 +14001,7 @@
         "x": 12,
         "y": 391
       },
-      "id": 179
+      "id": 181
     },
     {
       "type": "row",
@@ -13848,7 +14014,7 @@
         "x": 0,
         "y": 399
       },
-      "id": 180
+      "id": 182
     },
     {
       "type": "timeseries",
@@ -13933,7 +14099,7 @@
         "x": 0,
         "y": 400
       },
-      "id": 181
+      "id": 183
     },
     {
       "type": "timeseries",
@@ -14019,7 +14185,7 @@
         "x": 8,
         "y": 400
       },
-      "id": 182
+      "id": 184
     },
     {
       "type": "timeseries",
@@ -14105,7 +14271,7 @@
         "x": 16,
         "y": 400
       },
-      "id": 183
+      "id": 185
     },
     {
       "type": "row",
@@ -14118,7 +14284,7 @@
         "x": 0,
         "y": 408
       },
-      "id": 184
+      "id": 186
     },
     {
       "type": "stat",
@@ -14186,7 +14352,7 @@
         "x": 0,
         "y": 409
       },
-      "id": 185
+      "id": 187
     },
     {
       "type": "stat",
@@ -14254,7 +14420,7 @@
         "x": 6,
         "y": 409
       },
-      "id": 186
+      "id": 188
     },
     {
       "type": "timeseries",
@@ -14340,7 +14506,7 @@
         "x": 12,
         "y": 409
       },
-      "id": 187
+      "id": 189
     },
     {
       "type": "stat",
@@ -14408,7 +14574,7 @@
         "x": 18,
         "y": 409
       },
-      "id": 188
+      "id": 190
     },
     {
       "type": "row",
@@ -14421,7 +14587,7 @@
         "x": 0,
         "y": 417
       },
-      "id": 189
+      "id": 191
     },
     {
       "type": "stat",
@@ -14489,7 +14655,7 @@
         "x": 0,
         "y": 418
       },
-      "id": 190
+      "id": 192
     },
     {
       "type": "timeseries",
@@ -14575,7 +14741,7 @@
         "x": 8,
         "y": 418
       },
-      "id": 191
+      "id": 193
     },
     {
       "type": "timeseries",
@@ -14661,7 +14827,7 @@
         "x": 16,
         "y": 418
       },
-      "id": 192
+      "id": 194
     },
     {
       "type": "row",
@@ -14674,7 +14840,7 @@
         "x": 0,
         "y": 426
       },
-      "id": 193
+      "id": 195
     },
     {
       "type": "stat",
@@ -14746,7 +14912,7 @@
         "x": 0,
         "y": 427
       },
-      "id": 194
+      "id": 196
     },
     {
       "type": "timeseries",
@@ -14832,7 +14998,7 @@
         "x": 8,
         "y": 427
       },
-      "id": 195
+      "id": 197
     },
     {
       "type": "timeseries",
@@ -14918,7 +15084,7 @@
         "x": 16,
         "y": 427
       },
-      "id": 196
+      "id": 198
     },
     {
       "type": "logs",
@@ -14959,7 +15125,7 @@
         "x": 0,
         "y": 435
       },
-      "id": 197
+      "id": 199
     },
     {
       "type": "row",
@@ -14972,7 +15138,7 @@
         "x": 0,
         "y": 443
       },
-      "id": 198
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -15058,7 +15224,7 @@
         "x": 0,
         "y": 444
       },
-      "id": 199
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -15168,7 +15334,7 @@
         "x": 4,
         "y": 444
       },
-      "id": 200
+      "id": 202
     },
     {
       "type": "timeseries",
@@ -15266,7 +15432,7 @@
         "x": 8,
         "y": 444
       },
-      "id": 201
+      "id": 203
     },
     {
       "type": "logs",
@@ -15307,7 +15473,7 @@
         "x": 12,
         "y": 444
       },
-      "id": 202
+      "id": 204
     },
     {
       "type": "timeseries",
@@ -15393,7 +15559,7 @@
         "x": 16,
         "y": 444
       },
-      "id": 203
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -15479,7 +15645,7 @@
         "x": 20,
         "y": 444
       },
-      "id": 204
+      "id": 206
     },
     {
       "type": "timeseries",
@@ -15577,7 +15743,7 @@
         "x": 0,
         "y": 452
       },
-      "id": 205
+      "id": 207
     },
     {
       "type": "timeseries",
@@ -15687,7 +15853,7 @@
         "x": 8,
         "y": 452
       },
-      "id": 206
+      "id": 208
     },
     {
       "type": "stat",
@@ -15759,7 +15925,7 @@
         "x": 16,
         "y": 452
       },
-      "id": 207
+      "id": 209
     },
     {
       "type": "row",
@@ -15772,7 +15938,7 @@
         "x": 0,
         "y": 460
       },
-      "id": 208
+      "id": 210
     },
     {
       "type": "stat",
@@ -15835,7 +16001,7 @@
         "x": 0,
         "y": 461
       },
-      "id": 209
+      "id": 211
     },
     {
       "type": "timeseries",
@@ -15921,7 +16087,7 @@
         "x": 8,
         "y": 461
       },
-      "id": 210
+      "id": 212
     },
     {
       "type": "stat",
@@ -15984,7 +16150,7 @@
         "x": 16,
         "y": 461
       },
-      "id": 211
+      "id": 213
     },
     {
       "type": "timeseries",
@@ -16074,7 +16240,7 @@
         "x": 0,
         "y": 469
       },
-      "id": 212
+      "id": 214
     },
     {
       "type": "stat",
@@ -16142,7 +16308,7 @@
         "x": 6,
         "y": 469
       },
-      "id": 213
+      "id": 215
     },
     {
       "type": "stat",
@@ -16210,7 +16376,7 @@
         "x": 12,
         "y": 469
       },
-      "id": 214
+      "id": 216
     },
     {
       "type": "stat",
@@ -16278,7 +16444,7 @@
         "x": 18,
         "y": 469
       },
-      "id": 215
+      "id": 217
     },
     {
       "type": "stat",
@@ -16346,7 +16512,7 @@
         "x": 0,
         "y": 477
       },
-      "id": 216
+      "id": 218
     },
     {
       "type": "timeseries",
@@ -16432,7 +16598,7 @@
         "x": 8,
         "y": 477
       },
-      "id": 217
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -16542,7 +16708,7 @@
         "x": 16,
         "y": 477
       },
-      "id": 218
+      "id": 220
     },
     {
       "type": "stat",
@@ -16606,7 +16772,7 @@
         "x": 0,
         "y": 485
       },
-      "id": 219
+      "id": 221
     },
     {
       "type": "stat",
@@ -16678,7 +16844,7 @@
         "x": 6,
         "y": 485
       },
-      "id": 220
+      "id": 222
     },
     {
       "type": "timeseries",
@@ -16764,7 +16930,7 @@
         "x": 12,
         "y": 485
       },
-      "id": 221
+      "id": 223
     },
     {
       "type": "timeseries",
@@ -16850,7 +17016,7 @@
         "x": 18,
         "y": 485
       },
-      "id": 222
+      "id": 224
     },
     {
       "type": "row",
@@ -16863,7 +17029,7 @@
         "x": 0,
         "y": 493
       },
-      "id": 223
+      "id": 225
     },
     {
       "type": "stat",
@@ -16927,7 +17093,7 @@
         "x": 0,
         "y": 494
       },
-      "id": 224
+      "id": 226
     },
     {
       "type": "stat",
@@ -17001,7 +17167,7 @@
         "x": 4,
         "y": 494
       },
-      "id": 225
+      "id": 227
     },
     {
       "type": "stat",
@@ -17079,7 +17245,7 @@
         "x": 8,
         "y": 494
       },
-      "id": 226
+      "id": 228
     },
     {
       "type": "stat",
@@ -17161,7 +17327,7 @@
         "x": 12,
         "y": 494
       },
-      "id": 227
+      "id": 229
     },
     {
       "type": "timeseries",
@@ -17247,7 +17413,7 @@
         "x": 16,
         "y": 494
       },
-      "id": 228
+      "id": 230
     },
     {
       "type": "row",
@@ -17260,7 +17426,7 @@
         "x": 0,
         "y": 500
       },
-      "id": 229
+      "id": 231
     },
     {
       "type": "logs",
@@ -17301,7 +17467,7 @@
         "x": 0,
         "y": 501
       },
-      "id": 230
+      "id": 232
     },
     {
       "type": "logs",
@@ -17342,7 +17508,7 @@
         "x": 12,
         "y": 501
       },
-      "id": 231
+      "id": 233
     }
   ]
 }

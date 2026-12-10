@@ -269,17 +269,17 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 ### Light Phone Messages (`jobs_messages.py`, `docs/MESSAGES.md`; off unless `MESSAGES_ENABLED`)
 | Metric | Type | Labels | Purpose |
 |--------|------|--------|---------|
-| `bgw_messages_source_up` | Gauge | source | 1 = last poll worked; 0 = failing or not run since start (`MessagesSourceDown`) |
+| `bgw_messages_source_up` | Gauge | source | 1 = last poll worked; 0 = failing or not run since start (`MessagesSourceDown`). Absent while the poller doesn't run (see `config_problems`) |
 | `bgw_messages_last_ok_timestamp_seconds` | Gauge | source | Last good poll (seeded from the store's cursor); catches a stalled poller |
 | `bgw_messages_poll_errors_total` | Counter | source, reason | `timeout\|unreachable\|transport_error\|bad_password\|throttled\|http_3xx\|http_4xx\|http_5xx\|bad_response\|poll_timeout\|error` |
 | `bgw_messages_poll_duration_seconds` | Histogram | source | One poll; budget 80 % of `MESSAGES_POLL_SECONDS` |
 | `bgw_messages_ingested_total` | Counter | source, direction | `in` (others) / `out` (owner, from the iPhone or Mac) |
 | `bgw_messages_skipped_total` | Counter | source, reason | `tapback\|event\|empty\|malformed`: a jump = BlueBubbles' answers changed |
-| `bgw_messages_sent_total` | Counter | source, result | Light replies; pre-seeded (`MessagesSendFailing`) |
+| `bgw_messages_sent_total` | Counter | source, result | Light replies (`sent`, `confirmed` = its copy came back, failure codes); pre-seeded (`MessagesSendFailing`) |
 | `bgw_messages_contact_lookups_total` | Counter | source, result | `error` = BlueBubbles lost Contacts: threads show numbers |
 | `bgw_messages_stored` | Gauge | source, kind | Threads / messages (at start and after each prune) |
-| `bgw_messages_last_prune_timestamp_seconds` | Gauge | | Retention ran (`MessagesPruneStale` after 26 h) |
-| `bgw_messages_config_problems` | Gauge | | Refused settings or a store that didn't open (`MessagesConfigInvalid`) |
+| `bgw_messages_last_prune_timestamp_seconds` | Gauge | | Retention ran (`MessagesPruneStale` after 26 h); 0 = no store open |
+| `bgw_messages_config_problems` | Gauge | | Refused settings, a store that didn't open, or Light off (`MessagesConfigInvalid`) |
 
 ### Infrastructure
 | Metric | Type | Labels | Purpose |
@@ -351,7 +351,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 ### "Messages not reaching the Light Phone"
 1. Status: `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(grep '^API_TOKEN=' .env | cut -d= -f2-)") localhost:8888/api/messages/status` → `sources.imessage.{up,last_ok_at,error}`, counts, unread. `enabled: false` = `MESSAGES_ENABLED` off; `store_ready: false` = the store didn't open (`bgw_messages_config_problems`)
 2. Reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`; Loki `{container="brain-orchestrator"} |= "[MESSAGES]"` (one WARNING when a source goes down, one INFO when back; a Jupiter-side bug is one ERROR with file:line)
-3. iMessage = BlueBubbles on the Mac mini: `unreachable`/`timeout` → Mac asleep, BlueBubbles stopped, or its IP changed (needs a DHCP reservation); `bad_password` → `BLUEBUBBLES_PASSWORD`; `http_5xx` → macOS reset Full Disk Access / Automation; `bad_response` → BlueBubbles' API changed; `poll_timeout` → a backlog, it catches up window by window
+3. iMessage = BlueBubbles on the Mac mini: `unreachable`/`timeout` → Mac asleep, BlueBubbles stopped, or its IP changed (needs a DHCP reservation); `bad_password` → `BLUEBUBBLES_PASSWORD`; `http_5xx` → macOS reset Full Disk Access / Automation; `bad_response` → BlueBubbles' API changed; `poll_timeout` → a BlueBubbles call slower than the run budget (slow Mac)
 4. Polls fine but nothing new / replies `failed`: Messages signed out on the Mac (`MessagesSendFailing`). Names show numbers: `bgw_messages_contact_lookups_total{result="error"}` (Contacts permission)
 5. Never read or print message content while diagnosing; the store is encrypted and `data/app/messages/` is not to be copied. Broken store: `bash scripts/orchestrator_state_perms.sh`, else remove `data/app/messages/` as a whole (a cache; never the key alone) and `docker compose up -d --force-recreate orchestrator`
 

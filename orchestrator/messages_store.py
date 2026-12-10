@@ -188,6 +188,12 @@ def _write_key(path: str, key: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        with contextlib.suppress(OSError):  # make the rename itself durable
+            dir_fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -257,12 +263,17 @@ def msg_key(source: str, source_msg_id: str) -> str:
 
 # C0 controls but newline and tab, DEL, C1 controls, and the bidi overrides /
 # isolates that can make one name look like another.
-_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+_UNSAFE = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b\u2060-\u2064\ufeff]"
+)
+_LINE_SEPARATORS = re.compile("[\u2028\u2029]")
 
 
 def clean_text(value: Optional[str]) -> str:
-    """Outside text as stored and shown: unsafe characters removed."""
-    return _UNSAFE.sub("", value or "")
+    """Outside text as stored and shown: unsafe and invisible characters
+    removed (zero-width joiners stay: emoji and some scripts need them), line /
+    paragraph separators made newlines."""
+    return _UNSAFE.sub("", _LINE_SEPARATORS.sub("\n", value or ""))
 
 
 def _clip(value: Optional[str], limit: int) -> str:
@@ -385,7 +396,8 @@ def get_cursor(source: str) -> Optional[str]:
 
 
 def cursor_updated_at(source: str) -> Optional[float]:
-    """When a poll of ``source`` last saved its cursor (its last good poll), or None."""
+    """When a poll of ``source`` last saved its cursor (the last poll that
+    stored something; a caught-up poll doesn't write), or None."""
     with _db() as conn:
         row = conn.execute("SELECT updated_at FROM msg_cursors WHERE source = ?", (source,)).fetchone()
     return float(row["updated_at"]) if row else None
