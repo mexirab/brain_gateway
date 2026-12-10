@@ -1356,6 +1356,16 @@ def clear_checked_items(list_name: Optional[str] = None) -> int:
         return cursor.rowcount
 
 
+def shopping_counts() -> Dict[str, Any]:
+    """Rows in the whole table (open + ticked) and each list's open count, for growth caps."""
+    with get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM shopping_list").fetchone()[0]
+        rows = conn.execute(
+            "SELECT list_name, SUM(CASE WHEN checked = 0 THEN 1 ELSE 0 END) FROM shopping_list GROUP BY list_name"
+        ).fetchall()
+    return {"total": total, "open_by_list": {r[0]: r[1] or 0 for r in rows}}
+
+
 # ---------------------------------------------------------------------------
 # Chat Conversations
 # ---------------------------------------------------------------------------

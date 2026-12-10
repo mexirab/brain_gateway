@@ -26,6 +26,7 @@ from orchestrator import (
 )
 from orchestrator.config import settings
 from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL
+from orchestrator.tests._helpers import metric_value
 
 API = "test-api-token-0123456789-abcdefghij"  # nosec B105 — test-only constants
 LIGHT = "light-token-0123456789-abcdefghijklmnop"  # nosec B105
@@ -82,7 +83,7 @@ def paired(client):
 
 
 def _count(action: str, result: str) -> float:
-    return LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=action, result=result)._value.get()
+    return metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="shopping", action=action, result=result)
 
 
 # ===========================================================================
@@ -138,7 +139,13 @@ class TestList:
     def test_empty_grocery_list(self, paired):
         r = paired.get("/light/v1/shopping", headers=_headers())
         assert r.status_code == 200
-        assert r.json() == {"ok": True, "list": "grocery", "lists": [{"name": "grocery", "open": 0}], "items": []}
+        assert r.json() == {
+            "ok": True,
+            "list": "grocery",
+            "lists": [{"name": "grocery", "open": 0}],
+            "items": [],
+            "truncated": False,
+        }
 
     def test_open_first_newest_first_then_recently_ticked(self, paired, monkeypatch):
         eggs = state_store.add_shopping_item("Eggs", "grocery", amount="1 dozen")
@@ -171,19 +178,83 @@ class TestList:
         ]
         assert {i["item"] for i in body["items"]} == {"Nails", "Screws"}
 
-    @pytest.mark.parametrize("name", ["x" * 51, "a\x07b", "\x00", " "])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            pytest.param("x" * 51, id="too-long"),
+            pytest.param("a\x07b", id="bell"),
+            pytest.param("\x00", id="nul"),
+            pytest.param("a\u202eb", id="bidi-override"),
+            pytest.param("a\x85b\x9b", id="c1-control"),
+        ],
+    )
     def test_bad_list_name(self, paired, name):
         r = paired.get("/light/v1/shopping", params={"list": name}, headers=_headers())
-        if name == " ":  # blank means the default list
-            assert r.status_code == 200 and r.json()["list"] == "grocery"
-        else:
-            assert r.status_code == 400 and r.json()["error"] == "bad_list"
+        assert r.status_code == 400 and r.json()["error"] == "bad_list"
+        assert _count("list", "bad_request") >= 1
 
-    def test_answer_is_capped(self, paired, monkeypatch):
+    @pytest.mark.parametrize("name", ["", " ", "\t"])
+    def test_blank_list_name_is_grocery(self, paired, name):
+        r = paired.get("/light/v1/shopping", params={"list": name}, headers=_headers())
+        assert r.status_code == 200 and r.json()["list"] == "grocery"
+
+    def test_list_name_whitespace_is_collapsed(self, paired):
+        state_store.add_shopping_item("Nails", "hard ware")
+        body = paired.get("/light/v1/shopping", params={"list": "  hard   ware "}, headers=_headers()).json()
+        assert body["list"] == "hard ware" and [i["item"] for i in body["items"]] == ["Nails"]
+
+    def test_answer_is_capped_and_says_so(self, paired, monkeypatch):
         monkeypatch.setattr(routes_light_shopping, "MAX_ITEMS", 3)
-        for i in range(5):
+        for i in range(2):
             state_store.add_shopping_item(f"item {i}", "grocery")
-        assert len(paired.get("/light/v1/shopping", headers=_headers()).json()["items"]) == 3
+        assert paired.get("/light/v1/shopping", headers=_headers()).json()["truncated"] is False
+        for i in range(2, 5):
+            state_store.add_shopping_item(f"item {i}", "grocery")
+        body = paired.get("/light/v1/shopping", headers=_headers()).json()
+        assert len(body["items"]) == 3 and body["truncated"] is True
+
+    def test_ticked_rows_newest_first_and_12h_edge(self, paired):
+        now = datetime.now()
+        rows = {}
+        for name, hours in (("a", 1), ("b", 3), ("c", 11.9), ("d", 12.1)):
+            rows[name] = state_store.add_shopping_item(name, "grocery")
+            state_store.check_shopping_item(rows[name]["id"], True)
+            with state_store.get_db() as conn:
+                conn.execute(
+                    "UPDATE shopping_list SET checked_at = ? WHERE id = ?",
+                    ((now - timedelta(hours=hours)).isoformat(), rows[name]["id"]),
+                )
+        body = paired.get("/light/v1/shopping", headers=_headers()).json()
+        assert [i["item"] for i in body["items"]] == ["a", "b", "c"]
+
+    def test_timezone_aware_checked_at_is_hidden_not_a_500(self, paired):
+        row = state_store.add_shopping_item("Eggs", "grocery")
+        state_store.add_shopping_item("Milk", "grocery")
+        with state_store.get_db() as conn:
+            conn.execute(
+                "UPDATE shopping_list SET checked = 1, checked_at = ? WHERE id = ?",
+                ("2026-12-09T18:30:00+00:00", row["id"]),
+            )
+        r = paired.get("/light/v1/shopping", headers=_headers())
+        assert r.status_code == 200 and [i["item"] for i in r.json()["items"]] == ["Milk"]
+
+    def test_lists_keep_the_current_list_and_sort_stably(self, paired, monkeypatch):
+        monkeypatch.setattr(routes_light_shopping, "MAX_LISTS", 2)
+        for name in ("costco", "Costco", "zoo"):
+            state_store.add_shopping_item("x", name)
+        body = paired.get("/light/v1/shopping", params={"list": "zoo"}, headers=_headers()).json()
+        # grocery + the first by name (case ties broken by the name itself), then the one on screen.
+        assert [n["name"] for n in body["lists"]] == ["grocery", "Costco", "zoo"]
+
+    def test_lists_never_offer_a_name_the_phone_couldnt_ask_for(self, paired):
+        state_store.add_shopping_item("x", "ok list")
+        with state_store.get_db() as conn:
+            conn.execute(
+                "INSERT INTO shopping_list (item, list_name, added_at) VALUES ('y', ?, '2026-12-09T10:00:00')",
+                ("bad\u202elist",),
+            )
+        names = [n["name"] for n in paired.get("/light/v1/shopping", headers=_headers()).json()["lists"]]
+        assert names == ["grocery", "ok list"]
 
 
 # ===========================================================================
@@ -237,6 +308,7 @@ class TestAdd:
             pytest.param({"item": 5}, "bad_item", id="number"),
             pytest.param({"item": "x" * 201}, "bad_item", id="too-long"),
             pytest.param({"item": "eggs", "list": "a\x1bb"}, "bad_list", id="list-control-char"),
+            pytest.param({"item": "\x07\x00"}, "bad_item", id="only-controls"),
             pytest.param({"item": "eggs", "list": 3}, "bad_list", id="list-number"),
             pytest.param({"item": "eggs", "client_msg_id": "short"}, "bad_client_msg_id", id="id-short"),
             pytest.param({"item": "eggs", "client_msg_id": "has space 123"}, "bad_client_msg_id", id="id-space"),
@@ -247,18 +319,65 @@ class TestAdd:
         assert r.status_code == 400 and r.json()["error"] == error
         assert state_store.get_shopping_list(None, include_checked=True) == []
 
+    def test_control_characters_dropped_from_items(self, paired):
+        r = paired.post(
+            "/light/v1/shopping/items", headers=_headers(), json={"item": "Eg\x07gs\x1b 👨\u200d👩\u200d👧"}
+        )
+        assert r.json()["item"]["item"] == "Eggs 👨\u200d👩\u200d👧"  # the emoji keeps its joiners
+
     def test_not_json_object(self, paired):
         r = paired.post("/light/v1/shopping/items", headers=_headers(), json=["eggs"])
         assert r.status_code == 400 and r.json()["error"] == "bad_body"
 
     def test_full_list_refused(self, paired, monkeypatch):
         monkeypatch.setattr(routes_light_shopping, "MAX_OPEN_ITEMS", 2)
+        before = _count("add", "list_full")
         for name in ("a", "b"):
             assert paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": name}).status_code == 200
         r = paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": "c"})
         assert r.status_code == 409 and r.json() == {"ok": False, "error": "list_full", "max_items": 2}
+        assert _count("add", "list_full") == before + 1
         # An item already on the full list is still answered as a duplicate.
         assert paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": "A"}).json()["duplicate"]
+
+    def test_ticking_doesnt_get_round_the_table_cap(self, paired, monkeypatch):
+        monkeypatch.setattr(routes_light_shopping, "MAX_ROWS", 3)
+        for name in ("a", "b", "c"):
+            row = paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": name}).json()["item"]
+            paired.post(f"/light/v1/shopping/items/{row['id']}/check", headers=_headers())
+        r = paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": "d", "list": "other"})
+        assert r.status_code == 409 and r.json()["error"] == "list_full"
+        # Clearing the ticked ones makes room again.
+        paired.post("/light/v1/shopping/clear-checked", headers=_headers())
+        assert paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": "d"}).status_code == 200
+
+    def test_new_lists_are_capped(self, paired, monkeypatch):
+        monkeypatch.setattr(routes_light_shopping, "MAX_LISTS", 2)
+        state_store.add_shopping_item("x", "grocery")
+        state_store.add_shopping_item("y", "hardware")
+        before = _count("add", "too_many_lists")
+        r = paired.post("/light/v1/shopping/items", headers=_headers(), json={"item": "z", "list": "garden"})
+        assert r.status_code == 409 and r.json() == {"ok": False, "error": "too_many_lists", "max_lists": 2}
+        assert _count("add", "too_many_lists") == before + 1
+        # Existing lists still take items.
+        assert (
+            paired.post(
+                "/light/v1/shopping/items", headers=_headers(), json={"item": "z", "list": "hardware"}
+            ).status_code
+            == 200
+        )
+
+    def test_a_refused_add_is_not_replayed(self, paired, monkeypatch):
+        monkeypatch.setattr(routes_light_shopping, "MAX_OPEN_ITEMS", 1)
+        first = state_store.add_shopping_item("a", "grocery")
+        body = {"item": "b", "client_msg_id": "retry-after-full"}
+        assert paired.post("/light/v1/shopping/items", headers=_headers(), json=body).status_code == 409
+        state_store.check_shopping_item(first["id"], True)
+        r = paired.post("/light/v1/shopping/items", headers=_headers(), json=body)
+        assert r.status_code == 200 and r.json()["item"]["item"] == "b"
+        before = _count("add", "replay")
+        assert paired.post("/light/v1/shopping/items", headers=_headers(), json=body).json() == r.json()
+        assert _count("add", "replay") == before + 1
 
 
 class TestTickRemoveClear:
@@ -303,6 +422,25 @@ class TestTickRemoveClear:
         left = state_store.get_shopping_list(None, include_checked=True)
         assert sorted(i["item"] for i in left) == ["Milk", "Nails"]
 
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(b'{"list": "hardw', id="truncated-json"),
+            pytest.param(b"[]", id="array"),
+            pytest.param(b'"hardware"', id="string"),
+        ],
+    )
+    def test_clear_with_a_garbled_body_clears_nothing(self, paired, content):
+        a = state_store.add_shopping_item("Eggs", "grocery")
+        state_store.check_shopping_item(a["id"], True)
+        r = paired.post(
+            "/light/v1/shopping/clear-checked",
+            headers={**_headers(), "Content-Type": "application/json"},
+            content=content,
+        )
+        assert r.status_code == 400 and r.json()["error"] == "bad_body"
+        assert len(state_store.get_shopping_list("grocery", include_checked=True)) == 1
+
     def test_clear_with_no_body_is_the_grocery_list(self, paired):
         a = state_store.add_shopping_item("Eggs", "grocery")
         state_store.check_shopping_item(a["id"], True)
@@ -331,6 +469,63 @@ def test_item_text_never_logged(paired, caplog):
     assert "[LIGHT] Shopping add from 0f8e7d6c" in text
 
 
+@pytest.mark.parametrize(
+    "method,path,kwargs",
+    [
+        pytest.param("get", "/light/v1/shopping", {}, id="list"),
+        pytest.param("post", "/light/v1/shopping/items", {"json": {"item": "eggs"}}, id="add"),
+        pytest.param("post", "/light/v1/shopping/items/1/check", {}, id="check"),
+        pytest.param("delete", "/light/v1/shopping/items/1", {}, id="remove"),
+        pytest.param("post", "/light/v1/shopping/clear-checked", {}, id="clear"),
+    ],
+)
+def test_database_errors_are_503_and_counted_never_logged_with_text(paired, monkeypatch, caplog, method, path, kwargs):
+    import sqlite3
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked: " + SECRET_ITEM)
+
+    for name in (
+        "get_shopping_list",
+        "shopping_counts",
+        "check_shopping_item",
+        "remove_shopping_item",
+        "clear_checked_items",
+    ):
+        monkeypatch.setattr(state_store, name, boom)
+    action = path.rsplit("/", 1)[-1] if path.endswith("check") else {"get": "list", "delete": "remove"}.get(method)
+    action = action or ("add" if path.endswith("items") else "clear")
+    before = _count(action, "error")
+    caplog.set_level(logging.DEBUG)
+    r = getattr(paired, method)(path, headers=_headers(), **kwargs)
+    assert r.status_code == 503 and r.json() == {"ok": False, "error": "server_error"}
+    assert _count(action, "error") == before + 1
+    assert "OperationalError" in caplog.text and "Zyrtec" not in caplog.text
+
+
+def test_shopping_counts(tmp_db):
+    state_store.add_shopping_item("a", "grocery")
+    b = state_store.add_shopping_item("b", "grocery")
+    c = state_store.add_shopping_item("c", "hardware")
+    state_store.check_shopping_item(b["id"], True)
+    state_store.check_shopping_item(c["id"], True)
+    assert state_store.shopping_counts() == {"total": 3, "open_by_list": {"grocery": 1, "hardware": 0}}
+
+
+def test_replay_scopes_devices_and_ttl(monkeypatch):
+    light_replay.reset_for_tests()
+    clock = [1000.0]
+    monkeypatch.setattr(light_replay.time, "monotonic", lambda: clock[0])
+    light_replay.put("a", DEVICE, "id-000001", {"n": 1})
+    assert light_replay.get("a", DEVICE, "id-000001") == {"n": 1}
+    assert light_replay.get("b", DEVICE, "id-000001") is None  # another route's ids
+    assert light_replay.get("a", OTHER_DEVICE, "id-000001") is None  # another phone
+    assert light_replay.get("a", DEVICE, None) is None
+    clock[0] += light_replay.TTL_S + 1
+    assert light_replay.get("a", DEVICE, "id-000001") is None
+    light_replay.reset_for_tests()
+
+
 def test_replay_cache_is_bounded(monkeypatch):
     monkeypatch.setattr(light_replay, "MAX_ENTRIES", 3)
     light_replay.reset_for_tests()
@@ -349,6 +544,7 @@ CONTRACT_LIST = {
         {"id": 2, "item": "Eggs", "amount": "1 dozen", "checked": False, "checked_at": None},
         {"id": 1, "item": "Milk", "amount": None, "checked": True, "checked_at": "2026-12-09T18:30:00"},
     ],
+    "truncated": False,
 }
 
 
@@ -364,7 +560,7 @@ def test_contract_list_shape(paired):
             ((datetime.now() - timedelta(hours=1)).replace(microsecond=0).isoformat(), milk["id"]),
         )
     body = paired.get("/light/v1/shopping", headers=_headers()).json()
-    assert set(body) == set(CONTRACT_LIST)
+    assert set(body) == set(CONTRACT_LIST) and body["truncated"] is False
     assert body["lists"] == CONTRACT_LIST["lists"]
     for got, want in zip(body["items"], CONTRACT_LIST["items"], strict=True):
         assert set(got) == set(want)

@@ -1,9 +1,10 @@
-"""Replay cache for the Light Phone tools' writes.
+"""Replay cache for the Light Phone tools' writes that aren't idempotent.
 
-A phone on a flaky connection retries a POST whose answer it never got. Each
-write route takes an optional ``client_msg_id`` (``[A-Za-z0-9-]{8,64}``) and
-answers a retry from here instead of doing the write twice: (device,
-client_msg_id) → the first answer, for ``TTL_S``. RAM only (a restart forgets,
+A phone on a flaky connection retries a POST whose answer it never got. A
+write that would do something twice (an add) takes an optional
+``client_msg_id`` (``[A-Za-z0-9-]{8,64}``) and answers a retry from here
+instead: (scope, device, client_msg_id) → the first answer, for ``TTL_S``.
+The scope keeps two routes' ids apart; the device keeps phones apart. RAM only (a restart forgets,
 like the reminder cache in ``routes_light``); at most ``MAX_ENTRIES``, oldest
 dropped first, so a token holder inventing ids can't grow it without bound.
 """
