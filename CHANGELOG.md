@@ -4,6 +4,25 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Find my Light Phone: "Jess, ring my phone" (2026-12-10)
+
+Branch `feat/light-ring`.
+
+### Why
+The Light Phone III has no Find My, and the Light SDK gives tools neither push nor a location API. The phone does check in with Jupiter every ~15 minutes, and SDK alerts can wake it and ring at alarm volume, so Jupiter can hold a ring request for the Jess app to pick up.
+
+### Added
+- **`orchestrator/light_ring.py`**: one household ring request in the `app_state` KV (survives a deploy), open 3 hours, replaced by a new one; sent to the Jess app only (device names without ` - <Tool>`); "sent" and "rang" kept apart, so an app too old to ring is reported as such; status with the estimate from the Jess app's last check-in.
+- **`GET /light/v1/sync`** carries `ring: {id, expires_at}` while a request is open; **`POST /light/v1/ring/ringing`** (the app scheduled the alert) and **`POST /light/v1/ring/found`** (FOUND IT; a stale id answers `stale: true`). **`features.ring: true`** in `POST /light/v1/device`.
+- **`GET/POST /api/light/ring`** (owner, API_TOKEN): ring / stop / status, for a dashboard button.
+- **`find_phone` tool** (ring / status / stop): a voice tool, hidden unless the Light bridge serves. `ring` is gated in `tool_intent` (new family `phone`: phrases only), so outside text can't make the phone ring.
+- **`bgw_light_ring_events_total{event}`**, pre-seeded (requested, sent, rang, found, rang_stale, found_stale, stopped, replaced, expired, no_phone, error).
+
+### Upgrade actions
+None on Jupiter: merging rebuilds the orchestrator. The phone needs the Jess app version with Find my phone (jess-light) to ring; an older app gets the request and Jess reports that it never rang.
+
+### Files
+`orchestrator/light_ring.py` (new), `orchestrator/tests/test_light_ring.py` (new), `orchestrator/routes_light.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/tool_intent.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_tool_intent_gate.py`, `docs/LIGHT_PHONE.md`, `docs/JESS_QUICK_START.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `CLAUDE.md`, `CHANGELOG.md`.
 ## [Unreleased] — Light Phone Messages, slice 1: message store + iMessage via BlueBubbles (2026-12-09)
 
 Branch `feat/light-messages-imessage`. Default off (`MESSAGES_ENABLED`, `IMESSAGE_ENABLED`). The phone's Messages screen ships separately (jess-light 1.3).

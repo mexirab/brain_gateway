@@ -2092,6 +2092,7 @@ TOOL_INTENT_TOOLS = (
     "log_set",
     "make_media",
     "make_music",
+    "find_phone",
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
@@ -2373,7 +2374,7 @@ CODER_SESSIONS_TOTAL = Counter(
 CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
 
-# -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py, light_ring.py) --
 # Bridge on/off, both set once at startup (light_auth.start_bridge), 1 = on.
 # state: configured (LIGHT_ENABLED in .env, before any check) |
 #        effective (the bridge serves /light/v1 after the config validator,
@@ -2485,6 +2486,32 @@ LIGHT_VOICE_STAGE_SECONDS = Histogram(
 )
 for _s in ("transcribe", "think", "speak"):
     LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+# Find my phone (light_ring.py): lifecycle steps of a ring request, so sum()
+# over events means nothing. event: requested (Jess or the owner route) |
+# sent (a Jess app's /sync got it) | rang (the app confirmed the alert) |
+# found (FOUND IT) | rang_stale / found_stale (the phone answered a closed or
+# unknown id: it rang after the request ended) | stopped | replaced (a new
+# request while one was open) | expired (ran out unfound) | no_phone (refused:
+# no approved Jess app) | error (a sync's ring lookup failed)
+LIGHT_RING_EVENTS_TOTAL = Counter(
+    "bgw_light_ring_events_total",
+    "Find-my-phone ring requests for the Light Phone, by lifecycle event",
+    ["event"],
+)
+for _e in (
+    "requested",
+    "sent",
+    "rang",
+    "found",
+    "rang_stale",
+    "found_stale",
+    "stopped",
+    "replaced",
+    "expired",
+    "no_phone",
+    "error",
+):
+    LIGHT_RING_EVENTS_TOTAL.labels(event=_e)
 # The single-purpose Light Phone tools (routes_light_<tool>.py), one series per
 # tool / action / result. shopping actions: list | add | check | uncheck | remove | clear.
 # result: ok | duplicate (add: already on the list) | replay (a retried client_msg_id) |

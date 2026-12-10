@@ -287,6 +287,18 @@ Press play on the card; it pauses when Jess starts talking. **Save** opens the s
 
 ---
 
+## Find my Light Phone (optional)
+
+Needs the Light Phone bridge and a Jess app on the phone that has Find my phone (`docs/LIGHT_PHONE.md`). Works by voice, so you can ask a house speaker while the phone is lost.
+
+| Say this | What happens |
+|----------|--------------|
+| "Ring my phone" / "Find my phone" / "I lost my phone" | The phone rings loudly and vibrates for two minutes the next time it checks in with Jess, usually within 15 minutes (a phone lying still can take longer); Jess says roughly when. Tap **FOUND IT** to stop it |
+| "Where's my phone?" / "Did my phone ring?" | Whether it rang or was found, and when it last checked in. Jess can't tell where it is: the Light Phone has no location for her |
+| "Stop ringing my phone" | Cancels the ring |
+
+---
+
 ## Workouts (optional)
 
 | Say this | What happens |

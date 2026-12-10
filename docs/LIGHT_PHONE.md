@@ -207,9 +207,23 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - A retried add with the same `client_msg_id` gets the first answer.
   - Caps for adds from the phone only: 150 open items a list, 20 lists, 2000 rows in the table (ticked rows count until cleared: Clear on the phone or the dashboard). `list_full` means one of those was hit.
 
+## Find my phone
+
+LightOS gives tools no push and no location, so "find" means "ring" (`light_ring.py`, its docstring is the spec):
+1. Ask Jess "ring my phone" (house speaker, dashboard, Telegram: tool `find_phone`, a voice tool), or call `POST /api/light/ring {"action": "ring"}` (API_TOKEN, tailnet only). A dashboard button keeps the token server-side; an HA button would need API_TOKEN in HA's secrets, which opens every `/api` route.
+2. Jupiter keeps one ring request for 3 hours (a still phone's syncs were measured up to 148 min apart), in the `app_state` KV, so a deploy doesn't lose it. A new request replaces the old one.
+3. The Jess app gets it in `/sync` at its next check-in (every ~15 min, or at once when Jess is opened): **sent**. It schedules a LightOS alert and confirms with `POST /light/v1/ring/ringing`: **rang**. It sounds at alarm volume with vibration for 2 minutes, then stays on its alert screen until **FOUND IT** (`POST /light/v1/ring/found`).
+- Sent but never rang = a Jess app older than 1.2.3 (it syncs but can't ring) or a failed confirmation; Jess says so rather than claiming it rang.
+- Jess says roughly when it will ring: 15 minutes minus the time since the Jess app last checked in; "a little overdue" past 15 minutes, "may be off, flat, out of signal or asleep" past 30.
+- "Where's my phone?" (`find_phone` status, `GET /api/light/ring`) says whether it was sent, rang, was found or ran out, and when the Jess app last checked in. Nothing says where it is.
+- A request the phone already has can't be recalled: "stop" only keeps it from a phone that hasn't checked in yet.
+- Only the Jess app gets the request: single-purpose tools register as `<model> - <Tool>` and are skipped, and their calls don't count toward the estimate.
+- Ringing goes through the write-tool gate (`tool_intent`, family `phone`): after an email, web page or other outside text, Jess rings only when your own words ask ("ring my phone", "where's my phone", "I lost my phone") or you say yes to her offer.
+- **Still lost?** Remove the phone's devices and rotate the token: Rotating the token / losing the phone above.
+
 ## Monitoring
 
-Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`.
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`.
 
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
@@ -228,4 +242,5 @@ Caddy logs only to `docker logs light-edge`.
 - **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
+- **Find my phone is slow and blind.** A ring waits for the next check-in (usually ~15 min; up to 2.5 h measured on a still phone, when LightOS stretches the sync), there is no location, and a phone that is off or flat never rings. Whether the alarm sound plays on silent is up to LightOS. The "is Jess" check is the device name the phone registered, so any approved device can name itself like Jess; they're all the owner's.
 - **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.
