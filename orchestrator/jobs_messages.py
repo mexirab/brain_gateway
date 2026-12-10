@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -234,7 +235,9 @@ def preseed_metrics(polling: bool) -> None:
     never succeeds still trips MessagesPruneStale (the gauge reads 0, which the
     alert ignores, while no store is open)."""
     MESSAGES_CONFIG_PROBLEMS.set(settings.messages_config_problems)
-    if messages_store.is_ready():
+    if messages_store.is_ready() or os.path.exists(settings.messages_db_path):
+        # A store on disk that won't open still holds messages that must be
+        # pruned: stamp it so MessagesPruneStale fires after 26 h.
         MESSAGES_LAST_PRUNE.set(time.time())
     if not polling:
         return

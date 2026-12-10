@@ -841,7 +841,9 @@ async def _startup_logic():
     # (MESSAGES_KEEP_DAYS) until the owner removes data/app/messages/.
     from orchestrator import jobs_messages, messages_store
 
-    if _cfg.messages_enabled or os.path.exists(_cfg.messages_db_path):
+    if _cfg.messages_enabled or (
+        messages_store.layout_ok(_cfg.messages_db_path) and os.path.exists(_cfg.messages_db_path)
+    ):
         try:
             await asyncio.to_thread(messages_store.init)
         except Exception as e:

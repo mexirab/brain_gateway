@@ -499,8 +499,19 @@ class TestHealth:
         jobs_messages.preseed_metrics(polling=False)
         assert metric_value(jobs_messages.MESSAGES_SOURCE_UP, source="imessage") == 1
 
-    def test_prune_gauge_zero_without_a_store(self, monkeypatch):
+    def test_prune_gauge_stamped_for_a_store_that_wont_open(self, tmp_path, monkeypatch):
+        db = tmp_path / "messages" / "messages.db"
+        db.parent.mkdir()
+        db.write_bytes(b"")
+        monkeypatch.setattr(settings, "messages_db_path", str(db))
+        store.reset_for_tests()
+        jobs_messages.MESSAGES_LAST_PRUNE.set(0)
+        jobs_messages.preseed_metrics(polling=False)
+        assert metric_value(jobs_messages.MESSAGES_LAST_PRUNE) == pytest.approx(time.time(), abs=60)
+
+    def test_prune_gauge_zero_without_a_store(self, tmp_path, monkeypatch):
         """MessagesPruneStale ignores 0; a fresh process with no store must read 0."""
+        monkeypatch.setattr(settings, "messages_db_path", str(tmp_path / "messages" / "messages.db"))
         store.reset_for_tests()
         jobs_messages.MESSAGES_LAST_PRUNE.set(0)
         jobs_messages.preseed_metrics(polling=False)
@@ -576,16 +587,47 @@ class TestBacklogEdges:
         assert result["old"] == 1 and "ancient" not in _texts()
         assert store.unread_total() == 1  # "last week" arrived late: stored as read; "just now" is news
 
+    def _age_cursor(self, cursor: str, seconds: float) -> None:
+        store.set_cursor("imessage", cursor)
+        with store._db() as conn:
+            conn.execute("UPDATE msg_cursors SET updated_at = ?", (time.time() - seconds,))
+
     async def test_replaced_database_restarts_with_a_backfill(self, bb_on, caplog):
-        store.set_cursor("imessage", "5000")  # the old Mac's ROWIDs
-        fake = FakeBB([_msg(1, text="on the new Mac", date=int((time.time() + 3600) * 1000))])
+        self._age_cursor("5000", 3 * 3600)  # the old Mac's ROWIDs, moved 3 h ago
+        fake = FakeBB(
+            [
+                _msg(1, text="before the swap", date=int((time.time() - 4 * 3600) * 1000)),
+                _msg(2, text="on the new Mac", date=int((time.time() - 60) * 1000)),
+            ]
+        )
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            result = await _poll()
+        assert store.get_cursor("imessage") == "2" and result["backfill"] == 2
+        assert any("Messages database was replaced" in r.getMessage() for r in caplog.records)
+        assert store.unread_total() == 1  # what arrived since the swap stays unread
+
+    async def test_send_later_row_never_resets(self, bb_on):
+        """A scheduled message is dated in the future: it proves nothing."""
+        self._age_cursor("7", 3 * 3600)
+        fake = FakeBB([_msg(5, date=int((time.time() + 12 * 3600) * 1000)), _msg(7)])
         with respx.mock(assert_all_called=False) as router:
             fake.mount(router)
             await _poll()
-            assert store.get_cursor("imessage") is None
-            await _poll()  # first run again
-        assert store.get_cursor("imessage") == "1"
-        assert any("Messages database was replaced" in r.getMessage() for r in caplog.records)
+        assert store.get_cursor("imessage") == "7"
+
+    async def test_known_row_never_resets(self, bb_on):
+        """The newest row is one already stored: same database (a skewed clock)."""
+        store.set_cursor("imessage", "0")
+        skewed = _msg(5, date=int((time.time() - 60) * 1000))
+        fake = FakeBB([skewed, _msg(7, date=int((time.time() - 7200) * 1000))])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+            self._age_cursor("7", 3 * 3600)
+            im._last_cursor_check = -1e9
+            await _poll()
+        assert store.get_cursor("imessage") == "7"
 
     async def test_same_database_never_reset(self, bb_on):
         store.set_cursor("imessage", "7")
@@ -609,3 +651,35 @@ class TestBacklogEdges:
     def test_reply_and_echo_clean_alike(self):
         raw = "cafe\u0301 \u202eok\u200b"
         assert im.clean_outgoing(raw) == store.clean_text("café ok")
+
+
+class TestLateHistoryAndDeadlines:
+    async def test_backlog_after_an_outage_stays_unread(self, bb_on, monkeypatch):
+        """Mac down 22:00-07:00: the night's messages are news, not history."""
+        monkeypatch.setattr(settings, "imessage_backfill_hours", 0)
+        store.set_cursor("imessage", "0")
+        with store._db() as conn:
+            conn.execute("UPDATE msg_cursors SET updated_at = ?", (time.time() - 9 * 3600,))
+        night = [_msg(n, date=int((time.time() - h * 3600) * 1000)) for n, h in ((1, 8.5), (2, 4), (3, 0.5))]
+        fake = FakeBB(night)
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await _poll()
+        assert store.unread_total() == 3
+
+    def test_late_history_never_reads_an_older_unread_message(self, bb_on):
+        item = {"thread_ref": DM, "thread_name": "x", "is_group": False, "from_me": False, "sender": None}
+        now = time.time()
+        store.ingest("imessage", [{**item, "msg_id": "a", "text": "older, unread", "at": now - 60 * 3600}])
+        store.ingest("imessage", [{**item, "msg_id": "b", "text": "late", "at": now - 50 * 3600}], now - 48 * 3600)
+        assert store.unread_total() == 2
+
+    async def test_gap_recheck_survives_a_slow_mac(self, bb_on):
+        """Two slow calls use the soft deadline: the pending re-read still happens."""
+        store.set_cursor("imessage", "10")
+        fake = FakeBB([_msg(10), _msg(5000, text="past the gap")])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            for _ in range(6):
+                await _poll(deadline=time.monotonic())
+        assert "past the gap" in _texts()

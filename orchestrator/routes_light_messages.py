@@ -238,9 +238,10 @@ async def reply(tid: str, request: Request):
         else:
             # Send the text that was stored the first time, whatever this retry carries.
             stored = await asyncio.to_thread(messages_store.retry_outgoing, tid, client_msg_id)
-            if stored is None:  # another retry won the race: it is on its way
+            if stored is None:  # not retryable after all (a racing retry, or its copy just came back)
                 _release(device_id, slot)
-                return JSONResponse({"ok": True, "id": existing["id"], "status": "sending"}, status_code=202)
+                now_row = await asyncio.to_thread(messages_store.get_outgoing, tid, client_msg_id) or existing
+                return JSONResponse({"ok": True, **now_row}, status_code=200 if now_row["status"] == "sent" else 202)
             row, outgoing = {"id": existing["id"], "status": "sending"}, stored
     except BaseException:
         _release(device_id, slot)
@@ -304,8 +305,6 @@ async def _mark_failed(message_id: str) -> None:
 @admin_router.get("/status")
 async def status():
     """Owner diagnostics: works even when the store doesn't (``store_error``)."""
-    from orchestrator.log_config import exc_brief
-
     if not settings.messages_enabled:
         return JSONResponse({"ok": True, "enabled": False, "store_ready": messages_store.is_ready()})
     ready = messages_store.is_ready()

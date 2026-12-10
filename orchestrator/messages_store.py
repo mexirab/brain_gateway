@@ -72,6 +72,7 @@ STATUSES = ("received", "sending", "sent", "failed")
 THREAD_IDLE_DAYS = 90
 RECONCILE_SECONDS = 600  # a timed-out reply's echo is matched by text this long
 ECHO_SKEW_SECONDS = 120  # Jupiter's and the Mac's clocks; a reply made later than this can't be the echo
+SEND_DEADLINE_SECONDS = 60  # routes_light_messages' send deadline
 SENDING_EXPIRES_SECONDS = 900  # a reply still "sending" after this is shown as failed
 MAX_BODY_CHARS = 4000  # longer incoming messages are cut (the phone shows a screenful)
 MAX_NAME_CHARS = 80
@@ -143,21 +144,29 @@ def _db() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+def layout_ok(path: str) -> bool:
+    """The store must sit in its own directory named ``messages``: backups
+    skip that directory by name, and the store makes it 0700."""
+    return os.path.isabs(path) and os.path.basename(os.path.dirname(os.path.normpath(path))) == "messages"
+
+
 def init() -> None:
     """Create the store (0700 directory, 0600 files) and load or make its key.
 
-    A new key with rows already in the store (the key file was lost) wipes
-    them: their ids and ciphertext belong to the old key.
+    Refuses any path outside a ``messages`` directory (``layout_ok``), so it
+    can never add its tables to, or chmod, another database. A new key with
+    rows already in the store (the key file was lost) wipes them: their ids
+    and ciphertext belong to the old key.
     """
     global _ready
     from orchestrator.db import init_db
 
-    directory = os.path.dirname(_db_path()) or "."
+    if not layout_ok(_db_path()):
+        raise ValueError("MESSAGES_DB_PATH must be an absolute path inside a directory named messages")
+    directory = os.path.dirname(_db_path())
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    if os.path.basename(os.path.abspath(directory)) == "messages":
-        # Only its own directory (config refuses any other layout; belt and braces).
-        with contextlib.suppress(OSError):
-            os.chmod(directory, 0o700)
+    with contextlib.suppress(OSError):
+        os.chmod(directory, 0o700)
     init_db(_db_path(), SCHEMA_SQL, foreign_keys=True)
     for path in (_db_path(), _db_path() + "-wal", _db_path() + "-shm"):
         with contextlib.suppress(OSError):
@@ -333,7 +342,11 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                 # what the owner has read (a message from the other side may
                 # still be on its way in this same poll).
                 out["matched"] += 1
-                out["confirmed"] += 0 if was == "sent" else 1
+                status, made_at = was
+                # "confirmed" = a send that had given up (failed, or past its
+                # deadline) went out after all; one still in flight isn't.
+                if status == "failed" or (status == "sending" and now - made_at > SEND_DEADLINE_SECONDS):
+                    out["confirmed"] += 1
             else:
                 # OR IGNORE: a reply's set_sent may have taken this key since the
                 # SELECT above (another thread); then it's already stored.
@@ -357,12 +370,27 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                     continue
                 out["new"] += 1
                 out["incoming"] += 0 if from_me else 1
-                if from_me or (history_before is not None and at < history_before):
+                if from_me or (
+                    history_before is not None and at < history_before and not _unread_before(conn, tid, at)
+                ):
                     # Sent from the iPhone or the Mac (the owner has seen the
-                    # thread up to here), or history that arrived late: read.
+                    # thread up to here), or history that arrived late: read
+                    # (but never at the cost of an older message still unread).
                     conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
             conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
     return out
+
+
+def _unread_before(conn: sqlite3.Connection, tid: str, at: float) -> bool:
+    """The thread has an incoming message still unread that is older than ``at``."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM msg_messages m JOIN msg_threads t ON t.id = m.thread_id"
+            " WHERE m.thread_id = ? AND m.from_me = 0 AND m.at > t.last_read_at AND m.at < ? LIMIT 1",
+            (tid, at),
+        ).fetchone()
+        is not None
+    )
 
 
 def _upsert_thread(
@@ -388,10 +416,9 @@ def _upsert_thread(
         conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
 
 
-def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> Optional[str]:
+def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> Optional[Tuple[str, float]]:
     """Attach an echo of the phone's own reply to its reply row (no second
-    copy). Returns the row's status before ("sending" / "failed" / "sent"), or
-    None. Only a reply made within ECHO_SKEW_SECONDS after the echo's time can
+    copy). Returns the row's ``(status before, time made)``, or None. Only a reply made within ECHO_SKEW_SECONDS after the echo's time can
     match, so the same words sent earlier from the iPhone stay their own row."""
     rows = conn.execute(
         "SELECT id, body_enc, at, status FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND msg_key IS NULL"
@@ -401,7 +428,7 @@ def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: fl
     for row in rows:
         if _dec(row["body_enc"]) == body:
             conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, row["id"]))
-            return row["status"]
+            return row["status"], row["at"]
     return None
 
 
@@ -411,9 +438,17 @@ def get_cursor(source: str) -> Optional[str]:
     return row["cursor"] if row else None
 
 
+def has_message(source: str, source_msg_id: str) -> bool:
+    with _db() as conn:
+        return (
+            conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (msg_key(source, source_msg_id),)).fetchone()
+            is not None
+        )
+
+
 def cursor_updated_at(source: str) -> Optional[float]:
-    """When a poll of ``source`` last saved its cursor (the last poll that
-    stored something; a caught-up poll doesn't write), or None."""
+    """When a poll of ``source`` last moved its cursor (stored something or
+    stepped over a gap; a caught-up poll doesn't write), or None."""
     with _db() as conn:
         row = conn.execute("SELECT updated_at FROM msg_cursors WHERE source = ?", (source,)).fetchone()
     return float(row["updated_at"]) if row else None
@@ -676,21 +711,22 @@ def get_outgoing(tid: str, client_msg_id: str) -> Optional[Dict[str, Any]]:
 def retry_outgoing(tid: str, client_msg_id: str) -> Optional[str]:
     """A failed reply the phone sends again (same client_msg_id): back to
     sending. Returns the stored text (what is sent again, whatever the retry
-    carried), or None when it isn't retryable (already sent or in flight)."""
+    carried), or None when it isn't retryable (already sent, in flight, or its
+    text can't be read: then it stays as it was)."""
     now = time.time()
     with _db() as conn:
+        row = conn.execute(
+            "SELECT body_enc FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
+        ).fetchone()
+        body = _dec(row["body_enc"]) if row else None
+        if body is None or body == UNREADABLE:
+            return None
         changed = conn.execute(
             "UPDATE msg_messages SET status = 'sending', at = ? WHERE thread_id = ? AND client_msg_id = ?"
             " AND msg_key IS NULL AND (status = 'failed' OR (status = 'sending' AND at < ?))",
             (now, tid, client_msg_id, now - SENDING_EXPIRES_SECONDS),
         ).rowcount
-        if not changed:
-            return None
-        row = conn.execute(
-            "SELECT body_enc FROM msg_messages WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
-        ).fetchone()
-    body = _dec(row["body_enc"])
-    return None if body == UNREADABLE else body
+    return body if changed else None
 
 
 def set_sent(message_id: str, source: str, source_msg_id: Optional[str]) -> None:

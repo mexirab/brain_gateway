@@ -247,7 +247,7 @@ class TestReplies:
         tid = self._thread(msg_store)
         row, _ = store.add_outgoing(tid, "client-0001", "on my way")
         out = msg_store.ingest("imessage", [_item(9, from_me=True, text="on my way", at=time.time())])
-        assert out == {"new": 0, "incoming": 0, "matched": 1, "confirmed": 1, "old": 0}
+        assert out == {"new": 0, "incoming": 0, "matched": 1, "confirmed": 0, "old": 0}  # still in flight
         assert store.get_outgoing(tid, "client-0001")["status"] == "sent"
         store.set_sent(row["id"], "imessage", "guid-9")  # same key: nothing changes
         assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]
@@ -309,16 +309,39 @@ class TestReplies:
         out = msg_store.ingest("imessage", [_item(5, from_me=True, text="ok", at=light_time - 600 + 1)])
         assert out["matched"] == 0 and out["new"] == 1
 
-    def test_echo_counts_as_confirmed_only_if_not_known_sent(self, msg_store):
+    def test_echo_counts_as_confirmed_only_for_a_send_that_gave_up(self, msg_store):
         tid = self._thread(msg_store)
-        store.add_outgoing(tid, "client-0001", "one")
-        row2, _ = store.add_outgoing(tid, "client-0002", "two")
-        store.set_sent(row2["id"], "imessage", None)
+        row1, _ = store.add_outgoing(tid, "client-0001", "failed one")
+        store.set_failed(row1["id"])
+        store.add_outgoing(tid, "client-0002", "in flight")
+        row3, _ = store.add_outgoing(tid, "client-0003", "known sent")
+        store.set_sent(row3["id"], "imessage", None)
         now = time.time()
         out = msg_store.ingest(
-            "imessage", [_item(6, from_me=True, text="one", at=now), _item(7, from_me=True, text="two", at=now)]
+            "imessage",
+            [
+                _item(n, from_me=True, text=t, at=now)
+                for n, t in ((6, "failed one"), (7, "in flight"), (8, "known sent"))
+            ],
         )
-        assert out["matched"] == 2 and out["confirmed"] == 1
+        assert out["matched"] == 3 and out["confirmed"] == 1
+
+    def test_unreadable_reply_is_not_retried_or_stuck(self, msg_store):
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "x")
+        store.set_failed(row["id"])
+        with store._db() as conn:
+            conn.execute("UPDATE msg_messages SET body_enc = 'garbage' WHERE id = ?", (row["id"],))
+        assert store.retry_outgoing(tid, "client-0001") is None
+        assert store.get_outgoing(tid, "client-0001")["status"] == "failed"
+
+    @pytest.mark.parametrize("path", ["/app/data/brain_state.db", "relative/messages/m.db"])
+    def test_init_refuses_any_other_layout(self, monkeypatch, path):
+        monkeypatch.setattr(settings, "messages_db_path", path)
+        store.reset_for_tests()
+        with pytest.raises(ValueError):
+            store.init()
+        assert not store.is_ready()
 
     def test_echo_of_a_reply_sent_without_guid(self, msg_store):
         tid = self._thread(msg_store)

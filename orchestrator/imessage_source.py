@@ -87,6 +87,10 @@ _OBJECT_REPLACEMENT = "￼"  # where an attachment sits in the text (older serve
 # dropped connection mid-answer, a 5xx while Messages was sending) may have.
 DEFINITE_SEND_FAILURES = frozenset({"unreachable", "bad_password", "throttled", "http_3xx", "http_4xx", "send_failed"})
 
+# The window width carried from one run to the next: a slow Mac that only gets
+# a window or two per run still crosses a wide gap in a few runs.
+_carry_size = 0
+
 # address → (expires monotonic, name or None)
 _names: Dict[str, Tuple[float, Optional[str]]] = {}
 _last_rename_sweep = -1e9
@@ -354,36 +358,46 @@ async def _name_old_threads(client: httpx.AsyncClient) -> int:
 
 
 CURSOR_CHECK_SECONDS = 600
+REPLACED_SLACK_SECONDS = 900
 _last_cursor_check = -1e9
 
 
-async def _check_cursor_ahead(client: httpx.AsyncClient, cursor: int) -> None:
+async def _cursor_ahead(client: httpx.AsyncClient, cursor: int) -> Optional[float]:
     """Caught up, but is the cursor even on this database? A replaced Mac or
     a rebuilt chat.db starts its ROWIDs again, below the stored cursor, and
     every poll would find "nothing new" for ever. At most every
-    CURSOR_CHECK_SECONDS: if the newest message has a lower ROWID than the
-    cursor and is dated after the cursor last moved (impossible on the same
-    database), start over with a backfill."""
+    CURSOR_CHECK_SECONDS. A replaced database looks like: the newest message
+    has a lower ROWID than the cursor, a guid the store has never seen, and a
+    date after the cursor last moved but not in the future (a Send Later
+    message or a fast clock is dated ahead of when it was written: proves
+    nothing). Returns when the cursor last moved (the re-backfill keeps what
+    arrived after that unread), or None."""
     global _last_cursor_check
     if time.monotonic() - _last_cursor_check < CURSOR_CHECK_SECONDS:
-        return
+        return None
     _last_cursor_check = time.monotonic()
     newest = await _page(client, {"sort": "DESC", "limit": 1})
     if not newest:
-        return
-    rowid, created = _rowid(newest[0]), newest[0].get("dateCreated")
+        return None
+    rowid, created, guid = _rowid(newest[0]), newest[0].get("dateCreated"), newest[0].get("guid")
     saved_at = await asyncio.to_thread(messages_store.cursor_updated_at, SOURCE)
     if rowid is None or rowid >= cursor or not isinstance(created, (int, float)) or not saved_at:
-        return
-    if created / 1000.0 > saved_at + 60:
-        logger.error(
-            "[MESSAGES] iMessage cursor %d is past the Mac's newest row (%d): its Messages database was"
-            " replaced; starting over with a backfill",
-            cursor,
-            rowid,
-        )
-        MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="cursor_reset").inc()
-        await asyncio.to_thread(messages_store.reset_cursor, SOURCE)
+        return None
+    dated = created / 1000.0
+    # 15 min of slack after the cursor moved (clock skew between Mac and Jupiter,
+    # a sender's fast clock); a replaced database still shows within a few checks.
+    if not saved_at + REPLACED_SLACK_SECONDS < dated <= time.time() + 60:
+        return None
+    if not isinstance(guid, str) or await asyncio.to_thread(messages_store.has_message, SOURCE, guid):
+        return None  # a row we already have: same database
+    logger.error(
+        "[MESSAGES] iMessage cursor %d is past the Mac's newest row (%d): its Messages database was"
+        " replaced; starting over with a backfill",
+        cursor,
+        rowid,
+    )
+    MESSAGES_SKIPPED_TOTAL.labels(source=SOURCE, reason="cursor_reset").inc()
+    return saved_at
 
 
 def _rowid(m: Dict[str, Any]) -> Optional[int]:
@@ -432,28 +446,41 @@ async def _exists_after(client: httpx.AsyncClient, rowid: int) -> bool:
     return bool(rows)
 
 
-async def _store(client: httpx.AsyncClient, rows: List[Dict[str, Any]]) -> Dict[str, int]:
+async def _store(
+    client: httpx.AsyncClient, rows: List[Dict[str, Any]], history_before: Optional[float]
+) -> Dict[str, int]:
     items = to_items(rows)
     if not items:
         return {}
     await _name_items(client, items)
-    # Older than the backfill window (history arriving late, e.g. a Mac still
-    # syncing iCloud): stored as read. Older than the retention: not stored.
-    history_before = time.time() - max(settings.imessage_backfill_hours, 1) * 3600
     return await asyncio.to_thread(messages_store.ingest, SOURCE, items, history_before)
 
 
-async def _first_run(client: httpx.AsyncClient) -> Dict[str, int]:
-    """The newest messages of the backfill window, stored read; the cursor
-    starts at their highest ROWID (or the newest message's, if none)."""
+def _history_before(last_progress: Optional[float]) -> float:
+    """Messages dated before this are history arriving late (a Mac still
+    syncing iCloud) and are stored read: older than the backfill window *and*
+    than the last time a poll stored something, so the poller's own backlog
+    after an outage (dated after that) stays unread."""
+    cut = time.time() - settings.imessage_backfill_hours * 3600
+    return min(cut, last_progress - 300) if last_progress else cut
+
+
+async def _first_run(client: httpx.AsyncClient, read_before: Optional[float] = None) -> Dict[str, int]:
+    """The newest messages of the backfill window; the cursor starts at their
+    highest ROWID (or the newest message's, if none). A real first run marks
+    everything read (history, not news). After a replaced database
+    (``read_before`` = when the cursor last moved) only messages dated before
+    that are history: what arrived since stays unread, and threads keep the
+    read state they had."""
     after_ms = int((time.time() - settings.imessage_backfill_hours * 3600) * 1000)
     rows = await _page(client, {"with": WITH, "sort": "DESC", "after": after_ms, "limit": BACKFILL_CAP})
     cursor = _max_rowid(rows)
     if cursor is None:
         newest = await _page(client, {"sort": "DESC", "limit": 1})
         cursor = _max_rowid(newest) or 0
-    result = await _store(client, rows)
-    await asyncio.to_thread(messages_store.mark_all_read, SOURCE)
+    result = await _store(client, rows, read_before)
+    if read_before is None:
+        await asyncio.to_thread(messages_store.mark_all_read, SOURCE)
     await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(cursor))
     return {"fetched": len(rows), "new": 0, "incoming": 0, "matched": 0, "backfill": result.get("new", 0)}
 
@@ -473,12 +500,16 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
         return out
     lo = int(cursor)
     saved = lo
+    history_before = _history_before(await asyncio.to_thread(messages_store.cursor_updated_at, SOURCE))
+    global _carry_size
     out = {"fetched": 0, "new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "backfill": 0}
-    size = PAGE
+    size = _carry_size or PAGE
     try:
         first = True
         recheck = False
-        while first or time.monotonic() < soft_deadline:  # at least one window per run
+        # At least one window per run, and a pending re-read always happens
+        # (else a slow Mac could leave a gap un-stepped for ever).
+        while first or recheck or time.monotonic() < soft_deadline:
             first = False
             hi = lo + size
             rows = await _window(client, lo, hi)
@@ -486,7 +517,7 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
                 size = max(PAGE, size // 4)  # maybe incomplete: narrow and ask again
                 continue
             if rows:
-                result = await _store(client, rows)
+                result = await _store(client, rows, history_before)
                 out["fetched"] += len(rows)
                 for k in ("new", "incoming", "matched", "confirmed", "old"):
                     out[k] = out.get(k, 0) + result.get(k, 0)
@@ -503,11 +534,15 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
                 recheck = True
                 continue
             else:
-                await _check_cursor_ahead(client, lo)
+                if (moved_at := await _cursor_ahead(client, lo)) is not None:
+                    reset = await _first_run(client, read_before=moved_at)
+                    out["backfill"] = reset["backfill"]
+                    lo = saved = int(await asyncio.to_thread(messages_store.get_cursor, SOURCE) or 0)
                 break  # caught up
             await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))
             saved = lo
     finally:
+        _carry_size = size
         if lo != saved:  # a window was stored, then the next one failed
             await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))
     # The rename sweep only with time to spare: a slow contact lookup must not
@@ -551,7 +586,8 @@ async def send(client: httpx.AsyncClient, ref: str, body: str, temp_guid: str) -
 
 
 def reset_for_tests() -> None:
-    global _last_rename_sweep, _lookups_failing, _last_cursor_check
+    global _last_rename_sweep, _lookups_failing, _last_cursor_check, _carry_size
+    _carry_size = 0
     _names.clear()
     _last_rename_sweep = -1e9
     _last_cursor_check = -1e9
