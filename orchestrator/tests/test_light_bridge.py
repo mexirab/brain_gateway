@@ -531,12 +531,20 @@ def _bridge_gauges() -> tuple[float | None, float | None]:
     )
 
 
+def _env_said(monkeypatch, requested: bool, reason: str = "") -> None:
+    """What .env / the config validator said. Patched on the class: the values
+    live in pydantic private attributes, which monkeypatch (pytest >= 9.2)
+    can't restore on the instance — its undo deletes them."""
+    monkeypatch.setattr(Settings, "light_requested", property(lambda self: requested))
+    monkeypatch.setattr(Settings, "light_off_reason", property(lambda self: reason))
+
+
 @pytest.fixture
 def bridge_start(monkeypatch, tmp_db, light_on):
     """light_on as .env would have it (requested + enabled), an approved
     phone in the table, the device gauges and both bridge gauges at a value
     start_bridge must overwrite, and the edge address held unless a test says not."""
-    monkeypatch.setattr(settings, "_light_requested", True)
+    _env_said(monkeypatch, True)
     monkeypatch.setattr(light_auth, "_address_is_local", lambda address: True)
     _pair(endpoint=None)
     light_push.LIGHT_DEVICES_APPROVED.set(0)
@@ -594,7 +602,7 @@ class TestBridgeStartup:
         # .env said true, validate_light_config said no: startup_check returns
         # early and nothing is initialised, but the gauge still tells the two apart.
         monkeypatch.setattr(settings, "light_enabled", False)
-        monkeypatch.setattr(settings, "_light_off_reason", "LIGHT_TOKEN is missing or shorter than 32 characters")
+        _env_said(monkeypatch, True, "LIGHT_TOKEN is missing or shorter than 32 characters")
         light_auth.start_bridge()
         assert _bridge_gauges() == (1, 0)
         assert _gauge("bgw_light_devices_approved") == 0
@@ -605,7 +613,7 @@ class TestBridgeStartup:
         )
 
     def test_off_in_env(self, bridge_start, monkeypatch, caplog):
-        monkeypatch.setattr(settings, "_light_requested", False)
+        _env_said(monkeypatch, False)
         monkeypatch.setattr(settings, "light_enabled", False)
         light_auth.start_bridge()
         assert _bridge_gauges() == (0, 0)  # off on purpose: no alert
