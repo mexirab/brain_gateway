@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from pydantic import ValidationInfo, field_validator, model_validator
+from pydantic import PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # Load .env before Settings reads os.environ
@@ -596,6 +596,10 @@ class Settings(BaseSettings):
     # else, whatever token they carry. A new phone also needs the owner's
     # approval (a pairing window opened by scripts/light_pair.py on the host).
     light_enabled: bool = False
+    # What LIGHT_ENABLED said before validate_light_config could turn the
+    # bridge off (not a setting: no env var reaches a private attribute). Read
+    # it as ``light_requested``; bgw_light_enabled{state="configured"}.
+    _light_requested: bool = PrivateAttr(default=False)
     light_token: str = ""  # ≥ 32 chars, never equal to another secret (secrets.token_urlsafe(32))
     light_previous_token: str = ""  # rotation grace window: old token still accepted while set
     light_edge_subnet: str = "10.213.251.0/29"  # light-edge-net (docker-compose.yml); same .env variable
@@ -864,6 +868,13 @@ class Settings(BaseSettings):
             return [60, 30, 15, 5]
 
     @property
+    def light_requested(self) -> bool:
+        """LIGHT_ENABLED as configured, even if validate_light_config (or the
+        startup checks in light_auth.start_bridge) then turned the bridge off.
+        ``light_enabled`` is whether it actually serves."""
+        return self._light_requested
+
+    @property
     def pihole_url_list(self) -> List[str]:
         """Parse comma-separated Pi-hole URLs into a list."""
         if not self.pihole_urls:
@@ -1001,6 +1012,9 @@ class Settings(BaseSettings):
         from urllib.parse import urlsplit
 
         log = logging.getLogger(__name__)
+        # Before any turn-off below: LightBridgeOff compares this with the
+        # bridge's real state (bgw_light_enabled, set in light_auth.start_bridge).
+        self._light_requested = self.light_enabled
         if self.light_enabled:
             reason = None
             tokens = [t for t in (self.light_token, self.light_previous_token) if t]
@@ -1033,7 +1047,8 @@ class Settings(BaseSettings):
                 except ValueError:
                     reason = "LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS is not valid IPv4"
             if reason:
-                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; disabling the Light Phone bridge.")
+                # "bridge OFF", like light_auth's two: one grep finds all three causes.
+                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; Light Phone bridge OFF.")
                 object.__setattr__(self, "light_enabled", False)
         clamps = {
             "light_pairing_window_seconds": (60, 3600),

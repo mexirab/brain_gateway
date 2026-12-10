@@ -2041,22 +2041,52 @@ def build() -> dict:
     # -------------------------------------------------------- Light Phone
     # The other away-from-home surface: the Light Phone III bridge (/light/v1,
     # published off the tailnet through Funnel; docs/LIGHT_PHONE.md, default-off
-    # LIGHT_ENABLED). Alerts: LightPhoneSilent (the age stat's 12h red),
-    # LightPushFailing, LightAuthLockout. Usage is tens of turns a day at most,
+    # LIGHT_ENABLED). Alerts: LightBridgeOff (the bridge stat's red),
+    # LightPhoneSilent (the age stat's 12h red), LightPushFailing,
+    # LightAuthLockout. Usage is tens of turns a day at most,
     # so the turn/push panels use 6h windows; refusals are bursty, so 1h. Every
     # Light series is pre-created at 0, so the count panels drop zero series
     # (`> 0`, like the make_media / Paperless rows): 20 flat voice lines would
     # bury the one that moved. No data on a count panel = nothing in the window.
     # With the bridge off the device stats read 0 and the age stat shows No
-    # data. That includes the bridge switching ITSELF off at startup (edge
-    # network check or init failure), which LightPhoneSilent can't see either:
-    # the stat descriptions give the log check.
+    # data. The bridge stat tells off-in-.env from the bridge switching ITSELF
+    # off at startup (config validator, edge network check or init failure),
+    # which LightPhoneSilent can't see: that is LightBridgeOff.
     # span_nulls=False everywhere here: a quiet night must show as a gap, not a
     # line drawn across it.
     r, y = row_divider("Light Phone", y)
     panels.append(r)
 
     light_stats = [
+        # configured + effective as one number (both 0/1, set at startup):
+        # 0 = off in .env, 1 = on, 2 = on in .env but off (LightBridgeOff).
+        # effective without configured can't happen (it would read -1, unmapped).
+        stat(
+            "Light Bridge",
+            '2 * max(bgw_light_enabled{state="configured"}) - max(bgw_light_enabled{state="effective"})',
+            text_mode="value",
+            color_mode="background",
+            graph_mode="none",
+            mappings=[
+                {
+                    "type": "value",
+                    "options": {
+                        "0": {"text": "OFF IN .ENV", "color": "blue", "index": 0},
+                        "1": {"text": "ON", "color": "green", "index": 1},
+                        "2": {"text": "TURNED ITSELF OFF", "color": "red", "index": 2},
+                    },
+                }
+            ],
+            thresholds=[(None, "blue")],
+            description="Whether the Light Phone bridge serves /light/v1. OFF IN .ENV = "
+            "LIGHT_ENABLED=false (expected if you don't use the phone). TURNED ITSELF OFF = .env "
+            "has LIGHT_ENABLED=true but the orchestrator switched the bridge off at startup, so the "
+            "phone gets 404 on every call and LightPhoneSilent can't fire: LightBridgeOff. The "
+            "cause is one ERROR line: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' "
+            "(a refused Light setting, the orchestrator not on light-edge-net, or an init "
+            "failure). Fix it, then docker compose up -d --force-recreate orchestrator. Set "
+            "once at startup. No data = orchestrator down.",
+        ),
         stat(
             "Since the Light Phone Last Called",
             "(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0",
@@ -2069,9 +2099,8 @@ def build() -> dict:
             "but Android's Doze can space that hours apart on a phone lying still, and the phone "
             "may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it "
             "fires 30 min later). One timestamp for all phones: a second phone that keeps calling "
-            "hides a silent one. 'No data' = no approved phone, or the bridge is off. No data "
-            "while Jupiter .env has LIGHT_ENABLED=true = the bridge switched itself off at startup "
-            "and LightPhoneSilent can't fire: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'.",
+            "hides a silent one. 'No data' = no approved phone, or the bridge is off (the "
+            "Light Bridge stat says which kind of off).",
         ),
         stat(
             "Approved Light Phones",
@@ -2081,8 +2110,7 @@ def build() -> dict:
             description="Approved phones, push or not (LightPhoneSilent's gate). 0 with "
             "LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the "
             "phone was removed or never approved (python3 scripts/light_pair.py --list), or the "
-            "bridge switched itself off at startup (docker logs brain-orchestrator 2>&1 | grep "
-            "'bridge OFF').",
+            "bridge switched itself off at startup (Light Bridge stat red, LightBridgeOff).",
         ),
         stat(
             "Push-Capable Light Phones",
@@ -2094,7 +2122,7 @@ def build() -> dict:
             "'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
         ),
     ]
-    row, y = grid_row(light_stats, y, heights=[5, 5, 5])
+    row, y = grid_row(light_stats, y, heights=[5, 5, 5, 5])
     panels.extend(row)
 
     light_turns = [

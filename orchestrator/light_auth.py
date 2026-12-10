@@ -217,3 +217,37 @@ def startup_check() -> None:
     if settings.light_previous_token:
         logger.warning("[LIGHT] LIGHT_PREVIOUS_TOKEN is set: the old token still works until you clear it")
     logger.info("[LIGHT] Edge address %s (subnet %s)", address, settings.light_edge_subnet)
+
+
+def start_bridge() -> None:
+    """Orchestrator startup for the whole bridge. Never raises.
+
+    Runs ``startup_check`` and, if the bridge is still on, ``light_push.init``
+    (seeds the device gauges). Any exception turns the bridge off: an
+    unchecked edge setup must not serve it (fail closed). Then records
+    ``bgw_light_enabled``: ``configured`` = LIGHT_ENABLED as .env had it
+    (``settings.light_requested``, read before the config validator could turn
+    it off), ``effective`` = whether the bridge serves. Both are set together,
+    after the checks, so a scrape never sees a half-finished startup.
+    configured 1 + effective 0 is LightBridgeOff: while the bridge is off every
+    /light/ call 404s uncounted (``check``) and no approved phone is counted,
+    so LightPhoneSilent can't fire. The cause is the ERROR line with "bridge OFF"
+    (config validator, this check, or the init failure below).
+    """
+    from orchestrator.metrics import LIGHT_ENABLED
+
+    try:
+        startup_check()
+        if settings.light_enabled:
+            from orchestrator import light_push
+
+            light_push.init()
+            logger.info(
+                "[LIGHT] Light Phone bridge on (push %s)",
+                "configured" if light_push.allowed_hosts() else "off: LIGHT_PUSH_ALLOWED_HOSTS is empty",
+            )
+    except Exception as e:  # noqa: BLE001 — fail closed, never break startup
+        object.__setattr__(settings, "light_enabled", False)
+        logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
+    LIGHT_ENABLED.labels(state="configured").set(1 if settings.light_requested else 0)
+    LIGHT_ENABLED.labels(state="effective").set(1 if settings.light_enabled else 0)

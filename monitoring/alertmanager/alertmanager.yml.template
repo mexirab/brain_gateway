@@ -186,9 +186,11 @@ route:
       repeat_interval: 24h
     # LightPhoneSilent: no approved Light Phone has called in 12h+. A phone left
     # switched off stays that way for days (a weekend away would repeat ~9 times
-    # at the default 4h), so once a day is enough.
+    # at the default 4h), so once a day is enough. LightBridgeOff: LIGHT_ENABLED=true
+    # but the bridge turned itself off at startup — an .env / compose fix plus a
+    # recreate, stays until then: once a day too.
     - matchers:
-        - alertname="LightPhoneSilent"
+        - alertname=~"LightPhoneSilent|LightBridgeOff"
       receiver: "pushover-quiet"
       repeat_interval: 24h
     # MovementSensorFailing: the phone's movement sensor can't be read — a

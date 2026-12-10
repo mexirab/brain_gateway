@@ -13469,6 +13469,91 @@
     },
     {
       "type": "stat",
+      "title": "Light Bridge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "2 * max(bgw_light_enabled{state=\"configured\"}) - max(bgw_light_enabled{state=\"effective\"})",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OFF IN .ENV",
+                  "color": "blue",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ON",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "TURNED ITSELF OFF",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Whether the Light Phone bridge serves /light/v1. OFF IN .ENV = LIGHT_ENABLED=false (expected if you don't use the phone). TURNED ITSELF OFF = .env has LIGHT_ENABLED=true but the orchestrator switched the bridge off at startup, so the phone gets 404 on every call and LightPhoneSilent can't fire: LightBridgeOff. The cause is one ERROR line: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' (a refused Light setting, the orchestrator not on light-edge-net, or an init failure). Fix it, then docker compose up -d --force-recreate orchestrator. Set once at startup. No data = orchestrator down.",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 395
+      },
+      "id": 176
+    },
+    {
+      "type": "stat",
       "title": "Since the Light Phone Last Called",
       "datasource": {
         "type": "prometheus",
@@ -13530,14 +13615,14 @@
           "values": false
         }
       },
-      "description": "How long since an approved Light Phone last called /light/v1 (any call: status, sync, chat, voice). The tool polls about every 15 min while the phone is on, but Android's Doze can space that hours apart on a phone lying still, and the phone may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it fires 30 min later). One timestamp for all phones: a second phone that keeps calling hides a silent one. 'No data' = no approved phone, or the bridge is off. No data while Jupiter .env has LIGHT_ENABLED=true = the bridge switched itself off at startup and LightPhoneSilent can't fire: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'.",
+      "description": "How long since an approved Light Phone last called /light/v1 (any call: status, sync, chat, voice). The tool polls about every 15 min while the phone is on, but Android's Doze can space that hours apart on a phone lying still, and the phone may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it fires 30 min later). One timestamp for all phones: a second phone that keeps calling hides a silent one. 'No data' = no approved phone, or the bridge is off (the Light Bridge stat says which kind of off).",
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 0,
+        "w": 6,
+        "x": 6,
         "y": 395
       },
-      "id": 176
+      "id": 177
     },
     {
       "type": "stat",
@@ -13598,14 +13683,14 @@
           "values": false
         }
       },
-      "description": "Approved phones, push or not (LightPhoneSilent's gate). 0 with LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the phone was removed or never approved (python3 scripts/light_pair.py --list), or the bridge switched itself off at startup (docker logs brain-orchestrator 2>&1 | grep 'bridge OFF').",
+      "description": "Approved phones, push or not (LightPhoneSilent's gate). 0 with LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the phone was removed or never approved (python3 scripts/light_pair.py --list), or the bridge switched itself off at startup (Light Bridge stat red, LightBridgeOff).",
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 12,
         "y": 395
       },
-      "id": 177
+      "id": 178
     },
     {
       "type": "stat",
@@ -13665,11 +13750,11 @@
       "description": "Approved phones with a working push endpoint. 0 is normal while LightOS gives the phone no push endpoint (it still polls). A drop after a push came back 'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 18,
         "y": 395
       },
-      "id": 178
+      "id": 179
     },
     {
       "type": "timeseries",
@@ -13755,7 +13840,7 @@
         "x": 0,
         "y": 400
       },
-      "id": 179
+      "id": 180
     },
     {
       "type": "timeseries",
@@ -13841,7 +13926,7 @@
         "x": 6,
         "y": 400
       },
-      "id": 180
+      "id": 181
     },
     {
       "type": "timeseries",
@@ -13927,7 +14012,7 @@
         "x": 12,
         "y": 400
       },
-      "id": 181
+      "id": 182
     },
     {
       "type": "timeseries",
@@ -14025,7 +14110,7 @@
         "x": 18,
         "y": 400
       },
-      "id": 182
+      "id": 183
     },
     {
       "type": "timeseries",
@@ -14111,7 +14196,7 @@
         "x": 0,
         "y": 408
       },
-      "id": 183
+      "id": 184
     },
     {
       "type": "timeseries",
@@ -14221,7 +14306,7 @@
         "x": 8,
         "y": 408
       },
-      "id": 184
+      "id": 185
     },
     {
       "type": "timeseries",
@@ -14307,7 +14392,7 @@
         "x": 16,
         "y": 408
       },
-      "id": 185
+      "id": 186
     },
     {
       "type": "row",
@@ -14320,7 +14405,7 @@
         "x": 0,
         "y": 416
       },
-      "id": 186
+      "id": 187
     },
     {
       "type": "stat",
@@ -14388,7 +14473,7 @@
         "x": 0,
         "y": 417
       },
-      "id": 187
+      "id": 188
     },
     {
       "type": "stat",
@@ -14456,7 +14541,7 @@
         "x": 6,
         "y": 417
       },
-      "id": 188
+      "id": 189
     },
     {
       "type": "timeseries",
@@ -14542,7 +14627,7 @@
         "x": 12,
         "y": 417
       },
-      "id": 189
+      "id": 190
     },
     {
       "type": "stat",
@@ -14610,7 +14695,7 @@
         "x": 18,
         "y": 417
       },
-      "id": 190
+      "id": 191
     },
     {
       "type": "row",
@@ -14623,7 +14708,7 @@
         "x": 0,
         "y": 425
       },
-      "id": 191
+      "id": 192
     },
     {
       "type": "stat",
@@ -14691,7 +14776,7 @@
         "x": 0,
         "y": 426
       },
-      "id": 192
+      "id": 193
     },
     {
       "type": "timeseries",
@@ -14777,7 +14862,7 @@
         "x": 8,
         "y": 426
       },
-      "id": 193
+      "id": 194
     },
     {
       "type": "timeseries",
@@ -14863,7 +14948,7 @@
         "x": 16,
         "y": 426
       },
-      "id": 194
+      "id": 195
     },
     {
       "type": "row",
@@ -14876,7 +14961,7 @@
         "x": 0,
         "y": 434
       },
-      "id": 195
+      "id": 196
     },
     {
       "type": "stat",
@@ -14948,7 +15033,7 @@
         "x": 0,
         "y": 435
       },
-      "id": 196
+      "id": 197
     },
     {
       "type": "timeseries",
@@ -15034,7 +15119,7 @@
         "x": 8,
         "y": 435
       },
-      "id": 197
+      "id": 198
     },
     {
       "type": "timeseries",
@@ -15120,7 +15205,7 @@
         "x": 16,
         "y": 435
       },
-      "id": 198
+      "id": 199
     },
     {
       "type": "logs",
@@ -15161,7 +15246,7 @@
         "x": 0,
         "y": 443
       },
-      "id": 199
+      "id": 200
     },
     {
       "type": "row",
@@ -15174,7 +15259,7 @@
         "x": 0,
         "y": 451
       },
-      "id": 200
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -15260,7 +15345,7 @@
         "x": 0,
         "y": 452
       },
-      "id": 201
+      "id": 202
     },
     {
       "type": "timeseries",
@@ -15370,7 +15455,7 @@
         "x": 4,
         "y": 452
       },
-      "id": 202
+      "id": 203
     },
     {
       "type": "timeseries",
@@ -15468,7 +15553,7 @@
         "x": 8,
         "y": 452
       },
-      "id": 203
+      "id": 204
     },
     {
       "type": "logs",
@@ -15509,7 +15594,7 @@
         "x": 12,
         "y": 452
       },
-      "id": 204
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -15595,7 +15680,7 @@
         "x": 16,
         "y": 452
       },
-      "id": 205
+      "id": 206
     },
     {
       "type": "timeseries",
@@ -15681,7 +15766,7 @@
         "x": 20,
         "y": 452
       },
-      "id": 206
+      "id": 207
     },
     {
       "type": "timeseries",
@@ -15779,7 +15864,7 @@
         "x": 0,
         "y": 460
       },
-      "id": 207
+      "id": 208
     },
     {
       "type": "timeseries",
@@ -15889,7 +15974,7 @@
         "x": 8,
         "y": 460
       },
-      "id": 208
+      "id": 209
     },
     {
       "type": "stat",
@@ -15961,7 +16046,7 @@
         "x": 16,
         "y": 460
       },
-      "id": 209
+      "id": 210
     },
     {
       "type": "row",
@@ -15974,7 +16059,7 @@
         "x": 0,
         "y": 468
       },
-      "id": 210
+      "id": 211
     },
     {
       "type": "stat",
@@ -16037,7 +16122,7 @@
         "x": 0,
         "y": 469
       },
-      "id": 211
+      "id": 212
     },
     {
       "type": "timeseries",
@@ -16123,7 +16208,7 @@
         "x": 8,
         "y": 469
       },
-      "id": 212
+      "id": 213
     },
     {
       "type": "stat",
@@ -16186,7 +16271,7 @@
         "x": 16,
         "y": 469
       },
-      "id": 213
+      "id": 214
     },
     {
       "type": "timeseries",
@@ -16276,7 +16361,7 @@
         "x": 0,
         "y": 477
       },
-      "id": 214
+      "id": 215
     },
     {
       "type": "stat",
@@ -16344,7 +16429,7 @@
         "x": 6,
         "y": 477
       },
-      "id": 215
+      "id": 216
     },
     {
       "type": "stat",
@@ -16412,7 +16497,7 @@
         "x": 12,
         "y": 477
       },
-      "id": 216
+      "id": 217
     },
     {
       "type": "stat",
@@ -16480,7 +16565,7 @@
         "x": 18,
         "y": 477
       },
-      "id": 217
+      "id": 218
     },
     {
       "type": "stat",
@@ -16548,7 +16633,7 @@
         "x": 0,
         "y": 485
       },
-      "id": 218
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -16634,7 +16719,7 @@
         "x": 8,
         "y": 485
       },
-      "id": 219
+      "id": 220
     },
     {
       "type": "timeseries",
@@ -16744,7 +16829,7 @@
         "x": 16,
         "y": 485
       },
-      "id": 220
+      "id": 221
     },
     {
       "type": "stat",
@@ -16808,7 +16893,7 @@
         "x": 0,
         "y": 493
       },
-      "id": 221
+      "id": 222
     },
     {
       "type": "stat",
@@ -16880,7 +16965,7 @@
         "x": 6,
         "y": 493
       },
-      "id": 222
+      "id": 223
     },
     {
       "type": "timeseries",
@@ -16966,7 +17051,7 @@
         "x": 12,
         "y": 493
       },
-      "id": 223
+      "id": 224
     },
     {
       "type": "timeseries",
@@ -17052,7 +17137,7 @@
         "x": 18,
         "y": 493
       },
-      "id": 224
+      "id": 225
     },
     {
       "type": "row",
@@ -17065,7 +17150,7 @@
         "x": 0,
         "y": 501
       },
-      "id": 225
+      "id": 226
     },
     {
       "type": "stat",
@@ -17129,7 +17214,7 @@
         "x": 0,
         "y": 502
       },
-      "id": 226
+      "id": 227
     },
     {
       "type": "stat",
@@ -17203,7 +17288,7 @@
         "x": 4,
         "y": 502
       },
-      "id": 227
+      "id": 228
     },
     {
       "type": "stat",
@@ -17281,7 +17366,7 @@
         "x": 8,
         "y": 502
       },
-      "id": 228
+      "id": 229
     },
     {
       "type": "stat",
@@ -17363,7 +17448,7 @@
         "x": 12,
         "y": 502
       },
-      "id": 229
+      "id": 230
     },
     {
       "type": "timeseries",
@@ -17449,7 +17534,7 @@
         "x": 16,
         "y": 502
       },
-      "id": 230
+      "id": 231
     },
     {
       "type": "row",
@@ -17462,7 +17547,7 @@
         "x": 0,
         "y": 508
       },
-      "id": 231
+      "id": 232
     },
     {
       "type": "logs",
@@ -17503,7 +17588,7 @@
         "x": 0,
         "y": 509
       },
-      "id": 232
+      "id": 233
     },
     {
       "type": "logs",
@@ -17544,7 +17629,7 @@
         "x": 12,
         "y": 509
       },
-      "id": 233
+      "id": 234
     }
   ]
 }
