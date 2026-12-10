@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from pydantic import ValidationInfo, field_validator, model_validator
+from pydantic import PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # Load .env before Settings reads os.environ
@@ -608,6 +608,12 @@ class Settings(BaseSettings):
     # else, whatever token they carry. A new phone also needs the owner's
     # approval (a pairing window opened by scripts/light_pair.py on the host).
     light_enabled: bool = False
+    # What LIGHT_ENABLED said before validate_light_config could turn the
+    # bridge off, and the validator's fixed reason if it did (not settings: no
+    # env var reaches a private attribute). Read them as ``light_requested``
+    # (bgw_light_enabled{state="configured"}) and ``light_off_reason``.
+    _light_requested: bool = PrivateAttr(default=False)
+    _light_off_reason: str = PrivateAttr(default="")
     light_token: str = ""  # ≥ 32 chars, never equal to another secret (secrets.token_urlsafe(32))
     light_previous_token: str = ""  # rotation grace window: old token still accepted while set
     light_edge_subnet: str = "10.213.251.0/29"  # light-edge-net (docker-compose.yml); same .env variable
@@ -897,6 +903,19 @@ class Settings(BaseSettings):
             return [60, 30, 15, 5]
 
     @property
+    def light_requested(self) -> bool:
+        """LIGHT_ENABLED as configured, even if validate_light_config (or the
+        startup checks in light_auth.start_bridge) then turned the bridge off.
+        ``light_enabled`` is whether it actually serves."""
+        return self._light_requested
+
+    @property
+    def light_off_reason(self) -> str:
+        """Why validate_light_config turned the bridge off: one of its fixed
+        reason strings (names a setting, never a value), or "" if it didn't."""
+        return self._light_off_reason
+
+    @property
     def pihole_url_list(self) -> List[str]:
         """Parse comma-separated Pi-hole URLs into a list."""
         if not self.pihole_urls:
@@ -1034,6 +1053,9 @@ class Settings(BaseSettings):
         from urllib.parse import urlsplit
 
         log = logging.getLogger(__name__)
+        # Before any turn-off below: LightBridgeOff compares this with the
+        # bridge's real state (bgw_light_enabled, set in light_auth.start_bridge).
+        self._light_requested = self.light_enabled
         if self.light_enabled:
             reason = None
             tokens = [t for t in (self.light_token, self.light_previous_token) if t]
@@ -1066,7 +1088,13 @@ class Settings(BaseSettings):
                 except ValueError:
                     reason = "LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS is not valid IPv4"
             if reason:
-                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; disabling the Light Phone bridge.")
+                # "bridge OFF", like light_auth's two: one grep finds all three causes.
+                # This runs while the settings load, before JSON logging is set up,
+                # so the line reaches docker logs as bare text with no level (Loki's
+                # level filters and the self-audit miss it): start_bridge logs the
+                # reason again through the JSON handler.
+                log.error(f"[CONFIG] LIGHT_ENABLED=true but {reason}; Light Phone bridge OFF.")
+                self._light_off_reason = reason
                 object.__setattr__(self, "light_enabled", False)
         clamps = {
             "light_pairing_window_seconds": (60, 3600),
@@ -1403,15 +1431,18 @@ class Settings(BaseSettings):
             object.__setattr__(self, "helios_plug_monitor_enabled", False)
         # Entity ids are interpolated into HA REST URLs (GET /api/states/{id}),
         # so validate their format defensively even though they come from
-        # operator config — mirrors ha_integration.call_service. A malformed id
-        # disables the feature rather than emitting a broken request at runtime.
+        # operator config — same pattern as ha_guard.ENTITY_ID_RE (which
+        # ha_integration.call_service uses; not imported: ha_guard imports this
+        # module). fullmatch: match + $ would accept a trailing newline. A
+        # malformed id disables the feature rather than emitting a broken
+        # request at runtime.
         if self.helios_wake_enabled or self.helios_plug_monitor_enabled:
             import logging
             import re
 
-            _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+            _ENTITY_RE = re.compile(r"[a-z_]{1,64}\.[a-z0-9_]{1,128}")
             for field_name in ("helios_plug_entity", "helios_plug_power_sensor"):
-                if not _ENTITY_RE.match(getattr(self, field_name)):
+                if not _ENTITY_RE.fullmatch(getattr(self, field_name)):
                     logging.getLogger(__name__).error(
                         "[CONFIG] %s=%r is not a valid HA entity id (domain.object); "
                         "disabling Helios wake-on-demand and plug monitoring.",

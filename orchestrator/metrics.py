@@ -32,6 +32,23 @@ REQUEST_LATENCY = Histogram(
     buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 13.0, 17.0, 22.0, 30.0, 45.0, 60.0, 120.0, 300.0],
 )
 
+# Bodies refused by RequestSizeLimitMiddleware (orchestrator.py), before auth.
+# surface: light (/light/*, published off the tailnet through Funnel) | api (every other route)
+# reason:  length_required (411: chunked/no length where one is needed, or any
+#          Transfer-Encoding on /light/) | too_large (413) | bad_length (400: unparsable Content-Length)
+# Never an alert: anyone on the internet can drive surface="light". Grafana:
+# the "Light Phone" row's "Request Bodies Refused Before Auth" panel (all
+# surfaces). surface is the path, not the caller, so LAN/tailnet calls to
+# :8888/light/... count as light too.
+REQUEST_BODY_REFUSED_TOTAL = Counter(
+    "bgw_request_body_refused_total",
+    "Requests refused for their body size or framing, before auth",
+    ["surface", "reason"],
+)
+for _s in ("light", "api"):
+    for _r in ("length_required", "too_large", "bad_length"):
+        REQUEST_BODY_REFUSED_TOTAL.labels(surface=_s, reason=_r)
+
 REQUEST_ERRORS = Counter(
     "bgw_request_errors_total",
     "Total request errors",
@@ -980,6 +997,7 @@ EMBEDDING_ERRORS = Counter(
 )
 # Pre-initialised so increase() sees the first failure after a restart.
 for _caller in (
+    "api_routes",
     "auto_learn",
     "brain_dump_manager",
     "memory_manager",
@@ -1263,7 +1281,7 @@ AUTO_LEARN_DROPPED = Counter(
     "Pending auto-learn conversations dropped without extraction",
     ["reason"],
 )
-for _reason in ("evicted", "shutdown", "model_unavailable"):
+for _reason in ("evicted", "shutdown", "model_unavailable", "embedding_unavailable"):
     AUTO_LEARN_DROPPED.labels(reason=_reason)
 
 # Extraction postponed because the primary model was unreachable at fire time.
@@ -2356,6 +2374,20 @@ CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
 
 # -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# Bridge on/off, both set once at startup (light_auth.start_bridge), 1 = on.
+# state: configured (LIGHT_ENABLED in .env, before any check) |
+#        effective (the bridge serves /light/v1 after the config validator,
+#        the light-edge-net check and push init).
+# configured 1 + effective 0 = the bridge turned itself off (LightBridgeOff):
+# every /light/ call then 404s uncounted, and LightPhoneSilent can't fire (no
+# approved phone is counted). The cause is the ERROR line containing "bridge OFF".
+LIGHT_BRIDGE_STATE = Gauge(
+    "bgw_light_enabled",
+    "Light Phone bridge on (1) or off (0): as configured in .env, and in effect after the startup checks",
+    ["state"],
+)
+for _s in ("configured", "effective"):
+    LIGHT_BRIDGE_STATE.labels(state=_s)
 # reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
 #         rate_limited (a device over its per-minute budget)
 LIGHT_AUTH_FAILURES_TOTAL = Counter(
@@ -2373,12 +2405,13 @@ LIGHT_EDGE_BLOCKED_TOTAL = Counter(
     "bgw_light_edge_blocked_total",
     "Requests from the light-edge proxy for a path outside /light/v1 (refused 404)",
 )
-# result (one per device): ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
-#         timeout | redirect (refused) | error | stale (endpoint changed during the debounce)
-# not a send: debounced | no_devices
+# result (one per device), sent: ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
+#         timeout | redirect (refused) | error
+# not a send: debounced | no_devices | stale (during the debounce the phone was removed,
+#         unapproved or lost its push endpoint; a changed endpoint is still woken)
 LIGHT_PUSH_TOTAL = Counter(
     "bgw_light_push_total",
-    "Light Phone push wake-ups (debounced / no_devices = nothing sent)",
+    "Light Phone push wake-ups (debounced / no_devices / stale = nothing sent)",
     ["result"],
 )
 for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):
@@ -2387,9 +2420,15 @@ LIGHT_DEVICES = Gauge(
     "bgw_light_devices",
     "Approved Light Phone devices with a working push endpoint",
 )
+# Push or not: LightPhoneSilent's gate. A phone LightOS gives no push endpoint
+# (push_state none) still polls /light/v1, so it counts here but not above.
+LIGHT_DEVICES_APPROVED = Gauge(
+    "bgw_light_devices_approved",
+    "Approved Light Phone devices, with or without push",
+)
 LIGHT_LAST_SEEN = Gauge(
     "bgw_light_last_seen_timestamp_seconds",
-    "When an approved Light Phone last called /light/v1 (0 = never since start)",
+    "When an approved Light Phone last called /light/v1 (0 = no approved phone, or bridge off)",
 )
 # result: done (answered in the sync window) | late (answered after it, pushed) |
 #         asleep (brain asleep, wake off: the asleep reply) | asleep_timeout (woken brain
@@ -2446,6 +2485,25 @@ LIGHT_VOICE_STAGE_SECONDS = Histogram(
 )
 for _s in ("transcribe", "think", "speak"):
     LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+# The single-purpose Light Phone tools (routes_light_<tool>.py), one series per
+# tool / action / result. shopping actions: list | add | check | uncheck | remove | clear.
+# result: ok | duplicate (add: already on the list) | replay (a retried client_msg_id) |
+#         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
+LIGHT_TOOL_ACTIONS_TOTAL = Counter(
+    "bgw_light_tool_actions_total",
+    "Actions from the Light Phone tools (Shopping, Workout, Pantry)",
+    ["tool", "action", "result"],
+)
+for _a, _results in (
+    ("list", ("ok", "bad_request", "error")),
+    ("add", ("ok", "duplicate", "replay", "list_full", "too_many_lists", "bad_request", "error")),
+    ("check", ("ok", "not_found", "bad_request", "error")),
+    ("uncheck", ("ok", "not_found", "bad_request", "error")),
+    ("remove", ("ok", "not_found", "bad_request", "error")),
+    ("clear", ("ok", "bad_request", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
 #    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and

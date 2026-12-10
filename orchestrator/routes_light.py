@@ -182,6 +182,8 @@ async def register_device(request: Request):
             "voice": settings.light_voice_enabled and _voice_configured(),
             # The phone's own meeting alerts follow the same rule as the banner.
             "show_text": settings.light_show_text,
+            # The single-purpose tools: Shopping (routes_light_shopping) needs no flag.
+            "shopping": True,
         },
     }
     if outcome["push_error"]:

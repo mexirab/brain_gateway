@@ -34,6 +34,7 @@ from orchestrator.metrics import (
     EMBEDDING_HEALTHY,
     LIGHT_EDGE_BLOCKED_TOTAL,
     PHONE_CALENDAR_LAST_SYNC,
+    REQUEST_BODY_REFUSED_TOTAL,
 )
 
 # Configure structured JSON logging
@@ -96,6 +97,7 @@ from orchestrator.routes_light import admin_router as light_admin_router
 from orchestrator.routes_light import router as light_router
 from orchestrator.routes_light_messages import admin_router as messages_admin_router
 from orchestrator.routes_light_messages import router as messages_router
+from orchestrator.routes_light_shopping import router as light_shopping_router
 
 # First-boot setup wizard (`/api/setup/*`)
 from orchestrator.routes_setup import router as setup_router
@@ -300,14 +302,17 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         # published off the tailnet, its bodies are small JSON or one WAV, and
         # the phone always sends Content-Length. A GET with neither header has
         # no body and passes.
-        if (path.startswith("/light/") and "transfer-encoding" in request.headers) or (
+        light = path.startswith("/light/")
+        surface = "light" if light else "api"
+        if (light and "transfer-encoding" in request.headers) or (
             not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS
         ):
+            REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="length_required").inc()
             return JSONResponse({"error": "Content-Length required"}, status_code=411)
         if content_length:
             if path == LIGHT_VOICE_PATH and request.method == "POST":
                 limit = light_voice.max_body()
-            elif path.startswith("/light/"):
+            elif light:
                 limit = LIGHT_MAX_BODY
             elif request.method == "POST":
                 limit = _PATH_UPLOAD_LIMITS.get(path) or (
@@ -320,13 +325,16 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
                 # smaller per-path one (the 64 KB webhook) still applies.
                 limit = min(_PATH_UPLOAD_LIMITS.get(path, MAX_BODY_SIZE), MAX_BODY_SIZE)
             try:
-                if int(content_length) > limit:
-                    return JSONResponse(
-                        {"error": f"Request body too large (max {limit} bytes)"},
-                        status_code=413,
-                    )
+                too_large = int(content_length) > limit
             except ValueError:
+                REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="bad_length").inc()
                 return JSONResponse({"error": "Invalid Content-Length"}, status_code=400)
+            if too_large:
+                REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="too_large").inc()
+                return JSONResponse(
+                    {"error": f"Request body too large (max {limit} bytes)"},
+                    status_code=413,
+                )
         return await call_next(request)
 
 
@@ -439,6 +447,7 @@ app.include_router(setup_router)
 # BearerAuthMiddleware answers 404 for all of /light/* while LIGHT_ENABLED is
 # off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
 app.include_router(light_router)
+app.include_router(light_shopping_router)
 app.include_router(light_admin_router)
 # Messages on the Light Phone (/light/v1/messages/*, same auth as the bridge;
 # /api/messages/status for the owner). 404 feature_off while MESSAGES_ENABLED is off.
@@ -820,21 +829,9 @@ async def _startup_logic():
         webpush_manager.init()
     except Exception as e:
         logger.error("[WEBPUSH] Startup init failed: %s", type(e).__name__, exc_info=True)
-    try:
-        # Turns the bridge off when the orchestrator isn't on light-edge-net.
-        light_auth.startup_check()
-        if _cfg.light_enabled:
-            from orchestrator import light_push
-
-            light_push.init()
-            logger.info(
-                "[LIGHT] Light Phone bridge on (push %s)",
-                "configured" if light_push.allowed_hosts() else "off: LIGHT_PUSH_ALLOWED_HOSTS is empty",
-            )
-    except Exception as e:
-        # Fail closed: an unchecked edge setup must not serve the bridge.
-        object.__setattr__(_cfg, "light_enabled", False)
-        logger.error("[LIGHT] Startup init failed, bridge OFF: %s", type(e).__name__, exc_info=True)
+    # Light Phone bridge: edge-net check + push init, fails closed (bridge off)
+    # and records configured vs effective for LightBridgeOff. Never raises.
+    light_auth.start_bridge()
     # The message store behind the phone's Messages screen (never backed up).
     # Opened when messages are on, and also when they're off but a store is
     # still on disk: other people's messages must keep being pruned
@@ -875,11 +872,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(media_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MEDIA] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await media_maker.resume_pending()
         except Exception as e:
-            logger.error("[MEDIA] Startup resume failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup resume failed: %s at %s", exc_brief(e), exc_where(e))
     if _cfg.music_enabled:
         # make_music, after Web Push is up: prune old songs, then close the jobs
         # a restart cut off (ACE-Step can't hand them over any more) with a card.
@@ -888,11 +885,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(music_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MUSIC] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await music_maker.resume_pending()
         except Exception as e:
-            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s at %s", exc_brief(e), exc_where(e))
 
     # Pantry (F-015): a scan mid-vision when the process died can't resume —
     # flip it to failed so the review page offers Retry instead of spinning.
@@ -1241,46 +1238,21 @@ async def _startup_logic():
         if scheduler.get_job(_job_id) is None:
             job_heartbeat.forget(_hb_key)
 
-    # Initialize routine manager (F-006)
+    # Initialize routine manager (F-006): load the routines (the writable
+    # Settings shadow at ROUTINES_OVERRIDES_PATH wins over the read-only base)
+    # and register the routine_<id> cron jobs. Same function the Settings save
+    # calls, so startup and save can't disagree; routines_config.routine_cron_fields()
+    # is the one rule (a missing trigger.days = every day, days: [] = off), and
+    # each routine is scheduled on its own, so one bad routine can't stop the rest.
     if shared.ROUTINE_ENABLED:
-        from orchestrator.background_jobs import trigger_routine
-        from orchestrator.routine_manager import load_routines
-        from orchestrator.routines_config import effective_path as _routines_effective_path
+        from orchestrator.routines_config import reload_routines_and_reschedule
 
-        # Prefer the writable shadow at ROUTINES_OVERRIDES_PATH (settings-page edits)
-        # over the read-only base at ROUTINES_YAML_PATH. effective_path() handles the fallback.
-        _routines_path = _routines_effective_path()
-        await load_routines(_routines_path)
-
-        # Schedule routine triggers from YAML
         try:
-            import yaml
-
-            with open(_routines_path) as f:
-                _routines_data = yaml.safe_load(f) or {}
-            for _rid, _rdef in _routines_data.get("routines", {}).items():
-                _trigger = _rdef.get("trigger", {})
-                if _trigger.get("type") == "scheduled":
-                    _t = _trigger["time"]
-                    _hour, _minute = map(int, _t.split(":"))
-                    _days = _trigger.get("days", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
-                    _dow = ",".join(d[:3].lower() for d in _days)
-                    scheduler.add_job(
-                        trigger_routine,
-                        trigger="cron",
-                        hour=_hour,
-                        minute=_minute,
-                        day_of_week=_dow,
-                        args=[_rid],
-                        id=f"routine_{_rid}",
-                        name=f"Routine trigger: {_rid}",
-                        replace_existing=True,
-                    )
-                    logger.info(f"[SCHEDULER] Routine '{_rid}' scheduled at {_t} ({_dow})")
-        except FileNotFoundError:
-            logger.warning(f"[ROUTINE] Routines file not found: {_routines_path}")
-        except Exception as e:
-            logger.warning(f"[ROUTINE] Failed to schedule routine triggers: {e}")
+            await reload_routines_and_reschedule()
+        except Exception as e:  # noqa: BLE001
+            # ERROR: this leaves every routine unscheduled. Type only: messages
+            # can echo schedule values.
+            logger.error(f"[ROUTINE] Failed to schedule routine triggers: {type(e).__name__}")
 
     # Schedule ambient awareness jobs (F-010)
     if shared.AMBIENT_ENABLED:
@@ -1629,14 +1601,14 @@ async def _startup_logic():
 
                 media_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MEDIA] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MEDIA] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         if _cfg.music_enabled:
             try:
                 from orchestrator import music_maker
 
                 music_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MUSIC] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MUSIC] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             webpush_manager.prune_stale_subscriptions()
         except Exception as e:

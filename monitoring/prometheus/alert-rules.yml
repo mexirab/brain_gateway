@@ -112,7 +112,7 @@ groups:
           severity: critical
         annotations:
           summary: "Media storage /mnt/media is not mounted on Jupiter"
-          description: "node-exporter reports no filesystem at /mnt/media while the node is up. This disk holds the Immich photo library (~41GB) and its Postgres data directory, plus audiobooks/ebooks/podcasts. Immich Postgres logged 'could not open file global/pg_control: Input/output error' when this vanished on 2026-07-15. usb-storage-remount.service should have remounted it automatically; if this is firing, that recovery failed — check `systemctl status usb-storage-remount.service`. Once the disk is back (`lsblk`), `sudo systemctl start usb-storage-remount.service` mounts it and stops+starts the Immich/Audiobookshelf containers so Postgres recovers cleanly (`journalctl -u usb-storage-restart-stale -n 40`). Never `docker compose start` the whole Immich project: its ML container cannot start on this host (no /dev/kfd) and aborts the command before immich_server."
+          description: "node-exporter reports no filesystem at /mnt/media while the node is up. This disk holds the Immich library and its Postgres data directory, the audiobooks/ebooks/podcasts (~41GB) and the model archive (~5TB); the irreplaceable folders also have a nightly second copy on /mnt/mirror (media-mirror). Immich Postgres logged 'could not open file global/pg_control: Input/output error' when this vanished on 2026-07-15. usb-storage-remount.service should have remounted it automatically; if this is firing, that recovery failed — check `systemctl status usb-storage-remount.service`. Once the disk is back (`lsblk`), `sudo systemctl start usb-storage-remount.service` mounts it and stops+starts the Immich/Audiobookshelf containers so Postgres recovers cleanly (`journalctl -u usb-storage-restart-stale -n 40`). Never `docker compose start` the whole Immich project: its ML container cannot start on this host (no /dev/kfd) and aborts the command before immich_server."
 
       # -- Containers still on a disconnected disk -----------------------------
       # The *MountMissing rules above only check the HOST mount. On 2026-10-31
@@ -366,21 +366,22 @@ groups:
           summary: "A {{ $labels.node }} GPU is at {{ $value }}°C"
           description: "GPU temp is {{ $value }}C on {{ $labels.node }}."
 
-      # / on every node, plus Jupiter's USB disks: /mnt/logging (Prometheus
+      # / on every node, plus Jupiter's data disks: /mnt/logging (Prometheus
       # TSDB, Loki, Grafana, Alertmanager state), /mnt/documents (Paperless and
-      # its Postgres), /mnt/media (Immich and its Postgres). A full /mnt/logging
+      # its Postgres), /mnt/media (Immich and its Postgres, audiobooks, the model
+      # archive), /mnt/mirror (the media mirror NVMe). A full /mnt/logging
       # stops Prometheus and Loki writing, which can take all alerting down with
       # them. Disks fill over days (/mnt/logging grew ~0.14 GiB/day in Oct
       # 2026), so quiet tier with a 24h repeat, not a page. job= pinned for the
       # netdata honor_labels reason given at LoggingMountMissing above.
       - alert: DiskSpaceLow
-        expr: (1 - node_filesystem_avail_bytes{job="node-exporter", mountpoint=~"/|/mnt/(logging|documents|media)"} / node_filesystem_size_bytes{job="node-exporter", mountpoint=~"/|/mnt/(logging|documents|media)"}) > 0.90
+        expr: (1 - node_filesystem_avail_bytes{job="node-exporter", mountpoint=~"/|/mnt/(logging|documents|media|mirror)"} / node_filesystem_size_bytes{job="node-exporter", mountpoint=~"/|/mnt/(logging|documents|media|mirror)"}) > 0.90
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "Disk >90% full on {{ $labels.node }} {{ $labels.mountpoint }}"
-          description: "{{ $labels.mountpoint }} on {{ $labels.node }} is {{ $value | humanizePercentage }} full. Find the space with `sudo du -xh --max-depth=2 {{ $labels.mountpoint }} | sort -h | tail -20` and `docker system df`. On /mnt/logging, Prometheus (30d) and Loki (720h) are time-retained only, with no size cap — if `du` points at loki/, find the noisy source in Grafana Explore with `topk(10, sum by (service_name, container, host) (bytes_over_time({service_name=~\".+\"}[24h])))`. Free space before it hits 100 %: a full /mnt/logging stops Prometheus and Loki writing, which can take all alerting down with them."
+          description: "{{ $labels.mountpoint }} on {{ $labels.node }} is {{ $value | humanizePercentage }} full. On /mnt/mirror (the media mirror), run `du` first: a sudden huge file in an Audiobookshelf or Immich folder is worth treating as an attack, and /mnt/mirror/.deleted/<stamp>/ holds the only copies of what left the source in the last 30 days, so remove those last, oldest stamp first, and only once you know what they are. Find the space with `sudo du -xh --max-depth=2 {{ $labels.mountpoint }} | sort -h | tail -20` and `docker system df`. On /mnt/logging, Prometheus (30d) and Loki (720h) are time-retained only, with no size cap — if `du` points at loki/, find the noisy source in Grafana Explore with `topk(10, sum by (service_name, container, host) (bytes_over_time({service_name=~\".+\"}[24h])))`. Free space before it hits 100 %: a full /mnt/logging stops Prometheus and Loki writing, which can take all alerting down with them."
 
       # The brain runs on the Helios RTX 5090 (GPU0) alone since 2026-12-08
       # (llama-server-primary.service, Qwen4-35B-A3B-Unbound Q4_K_M at 64K): ~7 GiB free
@@ -513,12 +514,13 @@ groups:
           severity: critical
         annotations:
           summary: "Embedding model can't encode — Jess's memory is offline"
-          description: "The startup self-test failed: memory search, RAG context, memory-palace writes and auto_learn all fail. Check `docker logs brain-orchestrator | grep EMBEDDING` and the transformers pin in orchestrator/requirements.txt (nomic remote code needs transformers<5.12)."
+          description: "The startup self-test failed: memory search, RAG context, memory-palace writes and auto_learn all fail. Check `docker logs brain-orchestrator | grep EMBEDDING`. `Model load FAILED` = not in the offline HF cache: `docker exec brain-orchestrator python -m orchestrator.embedding_pin fetch` + `docker restart brain-orchestrator`. `Model REFUSED` = remote code not from the pinned commit. `Self-test FAILED` alone = check the transformers pin in orchestrator/requirements.txt (nomic remote code needs transformers<5.12). See docs/MEMPALACE.md → Embedding model."
 
       - alert: EmbeddingErrors
         # Runtime twin of EmbeddingModelBroken (which only runs at boot): the
         # 2026-10-02 -> 10-15 outage failed every encode() for 12 days with no
-        # alert. Counted in shared._CountingEmbedder for every caller. Quiet
+        # alert. Counted in shared._CountingEmbedder for every caller (failures
+        # of a loaded model; memory-off encodes are not counted). Quiet
         # tier: chat still works, and a broken model pages via
         # EmbeddingModelBroken on the next restart. keep_firing_for stops it
         # resolving overnight just because nobody is using memory.
@@ -823,7 +825,7 @@ groups:
           severity: info
         annotations:
           summary: "Jess tried writes nobody asked for after reading outside content (blocked)"
-          description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web; or announcement: a reply to a calendar / briefing / ambient / routine_event announcement (routine_event = a routine step that named a calendar event, and the rest of that routine), where a bare 'okay' is refused by design; trigger=announcement with only a plain routine step, reminder or selfcare nudge since the user's previous message is a misclassification: investigate (first look for the fail-closed 'Announcement history unreadable' / 'Announcement check failed' lines); earlier_announcement: such an announcement further back in the conversation; prior_reply: a reply to Jess's reply from a turn that read outside content — implicit requests ('the vet at 5', '5pm') cost a yes on those turns, and a vague offer answered with a yes is refused again, so two blocks in one conversation can be one exchange). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
+          description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web; or announcement: a reply to a calendar / briefing / ambient / routine_event announcement (routine_event = a routine step that named a calendar event, and the rest of that routine), where a bare 'okay' is refused by design; trigger=announcement with only a plain routine step, reminder or selfcare nudge since the user's previous message is a misclassification: investigate (first look for the fail-closed 'Announcement history unreadable' / 'Announcement check failed' lines); earlier_announcement: such an announcement further back in the conversation; prior_reply: a reply to Jess's reply from a turn that read outside content — implicit requests ('the vet at 5', '5pm') cost a yes on those turns, and a vague offer answered with a yes is refused again, so two blocks in one conversation can be one exchange; an update_data meds or project change on such a turn needs words that state it, so one meds edit can be refused once or twice before the yes). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
 
   # ===========================================================================
   # Self-Hosted App Server (Jupiter)
@@ -1144,17 +1146,59 @@ groups:
           summary: "Bad Light Phone tokens are hammering /light/v1"
           description: "More than 20 requests with a wrong or missing LIGHT_TOKEN arrived in a minute through Tailscale Funnel. The phone's valid token still works. If it persists, turn Funnel off (`sudo tailscale funnel --https=10000 off`) or rotate LIGHT_TOKEN; if a phone was re-paired recently, it may hold the old token. docs/LIGHT_PHONE.md → Rotating the token."
       - alert: LightPhoneSilent
-        # A paired phone that stops calling /light/v1 (Funnel off, light-edge
-        # down, token rotated without re-pairing, phone dead). Push wakes can
-        # still return ok from Light's gateway, so LightPushFailing can't see
-        # this. The gauge is seeded from the table at startup.
-        expr: bgw_light_devices > 0 and (time() - bgw_light_last_seen_timestamp_seconds) > 3 * 3600
+        # An approved phone that stops calling /light/v1 (Funnel off,
+        # light-edge down, token rotated without re-pairing, phone dead or
+        # lost). Push wakes can still return ok from Light's gateway, so
+        # LightPushFailing can't see this.
+        # Gated on approved phones, push or not (bgw_light_devices_approved).
+        # Until 2026-12-09 it was gated on bgw_light_devices, which counts only
+        # phones with a working push endpoint; the live phone has none (LightOS
+        # hasn't offered one), so that gauge read 0 and this could never fire.
+        # 12h: the tool polls /status + /sync about every 15 min in the
+        # background, so a phone that is on and healthy is rarely quiet for
+        # long. But Android's Doze can space background work on a phone lying
+        # still hours apart (up to ~6h), and the phone may be switched off
+        # overnight (8-10h). 12h + for: 30m stays quiet through a night off and
+        # still catches a broken Funnel / edge / token within ~12.5h. Both
+        # gauges are set from the table at startup and on every approve /
+        # remove, so a restart or an approval doesn't read as "never seen".
+        # One last-seen for all phones: a second approved phone that keeps
+        # calling masks a silent one. Value = seconds since the last call.
+        # keep_firing_for: an orchestrator restart drops both series for a
+        # scrape or two (30 restarts in the week to 2026-12-09); without it a
+        # firing alert would send a false "resolved", then fire again 30m later.
+        # A phone left off for days repeats once a day (own route, 24h).
+        expr: (time() - bgw_light_last_seen_timestamp_seconds) > 12 * 3600 and bgw_light_devices_approved > 0
         for: 30m
+        keep_firing_for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "The Light Phone hasn't reached Jess in 3h+"
-          description: "A Light Phone with push set up hasn't called /light/v1 for over 3 hours, so reminders stop counting as delivered to it. Check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
+          summary: "The Light Phone hasn't reached Jess in {{ $value | humanizeDuration }}"
+          description: "No approved Light Phone has called /light/v1 for {{ $value | humanizeDuration }} (fires past 12h), so the phone's chat, voice and Today screen can't reach Jess (and with push set up, reminders stop counting as delivered to it). Switched off longer than a night, or Funnel turned off on purpose (LightAuthLockout runbook)? Then silence this in Alertmanager. Otherwise check from outside the tailnet: `curl https://<jupiter>.<tailnet>.ts.net:10000/light/v1/status` should answer 401 (Funnel + light-edge up); `tailscale funnel status`; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list` (last_seen per phone). docs/LIGHT_PHONE.md."
+      - alert: LightBridgeOff
+        # LIGHT_ENABLED=true in Jupiter .env, but the bridge turned itself off
+        # at startup: the config validator refused the Light settings (token
+        # short or shared with another secret, LIGHT_SELF_URL not loopback,
+        # LIGHT_EDGE_* invalid), the orchestrator isn't on light-edge-net
+        # (light_auth.startup_check), or push init raised. Every /light/ call
+        # then 404s uncounted, and LightPhoneSilent can't fire (it is gated on
+        # approved phones, and none is counted while the bridge is off), so
+        # before this alert only an ERROR log line said so.
+        # Both series are set once at startup (light_auth.start_bridge) and stay
+        # until the next restart; the fix always needs one. ignoring(state):
+        # the two series differ only in that label. for: 5m is enough for a
+        # state that never flaps. keep_firing_for: a restart drops both series
+        # for a scrape or two; without it a firing alert would send a false
+        # "resolved", then fire again 5m later. Own route, 24h repeat.
+        expr: bgw_light_enabled{state="configured"} == 1 unless ignoring(state) bgw_light_enabled{state="effective"} == 1
+        for: 5m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Light Phone bridge is OFF although LIGHT_ENABLED=true"
+          description: "The orchestrator turned the Light Phone bridge off at startup, so every phone call to /light/v1 gets 404: no chat, voice, Today screen or reminders on the phone, and LightPhoneSilent can't warn about it. The cause is the newest line with \"bridge OFF\" in it: `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1`, or Grafana Explore → Loki `{container=\"brain-orchestrator\"} |= \"bridge OFF\"` (30 days). `LIGHT_ENABLED=true but <reason>` = fix that setting in Jupiter .env (LIGHT_TOKEN ≥ 32 chars and not equal to another secret, LIGHT_SELF_URL http://127.0.0.1:<port>, LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS). `LIGHT_EDGE_ADDRESS … is not an address of this container` = the orchestrator isn't on light-edge-net: compare the light-edge-net block in docker-compose.yml with LIGHT_EDGE_* in .env. `Startup init failed` = an unexpected exception: its traceback is in the same line (`exception` field). Then `docker compose up -d --force-recreate orchestrator` (.env is read once at start). Meant to turn the bridge off? Set LIGHT_ENABLED=false and recreate. monitoring/README.md → Light Phone bridge."
       - alert: AnnouncementSpeakerUnavailable
         # HA 200s play_media on an `unavailable` Cast entity, so before
         # 2026-10-02 a dead speaker logged as a delivered announcement and the
@@ -1315,6 +1359,25 @@ groups:
         annotations:
           summary: "Grist backup is stale (>36h)"
           description: "The nightly Grist backup hasn't succeeded in {{ $value | humanizeDuration }}. Check the cron + /home/labadmin/gateway_nerves/grist/backup_grist.sh (log: /home/labadmin/grist/backup.log)."
+      - alert: JessMediaMirrorStale
+        # Second copy of /mnt/media's irreplaceable folders (audiobooks +
+        # Audiobookshelf, the Immich library, the model archive's jess-live) on
+        # Jupiter's /mnt/mirror NVMe. scripts/media_mirror.py runs nightly from
+        # media-mirror.timer and writes this only after a fully good run, so a
+        # failed item or a HELD one (too many files leaving the mirror tonight or in 30 days:
+        # it copies nothing and stays held until accepted) keeps it firing. Quiet tier: the primary
+        # copy on /mnt/media is still there. The absent() branch only fires where
+        # /mnt/mirror is mounted, so a fresh install without the mirror stays quiet.
+        expr: |
+          time() - jess_media_mirror_success_timestamp_seconds > 129600
+          or (absent(jess_media_mirror_success_timestamp_seconds)
+              and on() count(node_filesystem_size_bytes{job="node-exporter", mountpoint="/mnt/mirror"}) > 0)
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "Media mirror is stale (>36h) or never ran"
+          description: "The nightly /mnt/media → /mnt/mirror copy hasn't fully succeeded for 36 h (or its metric is missing), so the audiobooks, the Immich library and jess-live are down to one copy. `journalctl -u media-mirror -n 30` names each failed or HELD item and what to do; `findmnt /mnt/media /mnt/mirror` checks both disks. HELD = more files would leave the mirror (deleted, replaced or changed type, tonight or in 30 days; or new data that wouldn't fit) than the limit, and nothing was copied: see which with `sudo /usr/local/sbin/media-mirror --check --list`; if it's expected, run the `echo <N> | sudo tee /mnt/mirror/.accept/<folder>` line the journal printed, then `sudo systemctl start media-mirror` (a real copy only runs through the unit). Runbook: docs/BACKUP.md → Local mirror of /mnt/media."
       - alert: ExchangeCalendarSyncStale
         # The work (Exchange) calendar only reaches Jess through the iPhone
         # Shortcut → POST /api/calendar/sync. If it stops (Shortcut disabled,

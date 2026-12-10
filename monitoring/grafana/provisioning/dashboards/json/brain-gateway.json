@@ -14275,7 +14275,7 @@
     },
     {
       "type": "row",
-      "title": "Sleep Wind-Down",
+      "title": "Light Phone",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -14285,6 +14285,946 @@
         "y": 408
       },
       "id": 186
+    },
+    {
+      "type": "stat",
+      "title": "Light Bridge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "2 * max(bgw_light_enabled{state=\"configured\"}) - max(bgw_light_enabled{state=\"effective\"})",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OFF IN .ENV",
+                  "color": "blue",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ON",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "TURNED ITSELF OFF",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Whether the Light Phone bridge serves /light/v1. OFF IN .ENV = LIGHT_ENABLED=false (expected if you don't use the phone). TURNED ITSELF OFF = .env has LIGHT_ENABLED=true but the orchestrator switched the bridge off at startup, so the phone gets 404 on every call and LightPhoneSilent can't fire: LightBridgeOff. The cause is one ERROR line: docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' (a refused Light setting, the orchestrator not on light-edge-net, or an init failure). Fix it, then docker compose up -d --force-recreate orchestrator. Set once at startup. No data = orchestrator down.",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 409
+      },
+      "id": 187
+    },
+    {
+      "type": "stat",
+      "title": "Since the Light Phone Last Called",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 21600
+              },
+              {
+                "color": "red",
+                "value": 43200
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "How long since an approved Light Phone last called /light/v1 (any call: status, sync, chat, voice). The tool polls about every 15 min while the phone is on, but Android's Doze can space that hours apart on a phone lying still, and the phone may be off overnight. Orange at 6h; red at 12h = LightPhoneSilent's threshold (it fires 30 min later). One timestamp for all phones: a second phone that keeps calling hides a silent one. 'No data' = no approved phone, or the bridge is off (the Light Bridge stat says which kind of off).",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 409
+      },
+      "id": 188
+    },
+    {
+      "type": "stat",
+      "title": "Approved Light Phones",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_light_devices_approved",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "yellow",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Approved phones, push or not (LightPhoneSilent's gate). 0 with LIGHT_ENABLED=false is expected. 0 while .env has LIGHT_ENABLED=true: either the phone was removed or never approved (python3 scripts/light_pair.py --list), or the bridge switched itself off at startup (Light Bridge stat red, LightBridgeOff).",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 409
+      },
+      "id": 189
+    },
+    {
+      "type": "stat",
+      "title": "Push-Capable Light Phones",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "bgw_light_devices",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Approved phones with a working push endpoint. 0 is normal while LightOS gives the phone no push endpoint (it still polls). A drop after a push came back 'gone' is the lasting sign behind LightPushFailing, which clears by itself 6h later.",
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 409
+      },
+      "id": 190
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Chat Turns (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_chat_turns_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "done = answered while the phone waited; late = answered after it stopped waiting (a push wake when the phone has push, else the reply arrives at the next /sync, ~15 min); asleep = brain asleep and no wake (off, or it couldn't be sent); asleep_timeout = a woken brain never came up; busy = 2 turns already running; rate_limited / duplicate / error. A voice turn's think stage counts here too. No data = no turns in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 414
+      },
+      "id": 191
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Voice Turns (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, result) (increase(bgw_light_voice_turns_total[6h])) > 0",
+          "legendFormat": "{{kind}} / {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "kind: turn = the phone spoke; speak = 'Hear it' on a typed reply. empty = nothing heard. stt_down, by the WARNING's reason: wake_off = speech-to-text unreachable and wake off; wake_failed = the wake call failed; wake_timeout = woken but not ready in time; stt_error = reachable but the transcription failed. brain_error = the chat turn was refused, timed out (chat_timeout), or ended asleep / asleep_timeout / error (the apology is still spoken). tts_down = the voice failed, the text reply still stands. bad_audio / busy / rate_limited / duplicate / error. Each failed job logs one WARNING '[LIGHT] Voice job \u2026 ended <result> (<reason>)'. No data = no voice turns in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 414
+      },
+      "id": 192
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Shortcuts Run (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Home Assistant shortcuts from the phone. refused = ha_guard said no; unknown = no such shortcut; unknown_entity = HA doesn't know a device in it; ha_error = the HA call failed; config_error = HA not configured. No data = none run in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 414
+      },
+      "id": 193
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Turn Time p95 (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(bgw_light_chat_duration_seconds_bucket[6h])))",
+          "legendFormat": "chat turn",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(bgw_light_voice_stage_seconds_bucket[6h])))",
+          "legendFormat": "voice {{stage}}",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Chat turn = message in to reply ready; it includes voice turns' think stage. Voice stages: transcribe (includes a Helios wake, so 1-3 min after a sleep is normal), think (the chat turn), speak (all TTS segments together). Gaps = no turns in the window.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 414
+      },
+      "id": 194
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Push Wake-ups (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_light_push_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "One per device per wake. Sent: ok; gone = the endpoint was dropped (404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: debounced; no_devices (no phone has push: the live phone today); stale = during the debounce the phone was removed, unapproved or lost its push endpoint. LightPushFailing fires on failures with no ok in 6h.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 422
+      },
+      "id": 195
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Auth Refusals (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(bgw_light_auth_failures_total[1h])) > 0",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_light_lockouts_total[1h])) > 0",
+          "legendFormat": "lockouts",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(bgw_light_edge_blocked_total[1h])) > 0",
+          "legendFormat": "edge: path outside /light/v1",
+          "range": true,
+          "instant": false,
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Refused /light/v1 requests. missing / bad_token = no or wrong LIGHT_TOKEN: Funnel is public, so some of this is the internet; locked_out = a bad token during a lockout; lockouts = more than 20 bad tokens in a minute (LightAuthLockout). bad_device (a bad X-Light-Device header) and rate_limited (a phone over its per-minute budget) need the real token, so they are never internet noise. A steady bad_token at the poll rate (~4/h) while the age stat grows = the phone holds a rotated token: re-pair it. The edge line should never appear: light-edge forwarded a path outside /light/v1. No data = nothing refused in the hour.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 422
+      },
+      "id": 196
+    },
+    {
+      "type": "timeseries",
+      "title": "Request Bodies Refused Before Auth, All Routes (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (surface, reason) (increase(bgw_request_body_refused_total[1h])) > 0",
+          "legendFormat": "{{surface}} / {{reason}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "RequestSizeLimitMiddleware refusals, before any auth. surface: light = any /light/ path (from Funnel, the LAN or the tailnet), api = every other route. reason: length_required (411: no length where one is needed, or any Transfer-Encoding on /light/), too_large (413), bad_length (400). No alert on purpose: anyone on the internet can drive surface=light. A steady light / length_required line right after a phone update = the app started sending chunked bodies. No data = nothing refused in the hour.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 422
+      },
+      "id": 197
+    },
+    {
+      "type": "row",
+      "title": "Sleep Wind-Down",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 430
+      },
+      "id": 198
     },
     {
       "type": "stat",
@@ -14350,9 +15290,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 409
+        "y": 431
       },
-      "id": 187
+      "id": 199
     },
     {
       "type": "stat",
@@ -14418,9 +15358,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 409
+        "y": 431
       },
-      "id": 188
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -14504,9 +15444,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 409
+        "y": 431
       },
-      "id": 189
+      "id": 201
     },
     {
       "type": "stat",
@@ -14572,9 +15512,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 409
+        "y": 431
       },
-      "id": 190
+      "id": 202
     },
     {
       "type": "row",
@@ -14585,9 +15525,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 417
+        "y": 439
       },
-      "id": 191
+      "id": 203
     },
     {
       "type": "stat",
@@ -14653,9 +15593,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 418
+        "y": 440
       },
-      "id": 192
+      "id": 204
     },
     {
       "type": "timeseries",
@@ -14739,9 +15679,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 418
+        "y": 440
       },
-      "id": 193
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -14825,9 +15765,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 418
+        "y": 440
       },
-      "id": 194
+      "id": 206
     },
     {
       "type": "row",
@@ -14838,9 +15778,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 426
+        "y": 448
       },
-      "id": 195
+      "id": 207
     },
     {
       "type": "stat",
@@ -14910,9 +15850,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 427
+        "y": 449
       },
-      "id": 196
+      "id": 208
     },
     {
       "type": "timeseries",
@@ -14996,9 +15936,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 427
+        "y": 449
       },
-      "id": 197
+      "id": 209
     },
     {
       "type": "timeseries",
@@ -15082,9 +16022,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 427
+        "y": 449
       },
-      "id": 198
+      "id": 210
     },
     {
       "type": "logs",
@@ -15123,9 +16063,9 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 435
+        "y": 457
       },
-      "id": 199
+      "id": 211
     },
     {
       "type": "row",
@@ -15136,9 +16076,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 443
+        "y": 465
       },
-      "id": 200
+      "id": 212
     },
     {
       "type": "timeseries",
@@ -15222,9 +16162,9 @@
         "h": 8,
         "w": 4,
         "x": 0,
-        "y": 444
+        "y": 466
       },
-      "id": 201
+      "id": 213
     },
     {
       "type": "timeseries",
@@ -15332,9 +16272,9 @@
         "h": 8,
         "w": 4,
         "x": 4,
-        "y": 444
+        "y": 466
       },
-      "id": 202
+      "id": 214
     },
     {
       "type": "timeseries",
@@ -15430,9 +16370,9 @@
         "h": 8,
         "w": 4,
         "x": 8,
-        "y": 444
+        "y": 466
       },
-      "id": 203
+      "id": 215
     },
     {
       "type": "logs",
@@ -15471,9 +16411,9 @@
         "h": 8,
         "w": 4,
         "x": 12,
-        "y": 444
+        "y": 466
       },
-      "id": 204
+      "id": 216
     },
     {
       "type": "timeseries",
@@ -15557,9 +16497,9 @@
         "h": 8,
         "w": 4,
         "x": 16,
-        "y": 444
+        "y": 466
       },
-      "id": 205
+      "id": 217
     },
     {
       "type": "timeseries",
@@ -15643,9 +16583,9 @@
         "h": 8,
         "w": 4,
         "x": 20,
-        "y": 444
+        "y": 466
       },
-      "id": 206
+      "id": 218
     },
     {
       "type": "timeseries",
@@ -15741,9 +16681,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 452
+        "y": 474
       },
-      "id": 207
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -15851,9 +16791,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 452
+        "y": 474
       },
-      "id": 208
+      "id": 220
     },
     {
       "type": "stat",
@@ -15923,9 +16863,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 452
+        "y": 474
       },
-      "id": 209
+      "id": 221
     },
     {
       "type": "row",
@@ -15936,9 +16876,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 460
+        "y": 482
       },
-      "id": 210
+      "id": 222
     },
     {
       "type": "stat",
@@ -15999,9 +16939,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 461
+        "y": 483
       },
-      "id": 211
+      "id": 223
     },
     {
       "type": "timeseries",
@@ -16085,9 +17025,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 461
+        "y": 483
       },
-      "id": 212
+      "id": 224
     },
     {
       "type": "stat",
@@ -16148,9 +17088,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 461
+        "y": 483
       },
-      "id": 213
+      "id": 225
     },
     {
       "type": "timeseries",
@@ -16238,9 +17178,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 469
+        "y": 491
       },
-      "id": 214
+      "id": 226
     },
     {
       "type": "stat",
@@ -16306,9 +17246,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 469
+        "y": 491
       },
-      "id": 215
+      "id": 227
     },
     {
       "type": "stat",
@@ -16374,9 +17314,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 469
+        "y": 491
       },
-      "id": 216
+      "id": 228
     },
     {
       "type": "stat",
@@ -16442,9 +17382,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 469
+        "y": 491
       },
-      "id": 217
+      "id": 229
     },
     {
       "type": "stat",
@@ -16510,9 +17450,9 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 477
+        "y": 499
       },
-      "id": 218
+      "id": 230
     },
     {
       "type": "timeseries",
@@ -16596,9 +17536,9 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 477
+        "y": 499
       },
-      "id": 219
+      "id": 231
     },
     {
       "type": "timeseries",
@@ -16706,9 +17646,9 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 477
+        "y": 499
       },
-      "id": 220
+      "id": 232
     },
     {
       "type": "stat",
@@ -16770,9 +17710,9 @@
         "h": 5,
         "w": 6,
         "x": 0,
-        "y": 485
+        "y": 507
       },
-      "id": 221
+      "id": 233
     },
     {
       "type": "stat",
@@ -16842,9 +17782,9 @@
         "h": 5,
         "w": 6,
         "x": 6,
-        "y": 485
+        "y": 507
       },
-      "id": 222
+      "id": 234
     },
     {
       "type": "timeseries",
@@ -16928,9 +17868,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 485
+        "y": 507
       },
-      "id": 223
+      "id": 235
     },
     {
       "type": "timeseries",
@@ -17014,9 +17954,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 485
+        "y": 507
       },
-      "id": 224
+      "id": 236
     },
     {
       "type": "row",
@@ -17027,9 +17967,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 493
+        "y": 515
       },
-      "id": 225
+      "id": 237
     },
     {
       "type": "stat",
@@ -17091,9 +18031,9 @@
         "h": 6,
         "w": 4,
         "x": 0,
-        "y": 494
+        "y": 516
       },
-      "id": 226
+      "id": 238
     },
     {
       "type": "stat",
@@ -17165,9 +18105,9 @@
         "h": 6,
         "w": 4,
         "x": 4,
-        "y": 494
+        "y": 516
       },
-      "id": 227
+      "id": 239
     },
     {
       "type": "stat",
@@ -17243,9 +18183,9 @@
         "h": 6,
         "w": 4,
         "x": 8,
-        "y": 494
+        "y": 516
       },
-      "id": 228
+      "id": 240
     },
     {
       "type": "stat",
@@ -17325,9 +18265,9 @@
         "h": 6,
         "w": 4,
         "x": 12,
-        "y": 494
+        "y": 516
       },
-      "id": 229
+      "id": 241
     },
     {
       "type": "timeseries",
@@ -17411,9 +18351,9 @@
         "h": 6,
         "w": 8,
         "x": 16,
-        "y": 494
+        "y": 516
       },
-      "id": 230
+      "id": 242
     },
     {
       "type": "row",
@@ -17424,9 +18364,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 500
+        "y": 522
       },
-      "id": 231
+      "id": 243
     },
     {
       "type": "logs",
@@ -17465,9 +18405,9 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 501
+        "y": 523
       },
-      "id": 232
+      "id": 244
     },
     {
       "type": "logs",
@@ -17506,9 +18446,9 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 501
+        "y": 523
       },
-      "id": 233
+      "id": 245
     }
   ]
 }

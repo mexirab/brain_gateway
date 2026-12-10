@@ -48,12 +48,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from orchestrator.config import settings
-from orchestrator.metrics import LIGHT_DEVICES, LIGHT_LAST_SEEN, LIGHT_PUSH_TOTAL
+from orchestrator.metrics import LIGHT_DEVICES, LIGHT_DEVICES_APPROVED, LIGHT_LAST_SEEN, LIGHT_PUSH_TOTAL
 from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
 
-MAX_DEVICES = 5
+# Each Light tool pairs as its own device (Jess, Shopping, Workout, Pantry = 4),
+# leaving room to re-pair one before removing the old row.
+MAX_DEVICES = 8
 MAX_PENDING = 2  # unapproved rows; the owner clears them with --remove / --approve
 NEW_DEVICES_PER_HOUR = 3  # new device ids admitted (approved or pending) per hour
 # A phone counts as reachable for reminder delivery if it synced this recently,
@@ -73,6 +75,7 @@ _pairing_until: float = 0.0
 _window_used_until: float = 0.0
 _new_device_times: deque = deque()
 _register_lock = threading.Lock()
+_gauge_lock = threading.Lock()
 
 
 def _now() -> str:
@@ -217,7 +220,7 @@ def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: 
             if took_slot:
                 open_pairing()  # the window wasn't used: give it back
             raise
-    _refresh_gauge()
+    _refresh_gauges()
     device = get_device(device_id)
     if device is None:  # removed between the write and the read
         return _refused("not_registered")
@@ -248,14 +251,19 @@ def get_device(device_id: str) -> Optional[Dict[str, Any]]:
 
 
 def touch(device_id: str) -> Optional[str]:
-    """Stamp last_seen_at. Returns None (not paired), "pending" or "approved"."""
+    """Stamp last_seen_at. Returns None (not paired), "pending" or "approved".
+
+    An approved phone's call re-reads the gauges from the table (one small
+    query) rather than setting last-seen to now: a phone removed while its
+    call was in flight can't leave a fresh last-seen behind, and a failed
+    refresh is retried on the next call."""
     with get_db() as conn:
         row = conn.execute("SELECT approved FROM light_devices WHERE id = ?", (device_id,)).fetchone()
         if row is None:
             return None
         conn.execute("UPDATE light_devices SET last_seen_at = ? WHERE id = ?", (_now(), device_id))
     if row["approved"]:
-        LIGHT_LAST_SEEN.set(time.time())
+        _refresh_gauges()
         return "approved"
     return "pending"
 
@@ -263,7 +271,7 @@ def touch(device_id: str) -> Optional[str]:
 def approve_device(device_id: str) -> bool:
     with get_db() as conn:
         changed = conn.execute("UPDATE light_devices SET approved = 1 WHERE id = ?", (device_id,)).rowcount > 0
-    _refresh_gauge()
+    _refresh_gauges()
     return changed
 
 
@@ -275,14 +283,14 @@ def clear_push(device_id: str) -> bool:
             ).rowcount
             > 0
         )
-    _refresh_gauge()
+    _refresh_gauges()
     return changed
 
 
 def delete_device(device_id: str) -> bool:
     with get_db() as conn:
         deleted = conn.execute("DELETE FROM light_devices WHERE id = ?", (device_id,)).rowcount > 0
-    _refresh_gauge()
+    _refresh_gauges()
     return deleted
 
 
@@ -333,24 +341,44 @@ def has_reachable_device() -> bool:
     return row is not None
 
 
-def _refresh_gauge() -> None:
+def _refresh_gauges() -> None:
+    """Set the device gauges from the table: push-capable phones, approved
+    phones (push or not), and the newest approved last-seen.
+
+    LightPhoneSilent reads the last two. Called at startup, on every approved
+    phone's call (``touch``) and after every write that can change them
+    (register, approve, clear push, remove, a 'gone' wake), so a restart, an
+    approval or a removal moves the alert's inputs at once: an approved
+    phone's earlier calls (while pending, or its registration) count as seen,
+    and removing the newest phone falls back to the next one. 0 last-seen =
+    no approved phone.
+
+    The table is the only source: one query (one snapshot) under
+    ``_gauge_lock``, and every caller has committed first, so the last
+    refresh leaves the newest state; all three are set together or not at
+    all. A failure keeps the old values until the next call, registration,
+    approval, removal or restart (a removal of the last phone that fails to
+    refresh is only healed by the next restart or pairing).
+    """
     try:
-        LIGHT_DEVICES.set(len(_push_devices()))
+        with _gauge_lock:
+            with get_db() as conn:
+                approved, push, last_seen = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(push_state = 'ok' AND push_endpoint IS NOT NULL), 0),"
+                    " MAX(last_seen_at) FROM light_devices WHERE approved = 1"
+                ).fetchone()
+            seen = datetime.fromisoformat(last_seen).timestamp() if last_seen else 0
+            LIGHT_DEVICES.set(push)
+            LIGHT_DEVICES_APPROVED.set(approved)
+            LIGHT_LAST_SEEN.set(seen)
     except Exception as e:  # noqa: BLE001 — a gauge must never break a write
-        logger.debug("[LIGHT] Device gauge refresh failed: %s", type(e).__name__)
+        logger.warning("[LIGHT] Device gauge refresh failed: %s", type(e).__name__)
 
 
 def init() -> None:
-    """Startup: set the device gauge, and the last-seen gauge from the table
-    (so an age-based alert doesn't read "never seen" after every restart)."""
-    _refresh_gauge()
-    try:
-        with get_db() as conn:
-            row = conn.execute("SELECT MAX(last_seen_at) FROM light_devices WHERE approved = 1").fetchone()
-        if row and row[0]:
-            LIGHT_LAST_SEEN.set(datetime.fromisoformat(row[0]).timestamp())
-    except Exception as e:  # noqa: BLE001 — a gauge must never break startup
-        logger.debug("[LIGHT] Last-seen gauge seed failed: %s", type(e).__name__)
+    """Startup: seed the device and last-seen gauges from the table (so the
+    age-based LightPhoneSilent doesn't read "never seen" after every restart)."""
+    _refresh_gauges()
 
 
 def _set_push_result(device_id: str, endpoint: str, result: str) -> None:
@@ -369,7 +397,7 @@ def _set_push_result(device_id: str, endpoint: str, result: str) -> None:
                 (_now(), result, device_id, endpoint),
             )
     if result == "gone":
-        _refresh_gauge()
+        _refresh_gauges()
 
 
 # ---------------------------------------------------------------------------
