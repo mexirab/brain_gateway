@@ -559,7 +559,7 @@ The `/light/v1/*` API for the Light Phone III "Jess" tool (`orchestrator/light_*
 - `LIGHT_SELF_URL` isn't plain http on a loopback host (the relay carries API_TOKEN);
 - `LIGHT_EDGE_SUBNET` isn't an IPv4 network of /16 or narrower, or `LIGHT_EDGE_ADDRESS` isn't inside it.
 
-At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_ADDRESS`. Numeric values are clamped.
+At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_ADDRESS`, or if its init raises. Every one of these logs an ERROR containing `bridge OFF`, and `LightBridgeOff` fires (`bgw_light_enabled`: configured vs effective; runbook in `monitoring/README.md` → Light Phone bridge). Numeric values are clamped.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

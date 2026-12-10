@@ -29,7 +29,7 @@ With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at 
 None beyond the deploy (CI recreates the orchestrator and reloads the rules). Check the rule loaded: `curl -s localhost:9090/api/v1/rules | grep -c LightBridgeOff` should print 1.
 
 ### Files
-`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
+`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `TECHNICAL_REFERENCE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
 
 ---
 
