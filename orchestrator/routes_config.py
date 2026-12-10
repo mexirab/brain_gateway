@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -456,8 +457,28 @@ class RoutineIn(BaseModel):
     steps: Optional[List[RoutineStepIn]] = Field(default=None, max_length=64)
 
 
+# A routine id becomes the YAML key, the `routine_<id>` job id and part of
+# the scheduling log lines, so it gets the same shape as a step id. The panel
+# never creates ids (it sends back the ones GET listed); this stops a crafted
+# PUT from planting free text in WARNING lines (the self-audit reads them) or
+# flooding the scheduler.
+_ROUTINE_ID_PATTERN = r"^[a-z0-9_]{1,64}$"
+
+
 class RoutinesIn(BaseModel):
-    routines: Dict[str, RoutineIn]
+    routines: Dict[str, RoutineIn] = Field(max_length=32)
+
+    @field_validator("routines")
+    @classmethod
+    def _routine_ids(cls, v: Dict[str, RoutineIn]) -> Dict[str, RoutineIn]:
+        for rid in v:
+            if not re.fullmatch(_ROUTINE_ID_PATTERN, rid):
+                raise ValueError("routine id must be 1-64 characters of a-z, 0-9 or _")
+            # routine_nudge_* is the live step-nudge job namespace
+            # (routines_config._is_routine_trigger_job).
+            if rid.startswith("nudge_"):
+                raise ValueError("routine id must not start with 'nudge_'")
+        return v
 
 
 @router.get("/routines")
@@ -506,7 +527,7 @@ async def put_routines(req: Request):
     except Exception as e:  # noqa: BLE001
         logger.error(f"[CONFIG] Routines reload/reschedule failed: {e}", exc_info=True)
         # The save already landed; don't 500 — surface the partial outcome.
-        reload_summary = {"loaded": [], "rescheduled": [], "removed": [], "reload_error": str(e)}
+        reload_summary = {"loaded": [], "rescheduled": [], "not_scheduled": [], "removed": [], "reload_error": str(e)}
 
     after = list_routines_for_panel()
     log_config_change("routines", before, after)

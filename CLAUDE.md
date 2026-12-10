@@ -63,7 +63,7 @@ User -> Dashboard / HA Assist / Telegram -> Orchestrator -> Unified Loop -> Mode
 
 **Flow:** Single model handles conversation and tool execution in one agentic loop. No delegation between models. Helios (the GPU model layer) is power-tiered — asleep most of the time, woken on demand via an HA smart plug — while the orchestrator and its proactive jobs run 24/7 on Jupiter.
 
-**Infrastructure:** `config.py` centralizes all env vars via Pydantic Settings. `tool_registry.py` provides decorator-based tool registration (replaces legacy if-elif dispatch). `service_registry.py` auto-detects healthy services and disables tools when dependencies are down. `exceptions.py` defines a typed exception hierarchy for consistent error handling. All memory (RAG chunks, auto-learned facts, user corrections) lives in a single `mempalace` ChromaDB collection with wing/room metadata for structured organization.
+**Infrastructure:** `config.py` centralizes all env vars via Pydantic Settings. `tool_registry.py` provides decorator-based tool registration (replaces legacy if-elif dispatch). `service_registry.py` auto-detects healthy services and disables tools when dependencies are down. `exceptions.py` defines a typed exception hierarchy for consistent error handling. All memory (RAG chunks, auto-learned facts, user corrections) lives in a single `mempalace` ChromaDB collection with wing/room metadata for structured organization. Every Chroma write/query passes its own vectors from `shared.embedding_model` (`embeddings=` / `query_embeddings=`) — Chroma's default embedder must never run (`docs/MEMPALACE.md` → Write paths).
 
 ## Tools
 
@@ -129,7 +129,7 @@ The files you'll touch most often, with the rule to know before editing each. Ev
 | `orchestrator/reminder_manager.py` + `reminder_actions.py` | Announcements (`_announce_voice`: DND gate, speaker routes) + reminders. `reminder_actions` is THE Done/Snooze for every channel: change ack/snooze semantics there only |
 | `orchestrator/background_jobs.py` | Re-export facade; job code lives in `jobs_<domain>.py` |
 | `orchestrator/calendar_sources.py` | THE calendar read/write path (CalDAV + Exchange push + Google, reports `failed_sources`). `docs/CALENDAR.md` |
-| `orchestrator/ha_guard.py` | THE guard for every user/model-steerable HA call (chat tool, NLP/fast path, `/api/ha/command`). Internal callers bypass it |
+| `orchestrator/ha_guard.py` | THE guard for every user/model-steerable HA call (chat tool, NLP/fast path, `/api/ha/command`). Internal callers bypass it (`call_service` format check only) |
 | `orchestrator/ha_intent.py` + `tool_intent.py` | "Did the user ask?" gates: every `home_assistant` call; other writes after untrusted content in the turn (incl. an outside announcement anywhere in the history, or a reply to Jess's relay of outside text), and `look_it_up` URLs. A new tool or announcement type must be classified in `tool_intent` (CI test). Docstrings = rules + known limits |
 | `orchestrator/brain_slot.py` | Who gets the single brain slot (`--parallel 1`): chat always first; background idle-waits also treat a coder request as busy (`coder_busy()`) |
 | `orchestrator/actual_client.py` + `finance_manager.py` | Read-only Actual Budget sync → `finance.db`. `actual_client` docstring defines spending + the SQL confinement: read it before changing either or bumping `actualpy`. Mass-delete guard: comments above `MASS_DELETE_MIN_ROWS` |

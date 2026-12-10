@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from orchestrator.log_config import configure_logging, exc_where
+from orchestrator.log_config import configure_logging, exc_brief, exc_where
 from orchestrator.metrics import (
     AUTO_LEARN_DROPPED,
     CODER_GUARD_BLOCKED_TOTAL,
@@ -835,11 +835,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(media_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MEDIA] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await media_maker.resume_pending()
         except Exception as e:
-            logger.error("[MEDIA] Startup resume failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MEDIA] Startup resume failed: %s at %s", exc_brief(e), exc_where(e))
     if _cfg.music_enabled:
         # make_music, after Web Push is up: prune old songs, then close the jobs
         # a restart cut off (ACE-Step can't hand them over any more) with a card.
@@ -848,11 +848,11 @@ async def _startup_logic():
         try:
             await asyncio.to_thread(music_maker.cleanup_old)
         except Exception as e:
-            logger.error("[MUSIC] Startup prune failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup prune failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             await music_maker.resume_pending()
         except Exception as e:
-            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s", type(e).__name__, exc_info=True)
+            logger.error("[MUSIC] Startup close of cut-off jobs failed: %s at %s", exc_brief(e), exc_where(e))
 
     # Pantry (F-015): a scan mid-vision when the process died can't resume —
     # flip it to failed so the review page offers Retry instead of spinning.
@@ -1201,46 +1201,21 @@ async def _startup_logic():
         if scheduler.get_job(_job_id) is None:
             job_heartbeat.forget(_hb_key)
 
-    # Initialize routine manager (F-006)
+    # Initialize routine manager (F-006): load the routines (the writable
+    # Settings shadow at ROUTINES_OVERRIDES_PATH wins over the read-only base)
+    # and register the routine_<id> cron jobs. Same function the Settings save
+    # calls, so startup and save can't disagree; routines_config.routine_cron_fields()
+    # is the one rule (a missing trigger.days = every day, days: [] = off), and
+    # each routine is scheduled on its own, so one bad routine can't stop the rest.
     if shared.ROUTINE_ENABLED:
-        from orchestrator.background_jobs import trigger_routine
-        from orchestrator.routine_manager import load_routines
-        from orchestrator.routines_config import effective_path as _routines_effective_path
+        from orchestrator.routines_config import reload_routines_and_reschedule
 
-        # Prefer the writable shadow at ROUTINES_OVERRIDES_PATH (settings-page edits)
-        # over the read-only base at ROUTINES_YAML_PATH. effective_path() handles the fallback.
-        _routines_path = _routines_effective_path()
-        await load_routines(_routines_path)
-
-        # Schedule routine triggers from YAML
         try:
-            import yaml
-
-            with open(_routines_path) as f:
-                _routines_data = yaml.safe_load(f) or {}
-            for _rid, _rdef in _routines_data.get("routines", {}).items():
-                _trigger = _rdef.get("trigger", {})
-                if _trigger.get("type") == "scheduled":
-                    _t = _trigger["time"]
-                    _hour, _minute = map(int, _t.split(":"))
-                    _days = _trigger.get("days", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
-                    _dow = ",".join(d[:3].lower() for d in _days)
-                    scheduler.add_job(
-                        trigger_routine,
-                        trigger="cron",
-                        hour=_hour,
-                        minute=_minute,
-                        day_of_week=_dow,
-                        args=[_rid],
-                        id=f"routine_{_rid}",
-                        name=f"Routine trigger: {_rid}",
-                        replace_existing=True,
-                    )
-                    logger.info(f"[SCHEDULER] Routine '{_rid}' scheduled at {_t} ({_dow})")
-        except FileNotFoundError:
-            logger.warning(f"[ROUTINE] Routines file not found: {_routines_path}")
-        except Exception as e:
-            logger.warning(f"[ROUTINE] Failed to schedule routine triggers: {e}")
+            await reload_routines_and_reschedule()
+        except Exception as e:  # noqa: BLE001
+            # ERROR: this leaves every routine unscheduled. Type only: messages
+            # can echo schedule values.
+            logger.error(f"[ROUTINE] Failed to schedule routine triggers: {type(e).__name__}")
 
     # Schedule ambient awareness jobs (F-010)
     if shared.AMBIENT_ENABLED:
@@ -1589,14 +1564,14 @@ async def _startup_logic():
 
                 media_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MEDIA] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MEDIA] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         if _cfg.music_enabled:
             try:
                 from orchestrator import music_maker
 
                 music_maker.cleanup_old()
             except Exception as e:
-                logger.error("[MUSIC] Cleanup failed: %s", type(e).__name__, exc_info=True)
+                logger.error("[MUSIC] Cleanup failed: %s at %s", exc_brief(e), exc_where(e))
         try:
             webpush_manager.prune_stale_subscriptions()
         except Exception as e:
