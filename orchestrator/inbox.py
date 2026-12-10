@@ -44,6 +44,7 @@ MESSAGE_REFS = (
     "self_audit",
     "media_failed",
     "music_failed",
+    "light_pairing",  # a new Light Phone asked to pair outside a pairing window
 )
 RESOLUTIONS = ("done", "snoozed", "dismissed", "superseded")
 
@@ -81,8 +82,9 @@ def _add(kind: str, ref: str, text: str) -> Dict[str, Any]:
 
 
 def notify(item: Optional[Dict[str, Any]]) -> None:
-    """Web Push a new card to subscribed devices. Fire-and-forget; call from
-    the event loop (the add_* helpers run in a worker thread). Never raises."""
+    """Web Push a new card to subscribed devices and wake paired Light Phones
+    (they fetch the card over /light/v1). Fire-and-forget; call from the event
+    loop (the add_* helpers run in a worker thread). Never raises."""
     if not item:
         return
     try:
@@ -91,6 +93,12 @@ def notify(item: Optional[Dict[str, Any]]) -> None:
         webpush_manager.fire_inbox_push(item)
     except Exception as e:
         logger.warning("[INBOX] Web Push dispatch failed: %s", type(e).__name__)
+    try:
+        from orchestrator import light_push
+
+        light_push.fire_wake("inbox")
+    except Exception as e:
+        logger.warning("[INBOX] Light Phone wake failed: %s", type(e).__name__)
 
 
 def _resolve_where(where: str, params: tuple, kind: str, resolution: str, via: str) -> int:

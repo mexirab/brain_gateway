@@ -28,6 +28,246 @@ None.
 
 `orchestrator/media_maker.py`, `orchestrator/music_maker.py`, `orchestrator/orchestrator.py`, `orchestrator/tests/test_media_maker.py`, `CHANGELOG.md`.
 
+---
+
+## [Unreleased] — Light Phone "Shopping" tool routes (2026-12-09)
+
+Branch `feat/light-shopping`.
+
+### Why
+The Light Phone's Jess tool reaches the shopping list only through chat, which needs Helios (usually asleep, ~2 min to wake). A single-purpose Shopping tool (jess-light, its own Toolbox entry) ticks items off in the shop instantly, with no LLM in the path. Workout and Pantry tools follow the same pattern.
+
+### Added
+- **`/light/v1/shopping/*`** (`orchestrator/routes_light_shopping.py`): list (open items newest first, then items ticked in the last 12 h, `truncated` past 200), add (deduped against an open same-name item, `client_msg_id` replay), check / uncheck, delete, clear ticked items of one list. Every route needs an approved device. Caps for phone adds: 150 open items a list, 20 lists, 2000 rows; adds are serialized. A database error answers 503 `server_error`. Shapes: `TECHNICAL_REFERENCE.md` → Light Phone API.
+- **`orchestrator/light_replay.py`**: bounded RAM replay cache for non-idempotent Light writes, keyed (scope, device, client_msg_id).
+- **`state_store.shopping_counts()`**: table total and open items per list.
+- **`features.shopping: true`** in `POST /light/v1/device`.
+- **`bgw_light_tool_actions_total{tool,action,result}`**, pre-seeded (`monitoring/README.md` → Light Phone bridge).
+
+### Changed
+- **`light_push.MAX_DEVICES` 5 → 8**: each Light tool pairs as its own device.
+- **`scripts/light_pair.py`** says "the tool", not "the Jess tool": run it once per tool.
+- **`docs/LIGHT_PHONE.md`**: Tools section, one pairing run per tool, rotation and lost-phone steps cover every tool device, known limit: tool devices mask `LightPhoneSilent` and get the whole `/light/v1` surface.
+
+### Upgrade actions
+None on Jupiter: merging rebuilds the orchestrator, and Caddy already forwards `/light/v1/*`. Then pair the Shopping tool: `docs/LIGHT_PHONE.md` → Setup on Jupiter, step 7 (one run per tool).
+
+### Files
+`orchestrator/routes_light_shopping.py` (new), `orchestrator/light_replay.py` (new), `orchestrator/tests/test_routes_light_shopping.py` (new), `orchestrator/routes_light.py`, `orchestrator/orchestrator.py`, `orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/state_store.py`, `scripts/light_pair.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
+## [Unreleased] — Alert when the Light Phone bridge turns itself off (2026-12-09)
+
+Branch `fix/light-bridge-off-alert` (PR #236), built on `feat/light-grafana-row` (merge that first: the new stat goes in its row). Recreates the orchestrator (new metric, startup code moved).
+
+### Why
+With `LIGHT_ENABLED=true` in `.env`, the bridge can still switch itself off: at config load (`validate_light_config` refuses a Light setting), at startup when the orchestrator isn't on light-edge-net (`light_auth.startup_check`), or when push init raises. Then every `/light/` call 404s with no counter, `bgw_light_devices_approved` stays 0, and `LightPhoneSilent` (gated on it) can't fire. Only an ERROR log line said so.
+
+### Added
+- **`bgw_light_enabled{state="configured|effective"}`** gauge (`orchestrator/metrics.py`, pre-created at 0): `configured` = `LIGHT_ENABLED` as `.env` had it, `effective` = whether the bridge serves. Set together, once, at startup.
+- **`LightBridgeOff`** alert (`monitoring/prometheus/alert-rules.yml`): configured 1, effective 0. Warning, `for: 5m`, `keep_firing_for: 15m` (a restart drops the series for a scrape). Routed quiet (`pushover-quiet`) with `LightPhoneSilent`, 24h repeat. Runbook: `monitoring/README.md` → Light Phone bridge.
+- **Light Bridge** stat, first on the "Light Phone" row: OFF IN .ENV / ON / red TURNED ITSELF OFF.
+- `settings.light_requested` (`orchestrator/config.py`): what `LIGHT_ENABLED` said before the validator could turn it off. A private attribute, so no env var sets it.
+
+### Changed
+- `light_auth.start_bridge()` now holds the bridge's startup block (edge check, push init, fail closed on any exception) that sat inline in `orchestrator.py`, so the startup paths have tests.
+- The config validator's ERROR line ends `Light Phone bridge OFF.` (was `disabling the Light Phone bridge.`), so `grep 'bridge OFF'` finds all three causes.
+- That validator line is written while the settings load, before JSON logging exists, so it reaches `docker logs` as bare text with no level: Loki's level filters and the self-audit miss it. `start_bridge()` now repeats it as `[LIGHT] LIGHT_ENABLED=true but <reason>; Light Phone bridge OFF.` through the JSON handler (`settings.light_off_reason` keeps the validator's fixed reason string).
+- Runbook: `grep 'bridge OFF' | tail -1`, with Loki `{container="brain-orchestrator"} |= "bridge OFF"` once `docker logs` has rotated. A state-DB failure at startup is not a bridge-off cause: `light_push.init()` catches it, and the bridge stays on with WARNING `Device gauge refresh failed`.
+- `.claude/agents/prod-support.md`: Light Phone metric table + a "The Light Phone gets nothing" diagnosis entry.
+- `orchestrator/metrics.py` comments: the request-body counter has a Grafana panel now; `bgw_light_push_total{result="stale"}` is not a send (the phone was removed, unapproved or lost push during the debounce), so it moved to the not-a-send list (HELP text too).
+
+### Upgrade actions
+None beyond the deploy (CI recreates the orchestrator and reloads the rules). Check the rule loaded: `curl -s localhost:9090/api/v1/rules | grep -c LightBridgeOff` should print 1.
+
+### Files
+`orchestrator/config.py`, `orchestrator/light_auth.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `TECHNICAL_REFERENCE.md`, `.claude/agents/prod-support.md`, `CHANGELOG.md`
+
+---
+
+## [Unreleased] — Grafana "Light Phone" row (2026-12-09)
+
+Branch `feat/light-grafana-row`, built on `fix/light-silent-alert` (merge that first: two panels read its new series). Dashboard and docs only: no `orchestrator/` file, so the deploy doesn't recreate the orchestrator.
+
+### Why
+The Light Phone metrics had no Grafana panels, so "is the phone still calling?" or "are voice turns failing?" needed hand-written PromQL.
+
+### Added
+- **"Light Phone" row** on the "Brain Gateway" dashboard (`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, after Telegram Bot):
+  - Stats: Since the Light Phone Last Called (`(time() - bgw_light_last_seen_timestamp_seconds) and bgw_light_devices_approved > 0`, unit duration, orange at 6h, red at 12h = `LightPhoneSilent`'s threshold), Approved Light Phones, Push-Capable Light Phones.
+  - Turns (6h): chat turns by result, voice turns by kind/result, shortcuts run by result, turn time p95 (chat turn + each voice stage).
+  - Edge (6h / 1h): push wake-ups by result, auth refusals by reason plus lockouts and edge-blocked, request bodies refused before auth by surface/reason (all routes).
+- Every Light series now has a panel. Each panel's description says what its labels mean, checked against the code.
+- The count panels drop zero series (`> 0`): every Light series is pre-created at 0, and 20 flat voice lines would bury the one that moved. No data there = nothing in the window. Lines don't bridge quiet hours (`span_nulls=False`).
+- The stat descriptions name the one blind spot: the bridge can switch itself off at startup, and then `LightPhoneSilent` can't fire either (`docker logs brain-orchestrator 2>&1 | grep 'bridge OFF'`).
+
+### Upgrade actions
+None. Grafana reads `grafana/provisioning/` as a directory mount and rescans it every 30 s, so the deploy's fast-forward is enough. Until `fix/light-silent-alert` is deployed, Approved Light Phones, Since the Light Phone Last Called and Request Bodies Refused show No data.
+
+### Files
+`monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, `monitoring/grafana/provisioning/dashboards/json/brain-gateway.json`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `CHANGELOG.md`
+
+---
+
+## [Unreleased] — LightPhoneSilent covers a phone without push (2026-12-09)
+
+Branch `fix/light-silent-alert`. Monitoring and metrics only.
+
+### Why
+`LightPhoneSilent` was gated on `bgw_light_devices`, which counts only approved phones with a working push endpoint. The real phone is approved, but LightOS never gave it a push endpoint (`push_state none`), so that gauge read 0 and the alert could never fire. `LightPushFailing` can't fire either, since nothing is pushed. So no alert covered the phone.
+
+### Changed
+- **`bgw_light_devices_approved`:** a new gauge of approved phones, push or not. `light_push._refresh_gauges()` (renamed from `_refresh_gauge`) sets it, `bgw_light_devices` and `bgw_light_last_seen_timestamp_seconds`:
+  - When: at startup, on every approved phone's call, and after every register, approve, clear-push, remove or `gone` wake.
+  - How: from one query on the table, under one lock, and all three together or none. A call no longer sets last-seen to "now" itself, so a phone removed while its call is in flight can't leave a fresh value behind.
+  - So: approving a phone counts its earlier calls as seen, and removing the newest phone falls back to the next one. A failed refresh logs a WARNING (it was debug), and the next paired call retries it.
+  - `bgw_light_devices` is unchanged and kept.
+- **`LightPhoneSilent`:** fires when `bgw_light_devices_approved > 0` and nothing has called `/light/v1` for **12h** (was 3h); `for: 30m` is unchanged.
+  - Why 12h: the phone polls about every 15 min, but Android's Doze can space background work hours apart, and the phone may be off overnight.
+  - New `keep_firing_for: 15m`: an orchestrator restart no longer sends a false "resolved".
+  - The summary now shows how long the phone has been silent.
+  - Own Alertmanager route: still `pushover-quiet`, but it repeats every 24h instead of 4h.
+- **`bgw_request_body_refused_total{surface="light|api", reason="length_required|too_large|bad_length"}`:** counts every `RequestSizeLimitMiddleware` refusal. The six series are pre-seeded. Never alerted on: the refusals happen before auth.
+
+### Upgrade actions
+None. Merging rebuilds the orchestrator and reloads Prometheus and Alertmanager. Afterwards, check that the new expression loaded: `curl -s localhost:9090/api/v1/rules | grep -c 'bgw_light_devices_approved > 0'` prints 1.
+
+### Files
+`orchestrator/light_push.py`, `orchestrator/metrics.py`, `orchestrator/orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/README.md`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
+## [Unreleased] — Light bridge refuses bodies without Content-Length on every route (2026-12-09)
+
+Branch `fix/light-chunked-body`. Found by the live pentest after the voice release.
+
+### Fixed
+- `RequestSizeLimitMiddleware` answered 411 to a length-less (chunked) body only on `POST /light/v1/voice/turn`. On every other `/light/` route a chunked body skipped the 16 KB cap, and a handler (`request.json()`) read all of it. Reaching that needed LIGHT_TOKEN, tailnet access to :8888 and an approved phone; the public edge was already capped by Caddy. Now any `/light/` request that carries `Transfer-Encoding` gets 411, whatever the method and even beside a Content-Length (h11, uvicorn's fallback parser, reads the chunked body and ignores the length; the httptools parser in the image already rejects that pair). The phone always sends Content-Length.
+
+### Upgrade actions
+None (the orchestrator rebuild on merge picks it up).
+
+### Files
+`orchestrator/orchestrator.py`, `orchestrator/tests/test_light_bridge.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
+## [Unreleased] — Light Phone: Today, meeting alerts, tap-to-talk and spoken replies (2026-12-09)
+
+Branch `feat/light-voice-today`. Needs the matching Jess tool 1.1.0 (`mexirab/jess-light`).
+
+### Why
+The owner moved to the Light Phone, whose keyboard is tiny, and needs to see work meetings during the day. Light's own Calendar app would sync work events through Light's cloud, so the phone reads Jupiter's merged calendar instead.
+
+### Added
+- **`GET /light/v1/today?days=1|2`:** the merged calendar (home CalDAV + the iPhone's work push) with `unavailable` sources and the work push's age; 60 s cache. The phone schedules its own alarm-style alerts 10 minutes before timed events.
+- **Voice (`light_voice.py`):**
+  - `POST /light/v1/voice/turn` takes a WAV clip (≤ 30 s). STT runs on Helios, waking it if needed, then a voice chat turn, then TTS on Jupiter, sentence by sentence.
+  - The phone polls `GET /voice/jobs/{id}` and plays `/audio/{n}` with a loudness envelope for its KITT bars.
+  - `POST /voice/speak` speaks a typed reply the phone already has.
+- **`stt_client.py`:** the STT probe, wait and transcribe, shared with Telegram (`_stt_reachable` delegates). **`request_body.py`:** `read_capped`, shared with the coder gate.
+- **`light_chat.start_turn`:** validate, dedupe, limits and start, without waiting. Voice turns carry `X-Jess-Voice-Relay` (a per-process token), which the chat route treats as `is_voice` without marking voice in the house, so announcements keep playing.
+- **Config:** `LIGHT_TODAY_ENABLED`, `LIGHT_VOICE_ENABLED`, `LIGHT_VOICE_MAX_SECONDS`, `LIGHT_VOICE_STT_WAIT_SECONDS`.
+- **Metrics:** `bgw_light_voice_turns_total{kind,result}`, `bgw_light_voice_stage_seconds{stage}`.
+- **Device answer:** `features.today` / `voice` / `show_text` in `POST /light/v1/device`.
+
+### Security
+- **Body cap:** a 1 MB exception for exactly `POST /light/v1/voice/turn`, in both Caddy and the orchestrator. Content-Length is required, the read is capped, and a running turn or another upload in flight is refused before the body is read. Everything else stays at 16 KB. Caddy's `read_body` timeout is now 30 s.
+- **What reaches STT:** only a rebuilt canonical PCM WAV, never the upload, because ffmpeg on Helios probes its input.
+
+### Upgrade actions
+After the deploy, on Jupiter: `docker compose --profile light up -d --no-deps --force-recreate light-edge` (CI never recreates it). Until then, clips over 16 KB get Caddy's 413.
+
+### Files
+`orchestrator/light_voice.py`, `stt_client.py`, `request_body.py` (new); `routes_light.py`, `light_chat.py`, `orchestrator.py`, `config.py`, `metrics.py`, `telegram_bot.py`, `routes_coder.py`, `tests/test_light_bridge.py`; `deploy/light-edge/Caddyfile`; `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`, `docs/PRIVACY.md`, `docs/VOICE_AND_TTS.md`, `docs/DEV.md`, `CLAUDE.md`.
+
+---
+
+## [Unreleased] — Light pairing QR draws right away; runbook recreates after `.env` edits (2026-12-09)
+
+Branch `fix/light-pair-qr-eof`. Found while pairing the real phone on Jupiter.
+
+### Fixed
+- **`scripts/light_pair.py` showed the QR only after the pairing window closed.** It called `sys.stdout.close()` to hand the payload to `qrencode`, but Python opens fd 1 with `closefd=False`, so the pipe stayed open until the script exited. The new `_end_stdout()` points fd 1 at /dev/null, which closes the pipe while the script waits for the phone.
+- **`docs/LIGHT_PHONE.md` told you to edit `.env` without a recreate.** That covered setup steps 2 and 4, the lost-phone token and `LIGHT_ENABLED=false`. Each was a silent no-op: the orchestrator reads `/app/.env` once at start, and plain `up -d` sees no compose change. Each step now ends in `docker compose up -d --force-recreate orchestrator`.
+  - "Cut everything off" now starts with `tailscale funnel --https=10000 off`.
+  - The push-host step says what `--list` and the registration log can and can't show.
+  - Step 7 says the rendered QR is the token: keep it out of captured output, with a PNG recipe under `umask 077`.
+
+### Docs
+- `docs/ENV_VARS.md` preamble and a CLAUDE.md line: after any `.env` edit, force-recreate the service.
+
+### Upgrade actions
+None. The deploy recreates nothing: the change is a host script, tests and docs.
+
+### Files
+`scripts/light_pair.py`, `orchestrator/tests/test_light_pair_script.py` (new), `docs/LIGHT_PHONE.md`, `docs/ENV_VARS.md`, `CLAUDE.md`, `CHANGELOG.md`.
+
+---
+
+## [Unreleased] — Light Phone bridge: `/light/v1` for the Light Phone III "Jess" tool (2026-12-08)
+
+Branch `feat/light-phone-bridge`. Default off (`LIGHT_ENABLED`, compose profile `light`).
+
+### Why
+
+The owner is moving to a Light Phone III (Light's new SDK: sandboxed Kotlin tools, no VPN, UnifiedPush with empty payloads). The phone needs Jess, reminders and a few Home Assistant controls away from home, without joining the tailnet. Phase 1 of a plan whose Phase 2 adds triaged WhatsApp + Signal messages.
+
+### What
+
+- **`/light/v1/*` API** (`routes_light.py`, new): device registration, `/sync` (open inbox cards + chat replies + the banner), card Done/Snooze/Dismiss through `routes_inbox.card_*` (`via="light"`), reminders (list / create with a strict `when` grammar, idempotent / cancel), chat jobs, Helios wake, HA shortcuts. Owner routes `/api/light/*` (pairing window, list / approve / remove devices), driven by `scripts/light_pair.py` (new).
+- **Auth + exposure** (`light_auth.py`, new):
+  - Published through Tailscale Funnel :10000 → `light-edge` Caddy (new compose service, `deploy/light-edge/Caddyfile`, loopback-only, `/light/v1/*` only) → orchestrator over the new internal `light-edge-net`.
+  - `/light/*` takes `LIGHT_TOKEN` only. Requests from light-edge-net reach `/light/v1/*` only, checked first in `BearerAuthMiddleware` and confirmed at startup by binding `LIGHT_EDGE_ADDRESS`.
+  - The token is checked first (a valid token is never locked out); per-device limit; edge traffic skips the per-IP limiter.
+  - New phones need owner approval: a pairing window, or an inbox `light_pairing` card + `--approve`. `light_pair.py` prints the approved id to compare with the phone. Churn limits: 3 new ids an hour, 2 pending, 5 phones; pending phones can't unpair themselves. A second phone right after a used window gets a warning card. No window while `LIGHT_PREVIOUS_TOKEN` is set (`--no-window` re-pairs).
+- **Push wake-ups** (`light_push.py`, new): empty POST, no Content-Type, to the phone's allow-listed UnifiedPush endpoint on every new inbox card (`inbox.notify`) and for late chat replies. The endpoint is checked by `webpush_manager.endpoint_error` (now takes an allow-list). Debounced, with the stale-endpoint race closed.
+- **Chat** (`light_chat.py`, new): same self-relay as Telegram. Jobs answer 200 or 202, wait for a Helios wake the chat route dispatched, and repeat replies in `/sync` until the phone acks them.
+- **HA shortcuts** (`light_shortcuts.py`, new): operator YAML, every entity through `ha_guard` + known to HA before any call.
+- **Reminder delivery:** a reachable phone (approved, pushable, seen ≤ 2 h, last wake OK) counts as phone delivery. `tool_set_reminder` no longer logs the raw time string.
+- **Shared code:** `webpush_manager.lock_screen_text` (one lock-screen privacy rule for Web Push and the phone banner); `routes_inbox` card actions take `via`.
+- **Monitoring:** `bgw_light_*` metrics; alerts `LightPushFailing`, `LightAuthLockout`, `LightPhoneSilent` (quiet).
+- **Docs:** `docs/LIGHT_PHONE.md` (new), ENV_VARS, TECHNICAL_REFERENCE, monitoring README.
+
+### Upgrade
+
+Nothing changes while `LIGHT_ENABLED` is off, except that the orchestrator joins the new, empty `light-edge-net` on its next recreate. To turn it on, follow `docs/LIGHT_PHONE.md` → Setup on Jupiter. CI never starts or recreates `light-edge`.
+
+### Files
+
+`orchestrator/light_auth.py`, `light_push.py`, `light_chat.py`, `light_shortcuts.py`, `routes_light.py`, `tests/test_light_bridge.py` (new); `orchestrator.py`, `config.py`, `inbox.py`, `routes_inbox.py`, `webpush_manager.py`, `tool_handlers.py`, `state_store.py`, `metrics.py`; `docker-compose.yml`, `deploy/light-edge/Caddyfile`, `scripts/light_pair.py`; `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/README.md`; docs.
+
+---
+
+## [Unreleased] — Paperless uploads send tag / correspondent / type IDs (2026-12-08)
+
+Branch `fix/paperless-tag-ids`. Orchestrator + monitoring. Step 1 of the Paperless-as-file-store plan.
+
+### Why
+
+Paperless-ngx 2.x's `post_document` takes tags, correspondent and document type as IDs (`PrimaryKeyRelatedField`). Jess sent names, so every `paperless_save` / `POST /api/paperless/upload` carrying any of them failed with a 400 ("Incorrect type. Expected pk value, received str.", confirmed against the live 2.20.14). No live calls hit it in the last 30 days.
+
+### What
+
+- `paperless_manager.upload_file` resolves each name with `GET /api/{tags|correspondents|document_types}/?name__iexact=` on the same token and sends IDs. A row counts only when its name matches (exact case preferred). Unknown names and failed lookups are dropped, never created, and the upload still goes ahead; the whole lookup phase is capped at 12 s.
+- At most 10 tags: `PAPERLESS_DEFAULT_TAGS` first, then the tool's, deduped case-insensitively.
+- A successful result carries `not_applied: [{field, name, reason}]` (`unknown` | `lookup_failed` | `too_many`, at most 5 over-limit names named). The `paperless_save` reply and the route JSON surface it.
+- Non-string title / correspondent / type / tags from the model are looked up as text instead of raising.
+- The WARNING on failed lookups carries counts and failure kinds with the exact status (`http_403=1`), never names.
+- `paperless_save` schema text: names must already exist in Paperless, up to 10 tags.
+- Monitoring: new `bgw_paperless_upload_names_total{field,result}` (applied / unknown / lookup_failed / too_many, per name) and `bgw_paperless_uploads_with_names_total{result}` (applied / none_known / lookup_failed, per upload); `bgw_paperless_upload_total` is now pre-seeded so the first failure after a restart counts. Three quiet alerts: `PaperlessUploadFailing` (a failed upload in 6h) and `PaperlessNameLookupFailing` (a failed name lookup in 6h), daily repeat; `PaperlessNamesNeverResolve` (2+ uploads with names in 7 days, none matched), about one notice every 5 days — expected until Paperless has tags. New Grafana row "Paperless (documents)". Runbooks: `monitoring/README.md` → Paperless uploads.
+
+### Upgrade
+
+None for the code; CI's monitoring step renders and reloads the new rules and route. For tags to apply, they must exist in Paperless and be visible to Jess's Paperless user (no owner, or shared with it): see `jess-features/F-012-paperless-bridge.md` → Operator setup. Today the live archive has no tags, correspondents or types, so every name comes back "not applied" until they're created.
+
+### Files
+
+`orchestrator/paperless_manager.py`, `orchestrator/routes_paperless.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_paperless_upload_ids.py` (new), `orchestrator/tests/test_paperless_bridge.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated `brain-gateway.json`), `monitoring/README.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `jess-features/F-012-paperless-bridge.md`.
+
+---
+
 ## [Unreleased] — Jess makes songs: `make_music` on ACE-Step 1.5 (2026-12-08)
 
 Branch `feat/make-music`. Default off (`MUSIC_ENABLED`).

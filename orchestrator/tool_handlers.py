@@ -959,8 +959,20 @@ async def deliver_reminder_job(
                 extra={"component": "reminder"},
                 exc_info=True,
             )
+        # A Light Phone fetches the card after the wake inbox.notify sent; it
+        # counts only while it is approved, pushable and recently seen.
+        light_ok = False
+        try:
+            from orchestrator import light_push
 
-        # ntfy/pushover/telegram/web push are detached fire-and-forget tasks, so their
+            light_ok = await asyncio.to_thread(light_push.has_reachable_device)
+        except Exception as light_err:
+            logger.error(
+                f"[REMINDER] Light Phone reachability check failed for {reminder_id}: {type(light_err).__name__}",
+                extra={"component": "reminder"},
+            )
+
+        # ntfy/pushover/telegram/web push/Light wakes are detached fire-and-forget tasks, so their
         # outcome is unknowable here; count the phone channel as delivered if
         # the HA Companion push succeeded or at least one push channel is
         # enabled and was dispatched. Before this, the HA result was discarded
@@ -971,6 +983,7 @@ async def deliver_reminder_job(
         phone_ok = (
             ha_push_ok
             or webpush_ok
+            or light_ok
             or _settings.ntfy_enabled
             or _settings.pushover_enabled
             or _settings.telegram_enabled
@@ -1110,7 +1123,8 @@ async def tool_set_reminder(reminder_text: str, time_str: str, target: str = "bo
     if target not in ["voice", "phone", "both"]:
         target = "both"
 
-    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) at '{time_str}' via {target}")
+    # Not time_str: free text from a model or a phone can carry more than a time.
+    logger.info(f"[REMINDER] Setting reminder ({len(reminder_text)} chars) via {target}")
 
     trigger_time, error = parse_time_expression(time_str)
     if error:
@@ -2091,6 +2105,29 @@ async def _reg_document_vault(arguments: dict) -> str:
     return await asyncio.to_thread(_handle_document_vault, arguments)
 
 
+_NOT_APPLIED_WHY = {
+    "unknown": "Paperless doesn't have them, or Jess's Paperless user can't see them",
+    "lookup_failed": "couldn't check them in Paperless",
+    "too_many": "over the tag limit",
+}
+_NOT_APPLIED_FIELD = {"tag": "tag", "correspondent": "correspondent", "document_type": "document type"}
+
+
+def _paperless_not_applied_note(not_applied: object) -> str:
+    """' Not applied (why): tag 'x', ….' per reason, or '' when everything was applied."""
+    if not isinstance(not_applied, list):
+        return ""
+    by_reason: dict[str, list[str]] = {}
+    for item in not_applied:
+        if isinstance(item, dict) and item.get("reason") in _NOT_APPLIED_WHY:
+            label = _NOT_APPLIED_FIELD.get(str(item.get("field")), "field")
+            entry = f"{label} '{str(item.get('name', ''))[:100]}'"
+            if str(item.get("more", "")).isdigit():
+                entry += f" and {item['more']} more"
+            by_reason.setdefault(item["reason"], []).append(entry)
+    return "".join(f" Not applied ({_NOT_APPLIED_WHY[r]}): {', '.join(names)}." for r, names in by_reason.items())
+
+
 @register_tool("paperless_save")
 async def _reg_paperless_save(arguments: dict) -> str:
     """F-012: hand off a staged file to Paperless-ngx.
@@ -2186,7 +2223,7 @@ async def _reg_paperless_save(arguments: dict) -> str:
         return (
             f"Queued '{filename}' to Paperless. Task id: "
             f"{str(result.get('task_id'))[:60]}. OCR and tagging will finish "
-            "in a moment; find it in the Paperless web UI."
+            "in a moment; find it in the Paperless web UI." + _paperless_not_applied_note(result.get("not_applied"))
         )
 
     if result.get("skipped"):

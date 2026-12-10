@@ -8,7 +8,7 @@ All orchestrator endpoints live on port 8888. Many endpoints require `Authorizat
 
 **Tokenless paths.** `BearerAuthMiddleware.is_public_path` exempts exact `/health` plus exactly ONE segment after each `PUBLIC_PREFIXES` entry (`/api/audio/`, `/api/reminder/ack/`, `/api/reminder/snooze/`). The segment must pass `bearer_auth.is_public_segment`: fullmatch `[A-Za-z0-9._-]+`, not `.`/`..`. Everything else needs the token: nested segments, encoded or double-encoded traversal (uvicorn percent-decodes, so `..%2f` arrives as `../`), backslash, NUL, whitespace/control chars, non-ASCII. The middleware decides on the routed `request.scope["path"]`, not `request.url.path` (rebuilt via urlsplit, which drops a decoded `\t`/`\r`/`\n`); the `WEBHOOK_TOKEN_PATHS` scoped-token check uses the same string. `OPTIONS` is tokenless only as a real CORS preflight (both `Origin` and `Access-Control-Request-Method` headers, the case Starlette's `CORSMiddleware`, inside `BearerAuthMiddleware`, answers itself without running a route); any other `OPTIONS` gets 401 without a token. Constraint on new code: a new reminder-id or audio-filename format, or a nested / `{x:path}` route under a public prefix, must fit this rule or its tokenless callers (speakers, ntfy/Pushover taps) get 401. `reminder_manager._build_callback_url` logs a WARNING when it mints a non-conforming id. `tests/test_auth_public_paths.py` pins the prefix set, fails if a real route serves more than one segment under a public prefix, and fails on any route the middleware never checks (OPTIONS-accepting, websocket, mounted sub-app). The coder-net guard runs first, before all of these exemptions: a request from `coder-net` reaches only the two coder-gate paths (see Coder Gate).
 
-**Body-size + rate limits.** `RequestSizeLimitMiddleware` caps bodies on Content-Length at `MAX_BODY_SIZE` (default 1 MB). POST only: `_PATH_UPLOAD_LIMITS` (16 MB `/api/documents/suggest-name`, 64 KB `/api/self_audit/alert`, 2 MB `/api/coder/v1/chat/completions`), else `_LARGE_UPLOAD_PATHS` (`DOCUMENT_MAX_SIZE_MB`, default 100 MB); a length-less POST to `_LENGTH_REQUIRED_PATHS` gets 411. Other methods get 1 MB, or a smaller per-path cap (every upload route is POST-only; `PUT /api/documents/suggest-name` is really `PUT /api/documents/{doc_id}`). `RateLimitMiddleware`: `RATE_LIMIT_MAX` (default 30) requests per `RATE_LIMIT_WINDOW` (default 60 s) per client IP, then 429 (coder-net clients: `CODER_RATE_LIMIT_MAX` = 120, fixed in `orchestrator.py`); exact `/health` + `/metrics` exempt. Both look up `orchestrator._routed_path()` = `scope["path"]` minus ONE trailing `\n` (route regexes end in `$`, which matches before a final newline, so `/api/self_audit/alert%0a` is served by the alert handler and keeps its 411 + 64 KB cap), not `request.url.path` (`/metrics%09` used to read as the exempt `/metrics`). Assumes uvicorn runs without `--root-path`, like the bearer check.
+**Body-size + rate limits.** `RequestSizeLimitMiddleware` caps bodies on Content-Length at `MAX_BODY_SIZE` (default 1 MB). POST only: `_PATH_UPLOAD_LIMITS` (16 MB `/api/documents/suggest-name`, 64 KB `/api/self_audit/alert`, 2 MB `/api/coder/v1/chat/completions`), else `_LARGE_UPLOAD_PATHS` (`DOCUMENT_MAX_SIZE_MB`, default 100 MB); a length-less POST to `_LENGTH_REQUIRED_PATHS` gets 411. Every refusal (411 / 413 / 400) counts in `bgw_request_body_refused_total{surface,reason}`. Other methods get 1 MB, or a smaller per-path cap (every upload route is POST-only; `PUT /api/documents/suggest-name` is really `PUT /api/documents/{doc_id}`). `RateLimitMiddleware`: `RATE_LIMIT_MAX` (default 30) requests per `RATE_LIMIT_WINDOW` (default 60 s) per client IP, then 429 (coder-net clients: `CODER_RATE_LIMIT_MAX` = 120, fixed in `orchestrator.py`); exact `/health` + `/metrics` exempt. Both look up `orchestrator._routed_path()` = `scope["path"]` minus ONE trailing `\n` (route regexes end in `$`, which matches before a final newline, so `/api/self_audit/alert%0a` is served by the alert handler and keeps its 411 + 64 KB cap), not `request.url.path` (`/metrics%09` used to read as the exempt `/metrics`). Assumes uvicorn runs without `--root-path`, like the bearer check.
 
 ### Core
 
@@ -407,9 +407,9 @@ Logs result, bytes and latency only. Metric `bgw_document_name_suggest_total{res
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/api/paperless/upload` | Multipart upload → forward file to Paperless-ngx for OCR + tagging. Bearer-gated (NOT in `PUBLIC_PREFIXES`). 100 MB cap via `_LARGE_UPLOAD_PATHS`. Form fields: `file` (required), `title`, `correspondent`, `document_type`, `tags` (repeat field). Returns `{ok, task_id, latency_ms}` on 200, `{ok:false, error}` on 503 (feature disabled / runtime-disabled) or 502 (Paperless rejected / unreachable). |
+| POST | `/api/paperless/upload` | Multipart upload → forward file to Paperless-ngx for OCR + tagging. Bearer-gated (NOT in `PUBLIC_PREFIXES`). 100 MB cap via `_LARGE_UPLOAD_PATHS`. Form fields: `file` (required), `title`, `correspondent`, `document_type`, `tags` (repeat field; names, resolved to Paperless IDs as for `paperless_save`). Returns `{ok, task_id, latency_ms}` on 200 (plus `not_applied: [{field, name, reason}]` when a name was dropped), `{ok:false, error}` on 503 (feature disabled / runtime-disabled) or 502 (Paperless rejected / unreachable). |
 
-Responses are never cached. No local copy is persisted on Helios — Paperless owns the file once it returns a task id. Metrics: `bgw_paperless_upload_total{result,reason}` (labels: `result` ∈ `{ok, fail, skipped}`, `reason` ∈ `{ok, http_4xx, http_5xx, timeout, connect_error, other, disabled, missing_url, missing_token, file_too_large, file_missing}`), `bgw_paperless_upload_latency_seconds`. Read tools (`paperless_search`/`paperless_read`, no route): `bgw_paperless_read_total{op,result}` (`op` ∈ `{search, get}`, `result` ∈ `{ok, not_found, http_4xx, http_5xx, http_other, bad_body, timeout, connect_error, other, disabled, missing_url, missing_token}`) — no dashboard panel or alert.
+Responses are never cached. No local copy is persisted on Helios — Paperless owns the file once it returns a task id. Metrics: `bgw_paperless_upload_total{result,reason}` (labels: `result` ∈ `{ok, fail, skipped}`, `reason` ∈ `{ok, http_4xx, http_5xx, timeout, connect_error, other, disabled, missing_url, missing_token, file_too_large}`; pre-seeded), `bgw_paperless_upload_names_total{field,result}` (one per tag / correspondent / document-type name: `field` ∈ `{tag, correspondent, document_type}`, `result` ∈ `{applied, unknown, lookup_failed, too_many}`; pre-seeded), `bgw_paperless_uploads_with_names_total{result}` (once per upload that carried names: `applied` | `none_known` | `lookup_failed`; pre-seeded), `bgw_paperless_upload_latency_seconds`. The `names not applied` log line names each failed lookup's kind (`http_<status>`, `bad_body`, `name_mismatch` or an exception class), never a name. Read tools (`paperless_search`/`paperless_read`, no route): `bgw_paperless_read_total{op,result}` (`op` ∈ `{search, get}`, `result` ∈ `{ok, not_found, http_4xx, http_5xx, http_other, bad_body, timeout, connect_error, other, disabled, missing_url, missing_token}`). Alerts `PaperlessUploadFailing`, `PaperlessNameLookupFailing`, `PaperlessNamesNeverResolve` and the Grafana row "Paperless (documents)": `monitoring/README.md` → Prometheus Targets → Paperless uploads.
 
 ### Finance — Budget Sync (Actual Budget)
 
@@ -686,6 +686,94 @@ Tests: `orchestrator/tests/test_real_streaming.py`, `orchestrator/tests/test_str
 - **Unknown chats:** every update dropped; the chat ID (never content) logged at most once a minute.
 - **Replies are plain text** (no `parse_mode`): LLM output can't fail Telegram's Markdown parser or smuggle formatting.
 - Tests: `orchestrator/tests/test_telegram_bot.py`.
+
+## Light Phone API
+
+`orchestrator/routes_light.py` (routers), `light_auth.py` (auth, limits, edge confinement, startup: `start_bridge`), `light_push.py` (devices, pairing, wake-ups), `light_chat.py` (chat jobs), `light_voice.py` (voice jobs), `light_shortcuts.py` (HA shortcuts); `stt_client.py` (STT, shared with Telegram). Each module's docstring is its spec. Default off (`LIGHT_ENABLED`). Exposure, setup, rotation: `docs/LIGHT_PHONE.md`; env: `docs/ENV_VARS.md` → Light Phone bridge.
+
+**Auth** (in `BearerAuthMiddleware`, right after the coder-net guard, before every other exemption):
+- Edge requests get 404 for any path outside `/light/v1/`, whatever token they send. A request is "edge" when it arrived on the local socket `LIGHT_EDGE_ADDRESS`, or its peer is in `LIGHT_EDGE_SUBNET` (an unparseable value falls back to the default).
+- `/light` and `/light/*` go to `light_auth.check` and never fall through to the API_TOKEN check:
+  - 404 `not_found` when the bridge is off or the path is outside `/light/v1/`;
+  - 401 `bad_token`; only `LIGHT_TOKEN` / `LIGHT_PREVIOUS_TOKEN` are accepted, and the token is checked first, so a valid one always passes;
+  - 429 `locked_out` + `Retry-After` for bad tokens during a lockout (more than 20 bad tokens in 60 s → 15 min, not counted again);
+  - 400 `bad_device` (`X-Light-Device` must be a lowercase UUID);
+  - 429 `rate_limited` (more than 120 requests a minute per device).
+- Edge `/light/v1` traffic skips the per-IP `RateLimitMiddleware`. Body cap 16 KB (`RequestSizeLimitMiddleware`), except exactly `POST /light/v1/voice/turn`: `light_voice.max_body()` (`LIGHT_VOICE_MAX_SECONDS` × 16 kHz × 2 + 4 KB), read with a cap (`request_body.read_capped`). Any `/light/` request carrying `Transfer-Encoding` gets 411 (any method, even beside a Content-Length, which h11 would ignore), so no handler reads an unsized body.
+- Every phone route except `POST /device` and `DELETE /device` returns 409 `not_registered` / `not_approved` unless the device is registered and approved. Each call stamps `last_seen_at`.
+
+Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `POST /light/v1/device` | `{name?, app_version?, push_endpoint?}` | `{ok, approved, server_time, poll_interval_s: 900, push: "none"\|"ok", push_error?, features: {chat, shortcuts, reminders, messaging: false, today, voice, show_text, shopping: true}}` (`today` needs a calendar source, `voice` needs `STT_URL` + a TTS backend; `show_text` = `LIGHT_SHOW_TEXT`). Approved only inside a pairing window (the first new device closes it). A new device outside one is stored pending and an inbox `light_pairing` card is posted. A pending id that registers again inside a window is approved too. A second new device right after a used window gets a warning card instead. Pairing cards are posted at most once an hour. A bad or unlisted endpoint registers without push (`push_error`: `bad_endpoint` / `push_service_not_allowed` / `push_not_configured`). 400 `bad_name` / `bad_app_version` / `too_many_devices` (8: each Light tool is its own device); 429 `too_many_pending` (2, outside a window) / `pairing_rate_limited` (3 new ids an hour) |
+| `DELETE /light/v1/device` | — | `{ok}`: an approved phone unpairs itself; 409 `not_registered` / `not_approved` (a pending row stays until the owner removes it) |
+| `DELETE /light/v1/device/push` | — | `{ok}` (stop wake-ups) |
+| `GET /light/v1/status` | — | `{ok, brain: "awake"\|"asleep", pending, replies}` |
+| `GET /light/v1/sync?ack=<job ids>` | — | `{ok, cards: [card], chat_replies: [job], banner: {title, text}\|null}`. Replies repeat until acked (≤ 20 ids per call). The `self_audit` card is never included |
+| `GET /light/v1/inbox` | — | `{ok, items: [card]}`; card = `{id, kind, text, created_at, actions}` (`reminder`: done/snooze/dismiss, `selfcare`: done/dismiss, else dismiss) |
+| `POST /light/v1/inbox/{id}/done` · `/snooze` `{minutes}` · `/dismiss` | | Same answers as `/api/inbox/{id}/…` (`routes_inbox.card_*`, `via="light"`) |
+| `GET /light/v1/reminders` | — | `{ok, items: [{id, text, trigger_time, snooze_count}]}` (pending, ≤ 30) |
+| `POST /light/v1/reminders` | `{text ≤ 300, when, target?: voice\|phone\|both (default both), client_msg_id?}` | `{ok, message}` via `tool_set_reminder`. `when` must be exactly `in N minutes` / `in N hours` / `at 3pm` / `at 3:30pm` / `15:30`, else 400 `bad_when`. Idempotent on `client_msg_id` for 1 h. No LLM |
+| `DELETE /light/v1/reminders/{id}` | — | `{ok}`; 404 unless pending |
+| `POST /light/v1/chat` | `{client_msg_id [A-Za-z0-9-]{8,64}, message}` | 200 `{ok, job_id, status: "done"\|"error", reply}`; 202 `{ok, job_id, status: "queued"\|"running"\|"waking", note}`; 400 / 413 / 429 `rate_limited` / `busy` |
+| `GET /light/v1/chat/jobs/{job_id}` | — | `{ok, job_id, status, reply?}`; another phone's job is 404. Reading a finished job acks it |
+| `GET /light/v1/chat/history` · `POST /light/v1/chat/new` | | The RAM window / reset it |
+| `POST /light/v1/brain/wake` | — | `{ok, result: "dispatched"\|"debounced"}`; 409 when wake is off or failed |
+| `GET /light/v1/today?days=1\|2` | — | `{ok, date, days, timezone, events: [{id, start, end, all_day, title, location, work}], unavailable: [labels], work_synced_minutes}`. `id` = `calendar_sources.alert_key` (stable per title + start). Complete answers cached 60 s. 400 `bad_days`, 404 `feature_off`, 503 `not_configured` |
+| `POST /light/v1/voice/turn` | WAV body (`audio/wav`, mono 16-bit, 8 or 16 kHz, 0.3 s–`LIGHT_VOICE_MAX_SECONDS`) + `X-Client-Msg-Id` | 202 `{ok, job_id}`. A retry with the same id → the same job, unread; a running job or an upload in flight → 429 `busy`, unread. 400 `bad_audio` / `bad_audio_format` / `too_short` / `bad_client_msg_id` / `upload_interrupted`, 413 `too_large` / `too_long`, 415 `bad_content_type`, 429 `rate_limited` (6/min) |
+| `POST /light/v1/voice/speak` | `{chat_job_id}` | 202 `{ok, job_id}`: speak a finished reply of this phone's own chat job; 404 `unknown_job` |
+| `GET /light/v1/voice/jobs/{id}` | — | `{ok, job_id, kind: "turn"\|"speak", status: "queued"\|"running"\|"done"\|"empty"\|"error", stage: "transcribing"\|"waking"\|"thinking"\|"speaking"\|…, transcript, reply, chat_job_id, segments: [{n, duration_ms, envelope: [0-255 @ 50 fps], media_type}], speech_done, error?, message?}`. Another phone's job is 404. Reading a finished turn acks its chat reply |
+| `GET /light/v1/voice/jobs/{id}/audio/{n}` | — | The segment (`audio/wav`, `Cache-Control: no-store`); 404 `not_ready` |
+| `GET /light/v1/ha/shortcuts` | — | `{ok, items: [{id, label}]}` |
+| `POST /light/v1/ha/shortcuts/{id}/run` | — | `{ok, message}`; 404 `unknown_shortcut` / `unknown_entity`, 403 `refused` (+ the `ha_guard` message), 502 `ha_error`, 503 `ha_not_configured` |
+
+**Shopping tool** (`routes_light_shopping.py`; the jess-light "Shopping" tool, its own device). Same auth, and every route needs an approved device. No LLM. The same `shopping_list` rows as `/api/shopping` and the `shopping_list` tool. Item = `{id, item, amount, checked, checked_at}`. A database error is 503 `server_error`.
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `GET /light/v1/shopping?list=grocery` | — | `{ok, list, lists: [{name, open}], items: [item], truncated}`. Items: open ones newest first, then the ones ticked in the last 12 h, newest first, ≤ 200 (`truncated` when cut). Lists: grocery first, then by name, plus the one asked for. 400 `bad_list` (over 50 chars, a control character or a bidi override; blank = grocery) |
+| `POST /light/v1/shopping/items` | `{item ≤ 200, list?, client_msg_id?}` | `{ok, item, duplicate}`: an open item with the same name (ignoring case) is answered instead of a new row. A retried `client_msg_id` gets the first answer (`light_replay`, 1 h, RAM). 409 `list_full` (+`max_items`: 150 open on the list, or 2000 rows in the table, ticked ones included) / `too_many_lists` (+`max_lists`: 20); 400 `bad_item` / `bad_list` / `bad_client_msg_id` / `bad_body` |
+| `POST /light/v1/shopping/items/{id}/check` · `/uncheck` | — | `{ok, id, checked}`; 404 `not_found`, 400 `bad_id` |
+| `DELETE /light/v1/shopping/items/{id}` | — | `{ok, id}`; 404 `not_found`, 400 `bad_id` |
+| `POST /light/v1/shopping/clear-checked` | `{list?}` (no body = grocery) | `{ok, cleared}`: that list's ticked items only; 400 `bad_body` for a body that isn't a JSON object |
+
+**Owner routes** (`/api/light/*`, API_TOKEN, 404 from the edge; `scripts/light_pair.py` drives them):
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `POST /api/light/pairing` | `{seconds?}` | `{ok, seconds}`: admit the next new phone (default `LIGHT_PAIRING_WINDOW_SECONDS`, 60–3600); 409 `light_disabled`, or 409 `previous_token_set` while `LIGHT_PREVIOUS_TOKEN` is set |
+| `GET /api/light/devices` | — | `{ok, pairing_open, devices: [{id, name, app_version, approved, push_state, push_host, created_at, last_seen_at, last_push_at, last_push_result}]}`. `push_host` is the matched allow-list entry, never the endpoint |
+| `POST /api/light/devices/{id}/approve` · `DELETE /api/light/devices/{id}` | — | `{ok}`; 404 unknown, 400 bad id |
+
+**Chat jobs** (`light_chat.py`):
+- The phone's message goes through `/v1/chat/completions` (API_TOKEN from inside the process, `conversation_id` `light:<device8>:<start>`), the same relay as Telegram.
+- If the job isn't done in `LIGHT_CHAT_SYNC_SECONDS`, the route answers 202.
+- A late reply wakes that phone. So does a retry: if a request with the same `client_msg_id` got a 202, the finished job still sends the wake.
+- `_routing.mode == "brain_asleep"` with `_routing.helios_wake == "dispatched"` → status `waking`; poll `check_model_health` every 10 s for up to `LIGHT_CHAT_WAKE_WAIT_SECONDS`, then re-send once. Any other asleep reply is the answer (metric result `asleep`).
+- Only successful turns enter the history. One turn at a time per device, at most 2 queued or running, 10 a minute. Finished jobs live 1 h, at most 200 overall.
+- A cancelled request (the phone hung up) hands the reply to a wake.
+- `start_turn` (validate, dedupe, limits, start; returns `(status, body, job, created)`) is shared by `submit` (which waits) and voice turns (`voice=True`). A voice turn's relay carries `X-Jess-Voice-Relay: <per-process token>` (`light_chat.is_voice_relay`, constant-time); the chat route then sets `is_voice=True` without `mark_voice_activity()` (the phone isn't voice in the house).
+
+**Voice jobs** (`light_voice.py`, RAM only):
+- transcribing (STT on Helios via `stt_client`; a rebuilt canonical WAV, never the upload; wake + wait `LIGHT_VOICE_STT_WAIT_SECONDS` when asleep and `HELIOS_WAKE_ENABLED`) → thinking (`light_chat.start_turn(voice=True)`, ceiling `LIGHT_CHAT_WAKE_WAIT_SECONDS` + 480 s) → speaking (`voice_satellite.speakable` minus emoji, `audio_stream.split_for_tts`, `tts_backend.synthesize` per chunk with `current_reply_style()`, numpy RMS envelope) → done.
+- 1 running + 6/min per device (turns and speaks together), one upload in flight per device. TTL 600 s, ≤ 20 jobs, ≤ 32 MB of stored speech.
+- The voice chat job keeps `waiting=True`: the voice job delivers its reply. If the phone hasn't read the finished job 15 s later, it gets a `chat_reply` wake (the reply is still unacked in `/sync`).
+
+**Wake-ups** (`light_push.py`):
+- Approved devices only. `inbox.notify` (every new card) wakes all; a late chat reply wakes its own device.
+- The wake is an empty POST: no Content-Type, `TTL` + `Urgency: high` headers, no redirects, 10 s timeout.
+- Debounced per device, with one trailing wake that is skipped (`stale`) if the device's endpoint changed meanwhile.
+- 2xx → `ok`; 404/410 → `gone`. Results are recorded only against the endpoint the wake went to. The endpoint is checked with `webpush_manager.endpoint_error(endpoint, LIGHT_PUSH_ALLOWED_HOSTS)`.
+- `has_reachable_device()` (approved + push ok + seen ≤ 2 h + last result ok or none) makes `deliver_reminder_job` count the phone channel as delivered.
+
+**Shortcuts** (`light_shortcuts.py`):
+- YAML at `LIGHT_SHORTCUTS_PATH`, re-read on change, off the event loop.
+- Before the first `call_service`, every entity of a shortcut must pass `ha_guard.check_ha_call` (no device settings; refusals count `bgw_ha_call_refused_total{path="light"}`) and be known to HA: 404 unknown, 502 if HA is unreachable. A shortcut runs whole or not at all.
+
+**Table** `light_devices(id, name, app_version, approved, push_endpoint, push_state none|ok|gone, created_at, last_seen_at, last_push_at, last_push_result)`.
+
+Tests: `orchestrator/tests/test_light_bridge.py`.
 
 ## Research Helper (look_it_up)
 
@@ -1251,8 +1339,9 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 {"filename": "tax-q3-2026.pdf", "title": "Q3 2026 Taxes", "correspondent": "IRS", "document_type": "tax", "tags": ["taxes", "2026"]}
 ```
 - `filename` (string, required): Basename of a file already present in `PAPERLESS_INBOX_PATH`. Handler rejects path separators, `..`, absolute paths, null bytes, and symlink escape (`Path.resolve() + relative_to(inbox)`).
-- `title`, `correspondent`, `document_type` (string, optional): Paperless metadata. Inferred from filename/OCR when omitted.
-- `tags` (array of strings, optional): Added to `PAPERLESS_DEFAULT_TAGS`. Missing tags are created by Paperless if the server setting allows; otherwise ignored.
+- `title`, `correspondent`, `document_type` (string, optional): Paperless metadata. Inferred from filename/OCR when omitted. Correspondent and type are names that must already exist in Paperless.
+- `tags` (array of strings, optional): tag names that must already exist, up to 10 together with `PAPERLESS_DEFAULT_TAGS` (defaults first, case-insensitive dedupe).
+- Names → IDs: Paperless's `post_document` takes IDs, so the handler resolves each name with `GET /api/{tags|correspondents|document_types}/?name__iexact=` first (a row counts only when its name matches; whole phase capped at 12 s). Unknown names (including ones Jess's Paperless user can't see) and failed lookups are dropped, never created; the upload still goes ahead and the reply lists them ("Not applied (…): tag 'x'"). Logs: counts and failure kinds only. Detail: `jess-features/F-012-paperless-bridge.md` → Tags, correspondent and document type.
 - File read uses `asyncio.to_thread` to avoid blocking the event loop. Size cap enforced before `read_bytes()`. Auto-disabled bridge surfaces as a structured "skipped" tool result rather than raising.
 
 ### paperless_search

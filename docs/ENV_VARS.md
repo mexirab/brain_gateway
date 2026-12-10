@@ -4,6 +4,8 @@ All orchestrator-side environment variables, grouped by subsystem. Defaults in p
 
 For the authoritative template, see `.env.example` at the repo root.
 
+**After any `.env` edit, run `docker compose up -d --force-recreate orchestrator`.** The orchestrator reads `.env` once at start, from the single-file bind mount `/app/.env`. A plain `docker compose up -d orchestrator` does nothing when only `.env` changed, because the compose config (and so its hash) is the same. An editor that saves by replacing the file also leaves a running container on the old copy. The same goes for the other services: recreate the one whose setting you changed.
+
 ## Install bootstrap
 
 These keys are written by `install.sh` Stage 2 onto a fresh box. Hand-installs (the manual path in `docs/INSTALL.md`) need to set them too. They drive Docker bind-mounts, the dashboard login, and the first-chat welcome's clickable URL.
@@ -395,7 +397,7 @@ Thin file handoff to Paperless-ngx on Jupiter for OCR + auto-tagging. If `PAPERL
 | `PAPERLESS_URL` | (empty) | Paperless-ngx base URL (e.g. `http://paperless.example.tld:8777`). Required when enabled. Must resolve from inside the orchestrator container — if Paperless is not on `gateway-net`, use the host's LAN IP + port (container names and tailnet MagicDNS names may not resolve). |
 | `PAPERLESS_API_TOKEN` | (empty) | Paperless API token. Required when enabled; must be >= 8 characters. Use a dedicated non-superuser account — see `jess-features/F-012-paperless-bridge.md` → Read tools. |
 | `PAPERLESS_INBOX_PATH` | `/app/data/paperless_inbox` | Container-side staging dir the `paperless_save` tool reads from. Host-side: `/opt/gateway_mvp/data/app/paperless_inbox/`, bind-mounted via the existing `/app/data` mount. Filename-only inputs — handler rejects `/`, `\`, `..`, absolute paths, null bytes, and symlink escape. |
-| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). |
+| `PAPERLESS_DEFAULT_TAGS` | (empty) | Comma-separated tag names applied to every upload (in addition to tool-supplied tags). Each must already exist in Paperless and be visible to Jess's Paperless user, or it is skipped and reported; they go first within the 10-tag cap. |
 | `PAPERLESS_UPLOAD_TIMEOUT_SECONDS` | `30` | Per-upload httpx timeout. Metric bucketed into `bgw_paperless_upload_latency_seconds`. |
 
 ## Grist spreadsheet (`spreadsheet` tool)
@@ -545,6 +547,46 @@ Two-way capture + reminder channel. A dedicated long-polling task inside the orc
 | `TELEGRAM_VOICE_REPLY_MAX_CHARS` | `1200` | Cap the portion of the reply that gets synthesized to speech. |
 
 Metrics: `bgw_telegram_send_total{result,kind,reason}`, `bgw_telegram_send_latency_seconds{kind}`, `bgw_telegram_update_total{kind,result}` (`kind` includes `voice`\|`photo`), `bgw_telegram_callback_total{action,result}`, `bgw_telegram_media_total{kind,result}` (voice/photo processing outcomes — photo `vision_unreachable` = Helios asleep, not analyzed — + `voice_reply` outbound TTS reply: `ok`\|`tts_failed`\|`send_failed`).
+
+## Light Phone bridge
+
+The `/light/v1/*` API for the Light Phone III "Jess" tool (`orchestrator/light_*.py`, `routes_light.py`), published off the tailnet through Tailscale Funnel and the `light-edge` proxy (compose profile `light`). Setup, exposure, pairing and limits: `docs/LIGHT_PHONE.md`.
+
+`validate_light_config` in `config.py` turns the bridge off (logs an ERROR, never raises) when:
+- `LIGHT_TOKEN` is under 32 characters;
+- `LIGHT_TOKEN` or `LIGHT_PREVIOUS_TOKEN` equals another secret (any setting named `*token` / `*secret` / `*password` / `*api_key` / `*_key`);
+- `LIGHT_PREVIOUS_TOKEN` is short;
+- `LIGHT_SELF_URL` isn't plain http on a loopback host (the relay carries API_TOKEN);
+- `LIGHT_EDGE_SUBNET` isn't an IPv4 network of /16 or narrower, or `LIGHT_EDGE_ADDRESS` isn't inside it.
+
+At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_ADDRESS`, or if its init raises. Every one of these logs an ERROR containing `bridge OFF`, and `LightBridgeOff` fires (`bgw_light_enabled`: configured vs effective; runbook in `monitoring/README.md` → Light Phone bridge). Numeric values are clamped.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `LIGHT_ENABLED` | `false` | Enable `/light/v1/*` and `/api/light/*`. Off = every `/light/*` path is a 404. |
+| `LIGHT_TOKEN` | (empty) | The phone's bearer token (≥ 32 chars, never another secret). Opens `/light/v1/*` only. |
+| `LIGHT_PREVIOUS_TOKEN` | (empty) | Rotation grace window: the old token keeps working while set (startup WARNING). |
+| `LIGHT_EDGE_SUBNET` | `10.213.251.0/29` | `light-edge-net`'s subnet; also read by `docker-compose.yml`. Requests from it reach `/light/v1/*` only. |
+| `LIGHT_EDGE_ADDRESS` | `10.213.251.2` | The orchestrator's fixed address on `light-edge-net` (compose + orchestrator). |
+| `LIGHT_EDGE_PROXY_RANGE` | `10.213.251.4/30` | Where `light-edge` (Caddy) gets its address (compose only); must stay clear of `LIGHT_EDGE_ADDRESS`. The three `LIGHT_EDGE_*` addresses change together (procedure: the light-edge-net comment in `docker-compose.yml`). |
+| `LIGHT_EDGE_PORT` | `8099` | Loopback port `light-edge` publishes for Funnel (compose only). |
+| `LIGHT_PAIRING_WINDOW_SECONDS` | `600` | How long `POST /api/light/pairing` (`scripts/light_pair.py`) admits the next new phone (60–3600). |
+| `LIGHT_PUSH_ALLOWED_HOSTS` | (empty) | Comma list of push hosts the phone's UnifiedPush endpoint may be on (`.x` = subdomains; prefer exact hosts). Empty = no push; the phone polls every 15 min. |
+| `LIGHT_PUSH_MIN_INTERVAL_SECONDS` | `20` | Per-phone wake debounce (5–3600). |
+| `LIGHT_PUSH_TTL_SECONDS` | `3600` | `TTL` header on wake-ups (60–86400). |
+| `LIGHT_SHOW_TEXT` | `true` | Show card text on the phone's banner. `false` = generic. Briefings and medication nudges are always generic. |
+| `LIGHT_SELF_URL` | `http://127.0.0.1:8888` | Orchestrator base for the chat relay. Loopback http only; never `http://orchestrator:8888` (it can resolve to the edge address, which the guard refuses). |
+| `LIGHT_CHAT_SYNC_SECONDS` | `20` | How long `POST /light/v1/chat` waits before answering 202 (1–25). |
+| `LIGHT_CHAT_WAKE_WAIT_SECONDS` | `300` | Max wait for the brain after a Helios wake before giving up (30–900). |
+| `LIGHT_CHAT_HISTORY_TURNS` | `12` | RAM-only rolling chat window per phone, in messages (2–40). |
+| `LIGHT_CHAT_MAX_CHARS` | `1000` | Longest message the phone may send (100–4000). |
+| `LIGHT_SHORTCUTS_PATH` | `/app/data/light_shortcuts.yaml` | Named HA shortcuts the phone may run (host: `data/app/light_shortcuts.yaml`). Missing or unreadable file = none. |
+| `LIGHT_TODAY_ENABLED` | `true` | `GET /light/v1/today` (the merged calendar). Advertised to the phone only when a calendar source is configured. |
+| `LIGHT_VOICE_ENABLED` | `true` | Tap-to-talk and spoken replies (`light_voice.py`). Advertised only when `STT_URL` and a TTS backend (`TTS_URL`) are set; a sleeping Helios is woken only with `HELIOS_WAKE_ENABLED`. |
+| `LIGHT_VOICE_MAX_SECONDS` | `30` | Longest clip the phone may send (3–30). Also sizes the orchestrator's body cap for `POST /light/v1/voice/turn` (16 kHz × 2 bytes × seconds + 4 KB); Caddy's 1 MB is fixed and covers 30 s. |
+| `LIGHT_VOICE_STT_WAIT_SECONDS` | `240` | How long a voice turn waits for STT after waking Helios (10–600). A cold wake measured ~121 s to STT. |
+
+Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
 ## Voice satellite (ATOM Echo)
 

@@ -258,6 +258,25 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_web_search_duration_seconds` | Histogram | | Search latency |
 | `bgw_web_search_results_count` | Histogram | | Results returned (0 on no results) |
 
+### Paperless
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_paperless_upload_total` | Counter | result, reason | Uploads (`ok`; `fail` × `http_4xx\|http_5xx\|timeout\|connect_error\|other`; `skipped` × config/size). Failures return as text: the only signal. Pre-seeded. Alert `PaperlessUploadFailing` |
+| `bgw_paperless_upload_names_total` | Counter | field, result | Tag / correspondent / type names on uploads (`applied\|unknown\|lookup_failed\|too_many`). Pre-seeded. Alert `PaperlessNameLookupFailing`; the `names not applied` log line has each failure's kind (`http_<status>`, …) |
+| `bgw_paperless_uploads_with_names_total` | Counter | result | Uploads that carried names, once each (`applied\|none_known\|lookup_failed`). Pre-seeded. Alert `PaperlessNamesNeverResolve` |
+| `bgw_paperless_read_total` | Counter | op, result | paperless_search / paperless_read calls by outcome |
+
+### Light Phone bridge
+Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row "Light Phone".
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_light_enabled` | Gauge | state | `configured` (LIGHT_ENABLED in .env) vs `effective` (the bridge serves), set once at startup. 1/0 = turned itself off: alert `LightBridgeOff` |
+| `bgw_light_devices_approved` | Gauge | | Approved phones, push or not: `LightPhoneSilent`'s gate (0 while the bridge is off) |
+| `bgw_light_last_seen_timestamp_seconds` | Gauge | | Newest approved phone's last `/light/v1` call (0 = none): `LightPhoneSilent` past 12h |
+| `bgw_light_auth_failures_total` | Counter | reason | Refused `/light/v1` calls (`missing\|bad_token\|bad_device\|locked_out\|rate_limited`); Funnel is public, so some is internet noise. Alert `LightAuthLockout` on `bgw_light_lockouts_total` |
+| `bgw_light_push_total` | Counter | result | Wake-ups; `debounced\|no_devices\|stale` = nothing sent. Alert `LightPushFailing` |
+| `bgw_light_voice_turns_total` | Counter | kind, result | Voice turns / spoken replies by outcome (WARNING `[LIGHT] Voice job … ended <result> (<reason>)`) |
+
 ### Infrastructure
 | Metric | Type | Labels | Purpose |
 |--------|------|--------|---------|
@@ -341,6 +360,11 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 2. Non-ok runs: Loki `{container="brain-orchestrator"} |= "[CALCULATE]"` → `[CALCULATE] <category> (program N chars)`. Program text is never logged; ask the user what they asked.
 3. Sustained `invalid` / `not_allowed` share, especially after a model swap = the brain can't write the calculator's dialect (check the schema in `tool_definitions.py`). `empty` = tool-call arguments dropped. No `calculate` calls at all on math questions = the brain is ignoring the MATH rule and doing it in its head.
 4. `refused_med_name` on a non-medication question = a med-name word collides with an everyday variable name. Check the token COUNT only, never print the tokens: `docker exec brain-orchestrator python -c "from orchestrator import calculator, data_manager; print(len(calculator.medication_name_tokens(data_manager.get_medications())))"`. Fix by adding the everyday word to `calculator.GENERIC_NAME_WORDS`. The refusal is a soft backstop for MEDICATION SAFETY, not a control.
+
+### "The Light Phone gets nothing" (404s, no replies, no Today screen)
+1. Grafana "Light Phone" row → Light Bridge stat. Red TURNED ITSELF OFF (`LightBridgeOff`): `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` (or Loki `{container="brain-orchestrator"} |= "bridge OFF"`) names the cause; fix `.env` / compose, then `docker compose up -d --force-recreate orchestrator`
+2. Bridge ON but the age stat grows (`LightPhoneSilent`): Funnel / light-edge / token. From outside the tailnet `/light/v1/status` should answer 401; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list`
+3. Steady `bad_token` at the poll rate (~4/h) in Light Auth Refusals = the phone holds a rotated token: re-pair it
 
 ### "Container keeps restarting"
 1. `docker logs brain-orchestrator --tail 100`

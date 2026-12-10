@@ -123,7 +123,7 @@ route:
     # redundancy is down) is informational, so it surfaces here rather than
     # paging.
     - matchers:
-        - alertname=~"WindDownNudgeStale|JessBackupOffboxFailing|ChatStreamTruncating|EmptyRepliesReachingUsers|ToolCallsSilentlyDropped|BudgetSyncFailing|BudgetHistoryRefreshFailing|RadicaleDown|ActualDown|GristDown|FrontendDown|CalendarSourceFailing|SelfAuditStale|SelfAuditFailing|SelfInvestigatorFailing|SelfInvestigatorClaudeUnavailable|HeliosHardwareFault|BrainCudaInitFailed|BrainFailedToStart|BrainOnCPU|HeliosGpuDriverBroken|HeliosLogsSilent|HeliosLogCheckFailing|EmbeddingErrors|AutoLearnFailing|ClosetTemperatureSensorMissing|WebPushFailing|SearXNGDown|UPSExporterDown|UPSReplaceBattery|UPSOverload|HAUnrequestedCallsBlocked|VoiceReplyCutShort|ResearchHelperFailing|ResearchSourceFailing|CoderSelfTestFailing|CoderGuardBlocked|CoderUpstreamErrors|PaperlessDown|StaleMountContainers|StaleMountRestartFailed|StaleMountCheckNotRunning|StaleMountContainersRestarted|NvidiaModuleCheckStale|DeadmanSwitchBroken|DeployDrift|DeployDriftCheckFailing|VisionRequestsFailing"
+        - alertname=~"WindDownNudgeStale|JessBackupOffboxFailing|ChatStreamTruncating|EmptyRepliesReachingUsers|ToolCallsSilentlyDropped|BudgetSyncFailing|BudgetHistoryRefreshFailing|RadicaleDown|ActualDown|GristDown|FrontendDown|CalendarSourceFailing|SelfAuditStale|SelfAuditFailing|SelfInvestigatorFailing|SelfInvestigatorClaudeUnavailable|HeliosHardwareFault|BrainCudaInitFailed|BrainFailedToStart|BrainOnCPU|HeliosGpuDriverBroken|HeliosLogsSilent|HeliosLogCheckFailing|EmbeddingErrors|AutoLearnFailing|ClosetTemperatureSensorMissing|WebPushFailing|LightPushFailing|LightAuthLockout|SearXNGDown|UPSExporterDown|UPSReplaceBattery|UPSOverload|HAUnrequestedCallsBlocked|VoiceReplyCutShort|ResearchHelperFailing|ResearchSourceFailing|CoderSelfTestFailing|CoderGuardBlocked|CoderUpstreamErrors|PaperlessDown|StaleMountContainers|StaleMountRestartFailed|StaleMountCheckNotRunning|StaleMountContainersRestarted|NvidiaModuleCheckStale|DeadmanSwitchBroken|DeployDrift|DeployDriftCheckFailing|VisionRequestsFailing"
       receiver: "pushover-quiet"
     # Also non-paging. All of these fell through to "null" until the
     # 2026-10-27 routing audit; kept in their own lists so each reason sits
@@ -184,6 +184,15 @@ route:
         - alertname=~"VoiceSatelliteDisconnected|VoiceSatelliteConfigInvalid|VoiceMatchFailing"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # LightPhoneSilent: no approved Light Phone has called in 12h+. A phone left
+    # switched off stays that way for days (a weekend away would repeat ~9 times
+    # at the default 4h), so once a day is enough. LightBridgeOff: LIGHT_ENABLED=true
+    # but the bridge turned itself off at startup — an .env / compose fix plus a
+    # recreate, stays until then: once a day too.
+    - matchers:
+        - alertname=~"LightPhoneSilent|LightBridgeOff"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
     # MovementSensorFailing: the phone's movement sensor can't be read — a
     # config fix (.env, the HA app) that stays until done. Once a day.
     - matchers:
@@ -221,6 +230,21 @@ route:
         - alertname="ExchangeCalendarSyncStale"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # Paperless uploads: PaperlessUploadFailing / PaperlessNameLookupFailing
+    # stay active until the failures age out of their 6h window — once a day
+    # is enough.
+    - matchers:
+        - alertname=~"PaperlessUploadFailing|PaperlessNameLookupFailing"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
+    # PaperlessNamesNeverResolve has a 7-day window and waits for an owner fix
+    # in the Paperless UI (or for tags to be created at all). Alertmanager's
+    # default 120h data retention caps the repeat, so in practice it's about
+    # one notice every 5 days.
+    - matchers:
+        - alertname="PaperlessNamesNeverResolve"
+      receiver: "pushover-quiet"
+      repeat_interval: 168h
 receivers:
   - name: "null"
   # BEGIN deadman

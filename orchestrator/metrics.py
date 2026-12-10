@@ -32,6 +32,23 @@ REQUEST_LATENCY = Histogram(
     buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 13.0, 17.0, 22.0, 30.0, 45.0, 60.0, 120.0, 300.0],
 )
 
+# Bodies refused by RequestSizeLimitMiddleware (orchestrator.py), before auth.
+# surface: light (/light/*, published off the tailnet through Funnel) | api (every other route)
+# reason:  length_required (411: chunked/no length where one is needed, or any
+#          Transfer-Encoding on /light/) | too_large (413) | bad_length (400: unparsable Content-Length)
+# Never an alert: anyone on the internet can drive surface="light". Grafana:
+# the "Light Phone" row's "Request Bodies Refused Before Auth" panel (all
+# surfaces). surface is the path, not the caller, so LAN/tailnet calls to
+# :8888/light/... count as light too.
+REQUEST_BODY_REFUSED_TOTAL = Counter(
+    "bgw_request_body_refused_total",
+    "Requests refused for their body size or framing, before auth",
+    ["surface", "reason"],
+)
+for _s in ("light", "api"):
+    for _r in ("length_required", "too_large", "bad_length"):
+        REQUEST_BODY_REFUSED_TOTAL.labels(surface=_s, reason=_r)
+
 REQUEST_ERRORS = Counter(
     "bgw_request_errors_total",
     "Total request errors",
@@ -505,10 +522,42 @@ PAPERLESS_UPLOAD_TOTAL = Counter(
     "Uploads attempted to Paperless-ngx",
     # result: ok | fail | skipped
     # reason: ok | http_4xx | http_5xx | timeout | connect_error | other |
-    #         disabled | missing_url | missing_token | file_too_large |
-    #         file_missing
+    #         disabled | missing_url | missing_token | file_too_large
     ["result", "reason"],
 )
+# Pre-seeded so increase() sees the first failure after a restart
+# (PaperlessUploadFailing); every deploy restarts the counters.
+for _result, _reasons in (
+    ("ok", ("ok",)),
+    ("fail", ("http_4xx", "http_5xx", "timeout", "connect_error", "other")),
+    ("skipped", ("disabled", "missing_url", "missing_token", "file_too_large")),
+):
+    for _reason in _reasons:
+        PAPERLESS_UPLOAD_TOTAL.labels(result=_result, reason=_reason)
+
+PAPERLESS_UPLOAD_NAMES_TOTAL = Counter(
+    "bgw_paperless_upload_names_total",
+    "Tag / correspondent / document-type names on Paperless uploads, by how they resolved to an id",
+    # field: tag | correspondent | document_type
+    # result: applied (resolved, sent as an id) | unknown (Paperless has no such
+    #         name, or Jess's Paperless user can't see it) | lookup_failed |
+    #         too_many (tags past the 10-tag cap)
+    ["field", "result"],
+)
+for _field in ("tag", "correspondent", "document_type"):
+    for _result in ("applied", "unknown", "lookup_failed") + (("too_many",) if _field == "tag" else ()):
+        PAPERLESS_UPLOAD_NAMES_TOTAL.labels(field=_field, result=_result)
+
+PAPERLESS_UPLOADS_WITH_NAMES_TOTAL = Counter(
+    "bgw_paperless_uploads_with_names_total",
+    "Paperless uploads that carried tag / correspondent / document-type names, by whether any resolved",
+    # result: applied (at least one name sent as an id) | none_known (none
+    #         applied, at least one unknown) | lookup_failed (none applied,
+    #         every lookup failed). Feeds PaperlessNamesNeverResolve.
+    ["result"],
+)
+for _result in ("applied", "none_known", "lookup_failed"):
+    PAPERLESS_UPLOADS_WITH_NAMES_TOTAL.labels(result=_result)
 
 SPREADSHEET_TOTAL = Counter(
     "bgw_spreadsheet_total",
@@ -1940,7 +1989,7 @@ HA_CALL_REFUSED = Counter(
     "Home Assistant service calls refused by the shared guard",
     ["path"],
 )
-for _p in ("tool", "nlp", "api"):
+for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
 
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
@@ -2097,7 +2146,7 @@ INBOX_ITEMS_TOTAL = Counter(
     ["kind"],
 )
 # resolution: done | snoozed | dismissed | superseded
-# via: dashboard | telegram | ntfy (also Pushover taps — same HMAC route) |
+# via: dashboard | light (Light Phone) | telegram | ntfy (also Pushover taps — same HMAC route) |
 #      logged (selfcare logged another way) | redelivered | renudged |
 #      renewed (message card replaced by the next briefing of the same ref)
 INBOX_RESOLVED_TOTAL = Counter(
@@ -2322,3 +2371,135 @@ CODER_SESSIONS_TOTAL = Counter(
 )
 CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
+
+# -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# Bridge on/off, both set once at startup (light_auth.start_bridge), 1 = on.
+# state: configured (LIGHT_ENABLED in .env, before any check) |
+#        effective (the bridge serves /light/v1 after the config validator,
+#        the light-edge-net check and push init).
+# configured 1 + effective 0 = the bridge turned itself off (LightBridgeOff):
+# every /light/ call then 404s uncounted, and LightPhoneSilent can't fire (no
+# approved phone is counted). The cause is the ERROR line containing "bridge OFF".
+LIGHT_BRIDGE_STATE = Gauge(
+    "bgw_light_enabled",
+    "Light Phone bridge on (1) or off (0): as configured in .env, and in effect after the startup checks",
+    ["state"],
+)
+for _s in ("configured", "effective"):
+    LIGHT_BRIDGE_STATE.labels(state=_s)
+# reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
+#         rate_limited (a device over its per-minute budget)
+LIGHT_AUTH_FAILURES_TOTAL = Counter(
+    "bgw_light_auth_failures_total",
+    "Refused /light/v1 requests (auth + per-device limit)",
+    ["reason"],
+)
+for _r in ("missing", "bad_token", "bad_device", "locked_out", "rate_limited"):
+    LIGHT_AUTH_FAILURES_TOTAL.labels(reason=_r)
+LIGHT_LOCKOUTS_TOTAL = Counter(
+    "bgw_light_lockouts_total",
+    "Times /light locked out bad tokens (more than 20 in a minute)",
+)
+LIGHT_EDGE_BLOCKED_TOTAL = Counter(
+    "bgw_light_edge_blocked_total",
+    "Requests from the light-edge proxy for a path outside /light/v1 (refused 404)",
+)
+# result (one per device), sent: ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
+#         timeout | redirect (refused) | error
+# not a send: debounced | no_devices | stale (during the debounce the phone was removed,
+#         unapproved or lost its push endpoint; a changed endpoint is still woken)
+LIGHT_PUSH_TOTAL = Counter(
+    "bgw_light_push_total",
+    "Light Phone push wake-ups (debounced / no_devices / stale = nothing sent)",
+    ["result"],
+)
+for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):
+    LIGHT_PUSH_TOTAL.labels(result=_r)
+LIGHT_DEVICES = Gauge(
+    "bgw_light_devices",
+    "Approved Light Phone devices with a working push endpoint",
+)
+# Push or not: LightPhoneSilent's gate. A phone LightOS gives no push endpoint
+# (push_state none) still polls /light/v1, so it counts here but not above.
+LIGHT_DEVICES_APPROVED = Gauge(
+    "bgw_light_devices_approved",
+    "Approved Light Phone devices, with or without push",
+)
+LIGHT_LAST_SEEN = Gauge(
+    "bgw_light_last_seen_timestamp_seconds",
+    "When an approved Light Phone last called /light/v1 (0 = no approved phone, or bridge off)",
+)
+# result: done (answered in the sync window) | late (answered after it, pushed) |
+#         asleep (brain asleep, wake off: the asleep reply) | asleep_timeout (woken brain
+#         never came up) | error | rate_limited | busy (2 turns already running) | duplicate
+LIGHT_CHAT_TURNS_TOTAL = Counter(
+    "bgw_light_chat_turns_total",
+    "Chat turns sent from a Light Phone",
+    ["result"],
+)
+for _r in ("done", "late", "asleep", "asleep_timeout", "error", "rate_limited", "busy", "duplicate"):
+    LIGHT_CHAT_TURNS_TOTAL.labels(result=_r)
+LIGHT_CHAT_DURATION_SECONDS = Histogram(
+    "bgw_light_chat_duration_seconds",
+    "Light Phone chat turn time, message in to reply ready (includes a Helios wake)",
+    buckets=(1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600),
+)
+# result: ok | refused (ha_guard) | unknown_entity | ha_error | unknown (no such shortcut) |
+#         config_error (HA not configured)
+LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
+    "bgw_light_shortcut_runs_total",
+    "Home Assistant shortcuts run from a Light Phone",
+    ["result"],
+)
+for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
+    LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)
+# kind: turn (the phone spoke) | speak ("Hear it" on a typed reply).
+# result: done | empty (nothing heard) | stt_down | tts_down | brain_error |
+#         bad_audio | busy | rate_limited | duplicate | error
+LIGHT_VOICE_TURNS_TOTAL = Counter(
+    "bgw_light_voice_turns_total",
+    "Voice turns and spoken replies for a Light Phone",
+    ["kind", "result"],
+)
+for _k in ("turn", "speak"):
+    for _r in (
+        "done",
+        "empty",
+        "stt_down",
+        "tts_down",
+        "brain_error",
+        "bad_audio",
+        "busy",
+        "rate_limited",
+        "duplicate",
+        "error",
+    ):
+        LIGHT_VOICE_TURNS_TOTAL.labels(kind=_k, result=_r)
+# stage: transcribe (incl. a Helios wake) | think (the chat turn) | speak (all TTS segments)
+LIGHT_VOICE_STAGE_SECONDS = Histogram(
+    "bgw_light_voice_stage_seconds",
+    "Time a Light Phone voice job spent in each stage",
+    ["stage"],
+    buckets=(0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300),
+)
+for _s in ("transcribe", "think", "speak"):
+    LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+# The single-purpose Light Phone tools (routes_light_<tool>.py), one series per
+# tool / action / result. shopping actions: list | add | check | uncheck | remove | clear.
+# result: ok | duplicate (add: already on the list) | replay (a retried client_msg_id) |
+#         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
+LIGHT_TOOL_ACTIONS_TOTAL = Counter(
+    "bgw_light_tool_actions_total",
+    "Actions from the Light Phone tools (Shopping, Workout, Pantry)",
+    ["tool", "action", "result"],
+)
+for _a, _results in (
+    ("list", ("ok", "bad_request", "error")),
+    ("add", ("ok", "duplicate", "replay", "list_full", "too_many_lists", "bad_request", "error")),
+    ("check", ("ok", "not_found", "bad_request", "error")),
+    ("uncheck", ("ok", "not_found", "bad_request", "error")),
+    ("remove", ("ok", "not_found", "bad_request", "error")),
+    ("clear", ("ok", "bad_request", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)
