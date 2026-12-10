@@ -222,7 +222,7 @@ jobs:
     # pip layer and a frontend change runs a full Next.js build, plus ~10 s for
     # the orchestrator's embedding pre-flight, up to ~4 min of SearXNG/Grist/
     # Loki health waits and ~3 min of final health checks (~6 min if both
-    # services hang). A hung step otherwise holds
+    # services hang) + up to 30 s for the embedding gauge read. A hung step otherwise holds
     # the deploy-jupiter group, and every deploy pending behind it, for
     # GitHub's 360-min default. A timed-out deploy writes no marker, so a
     # re-run (or the next push's deploy) rebuilds the same changes; until then
