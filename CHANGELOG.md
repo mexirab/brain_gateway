@@ -4,6 +4,21 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light bridge refuses bodies without Content-Length on every route (2026-12-09)
+
+Branch `fix/light-chunked-body`. Found by the live pentest after the voice release.
+
+### Fixed
+- `RequestSizeLimitMiddleware` answered 411 to a length-less (chunked) body only on `POST /light/v1/voice/turn`. On every other `/light/` route a chunked body skipped the 16 KB cap, and a handler (`request.json()`) read all of it. Reaching that needed LIGHT_TOKEN, tailnet access to :8888 and an approved phone; the public edge was already capped by Caddy. Now any `/light/` request that carries `Transfer-Encoding` gets 411, whatever the method and even beside a Content-Length (h11, uvicorn's fallback parser, reads the chunked body and ignores the length; the httptools parser in the image already rejects that pair). The phone always sends Content-Length.
+
+### Upgrade actions
+None (the orchestrator rebuild on merge picks it up).
+
+### Files
+`orchestrator/orchestrator.py`, `orchestrator/tests/test_light_bridge.py`, `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`
+
+---
+
 ## [Unreleased] — Light Phone: Today, meeting alerts, tap-to-talk and spoken replies (2026-12-09)
 
 Branch `feat/light-voice-today`. Needs the matching Jess tool 1.1.0 (`mexirab/jess-light`).
