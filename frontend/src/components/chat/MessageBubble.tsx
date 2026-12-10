@@ -3,6 +3,8 @@
 import { User, Bot, Bell, Volume2, VolumeX, Play, AlertCircle } from 'lucide-react';
 import type { RoutingInfo, AnnouncementEntry } from '@/lib/types';
 import type { SpeechStatus } from '@/lib/speech-queue';
+import { SPEAK_UID_ATTR } from '@/lib/speech-selection';
+import { baseAnnouncementType } from '@/lib/announcement-types';
 import RoutingBadge from './RoutingBadge';
 
 const ANNOUNCEMENT_STYLES: Record<string, { border: string; bg: string }> = {
@@ -32,6 +34,11 @@ interface MessageBubbleProps {
   speechStatus?: SpeechStatus;
   /** Speak this message. Must be wired to a tap (iOS audio unlock). */
   onSpeak?: () => void;
+  /**
+   * Message id for "Play selection" / "Play from here": highlighted text in
+   * this bubble can be read aloud. Ignored on user turns and while streaming.
+   */
+  speakId?: string;
 }
 
 // `label` is the tap target once the reply has finished; `streaming` is the
@@ -56,15 +63,16 @@ export default function MessageBubble({
   images,
   speechStatus,
   onSpeak,
+  speakId,
 }: MessageBubbleProps) {
   const isUser = role === 'user';
   const notice = speechStatus ? SPEECH_NOTICE[speechStatus] : undefined;
   const busy = speechStatus === 'loading' || speechStatus === 'speaking';
   const canSpeak = !isUser && !isStreaming && !!onSpeak && content.trim().length > 0;
   const isAnnouncement = !!announcement;
-  const annStyle = isAnnouncement
-    ? ANNOUNCEMENT_STYLES[announcement.announcement_type] ?? DEFAULT_STYLE
-    : null;
+  // Display type: an alias such as routine_event shows as its base type.
+  const annType = isAnnouncement ? baseAnnouncementType(announcement.announcement_type) : '';
+  const annStyle = isAnnouncement ? ANNOUNCEMENT_STYLES[annType] ?? DEFAULT_STYLE : null;
 
   return (
     <div className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -98,6 +106,9 @@ export default function MessageBubble({
         )}
         {(content || !images?.length) && (
         <div
+          // The text must stay ONE text node directly in this div: a selection's
+          // offset in here is read as an index into `content`.
+          {...(speakId && !isUser && !isStreaming ? { [SPEAK_UID_ATTR]: speakId } : {})}
           className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
             isUser
               ? 'bg-brand/20 text-content-primary rounded-br-md'
@@ -114,7 +125,7 @@ export default function MessageBubble({
         )}
         {isAnnouncement && (
           <span className="text-[10px] text-content-muted px-1">
-            {announcement.announcement_type}
+            {annType}
           </span>
         )}
         {notice && !isUser && isStreaming && (

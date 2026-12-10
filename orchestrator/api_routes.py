@@ -27,6 +27,7 @@ from orchestrator.bearer_auth import bearer_token_matches
 from orchestrator.focus_manager import tool_start_focus, tool_stop_focus
 from orchestrator.ha_guard import HA_LISTED_DOMAINS, check_ha_call, ha_entity_allowed
 from orchestrator.ha_registry import entity_view, get_registry_meta
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     FALLBACK_ONLINE,
     FOCUS_ACTIVE,
@@ -45,6 +46,8 @@ from orchestrator.routes_coder import router as coder_router
 from orchestrator.routes_documents import router as documents_router
 from orchestrator.routes_inbox import router as inbox_router
 from orchestrator.routes_meals import router as meals_router
+from orchestrator.routes_media import router as media_router
+from orchestrator.routes_music import router as music_router
 from orchestrator.routes_palace import router as palace_router
 from orchestrator.routes_pantry import router as pantry_router
 from orchestrator.routes_paperless import router as paperless_router
@@ -115,6 +118,8 @@ router.include_router(chat_router)
 router.include_router(coder_router)
 router.include_router(documents_router)
 router.include_router(inbox_router)
+router.include_router(media_router)
+router.include_router(music_router)
 router.include_router(webpush_router)
 router.include_router(shopping_router)
 router.include_router(tasks_router)
@@ -194,7 +199,7 @@ async def health(req: Request):
         resp = await shared._http.get(f"{FALLBACK_MODEL_URL}/models", timeout=3.0)
         fallback_online = resp.status_code == 200
     except Exception as e:
-        logger.debug("Fallback model health check failed: %s", e)
+        logger.debug("[MODEL] Fallback model health check failed: %s at %s", exc_brief(e), exc_where(e))
 
     tool_names = [t["function"]["name"] for t in get_all_tools()]
 
@@ -809,7 +814,7 @@ async def announce_tts(body: AnnounceRequest):
         logger.info(f"[ANNOUNCE] TTS on {body.speaker or 'default'} ({len(body.text)} chars)")
         return {"ok": True, "text": body.text, "speaker": body.speaker or "default"}
     except Exception as e:
-        logger.error(f"[ANNOUNCE] Failed: {e}")
+        logger.error("[ANNOUNCE] Failed: %s at %s", exc_brief(e), exc_where(e))
         return JSONResponse({"ok": False, "error": "TTS announcement failed"}, status_code=500)
 
 
@@ -851,7 +856,7 @@ async def get_temperatures() -> dict:
             else:
                 readings[label] = {"temperature": None, "error": f"HTTP {resp.status_code}"}
         except Exception as e:
-            logger.error(f"[TEMP] Failed to read {label} sensor: {e}")
+            logger.error("[TEMP] Failed to read %s sensor: %s at %s", label, exc_brief(e), exc_where(e))
             readings[label] = {"temperature": None, "error": "Sensor read failed"}
 
     # Calculate delta if both readings available
@@ -1219,15 +1224,16 @@ async def helios_wake():
 async def helios_sleep():
     """Power Helios off (smart-plug turn_off via HA — a hard cut). Bearer-gated.
 
-    Returns 409 when the feature is disabled or a coder session/job is using
-    the brain (coder_gate), 502 on an HA error.
+    Returns 409 when the feature is disabled, a coder session/job is using
+    the brain (coder_gate) or a make_media job is running on Helios, 502 on
+    an HA error.
     """
     from orchestrator.helios_power import sleep_helios
 
     result = await sleep_helios()
     if result.get("ok"):
         return JSONResponse(result, status_code=200)
-    status_code = 409 if result.get("skipped") in ("disabled", "coder_active") else 502
+    status_code = 409 if result.get("skipped") in ("disabled", "coder_active", "media_active") else 502
     return JSONResponse(result, status_code=status_code)
 
 

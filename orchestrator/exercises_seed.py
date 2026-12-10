@@ -2,10 +2,16 @@
 Seed catalog of ~70 common strength exercises (gym + kettlebell/dumbbell home work).
 
 Muscle groups are normalized to: chest, back, shoulders, biceps, triceps,
-quads, hamstrings, glutes, calves, core, traps, forearms.
+quads, hamstrings, glutes, calves, core, traps, forearms, plus "cardio" for the
+conditioning moves (so a round of jumping jacks doesn't count as leg volume).
 
 Movement patterns: squat, hinge, push_horizontal, push_vertical,
-pull_horizontal, pull_vertical, lunge, carry, core, isolation.
+pull_horizontal, pull_vertical, lunge, carry, core, isolation, and
+conditioning (jumping jacks, high knees, … — only the planner's cardio block
+picks these, never a strength slot).
+
+`measure` is "reps" (the default) or "seconds" for holds and cardio moves
+(Plank, Wall Sit, Jumping Jacks): those sets are planned and logged in seconds.
 
 `requires` lists the EQUIPMENT_TOKENS an exercise needs. Most entries omit it
 and get it derived from `equipment` (see `exercise_requires`); it's spelled out
@@ -39,16 +45,45 @@ LOCATION_TEMPLATES: Dict[str, List[str]] = {
     "empty": [],
 }
 
-# Floor substitutes for bench/bar movements. The planner only picks these
-# when nothing else fits the slot, so a full gym never gets "floor pullover".
+# Floor substitutes for bench/bar movements and bodyweight variations. The
+# planner only picks these when nothing else fits the slot, so a full gym never
+# gets "floor pullover" or "pike push-up" — but a bodyweight-only day does.
 FALLBACK_VARIANTS: frozenset[str] = frozenset(
     {
         "Dumbbell Floor Press",
         "Kettlebell Floor Press",
         "Dumbbell Floor Pullover",
         "Dumbbell Floor Skull Crusher",
+        "Wide Push-Up",
+        "Diamond Push-Up",
+        "Pike Push-Up",
+        "Single-Leg Glute Bridge",
+        "Superman",
+        "Wall Sit",
     }
 )
+
+MEASURES: tuple[str, ...] = ("reps", "seconds")
+
+# Muscle vocabulary (custom exercises pick their main muscle from this).
+MUSCLES: tuple[str, ...] = (
+    "chest",
+    "back",
+    "shoulders",
+    "biceps",
+    "triceps",
+    "quads",
+    "hamstrings",
+    "glutes",
+    "calves",
+    "core",
+    "traps",
+    "forearms",
+    "cardio",
+)
+
+# Values of an exercise's `equipment` field (what the load is), in display order.
+EXERCISE_EQUIPMENT: tuple[str, ...] = ("bodyweight", "dumbbell", "barbell", "kettlebell", "cable", "machine")
 
 _EQUIPMENT_TO_TOKENS: Dict[str, List[str]] = {
     "barbell": ["barbell"],
@@ -410,6 +445,25 @@ EXERCISES: List[Dict[str, Any]] = [
         "secondary_muscles": ["shoulders"],
         "equipment": "bodyweight",
         "movement_pattern": "core",
+        "measure": "seconds",
+    },
+    {
+        "name": "Side Plank",
+        "primary_muscle": "core",
+        "secondary_muscles": ["shoulders"],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "core",
+        "measure": "seconds",
+    },
+    {
+        "name": "Hollow Body Hold",
+        "primary_muscle": "core",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "core",
+        "measure": "seconds",
     },
     {
         "name": "Hanging Leg Raise",
@@ -619,5 +673,106 @@ EXERCISES: List[Dict[str, Any]] = [
         "equipment": "bodyweight",
         "is_compound": False,
         "movement_pattern": "isolation",
+    },
+    # --- Bodyweight variations (FALLBACK_VARIANTS: picked when nothing else fits) ---
+    {
+        "name": "Wide Push-Up",
+        "primary_muscle": "chest",
+        "secondary_muscles": ["shoulders", "triceps"],
+        "equipment": "bodyweight",
+        "movement_pattern": "push_horizontal",
+    },
+    {
+        "name": "Diamond Push-Up",
+        "primary_muscle": "triceps",
+        "secondary_muscles": ["chest", "shoulders"],
+        "equipment": "bodyweight",
+        "movement_pattern": "push_horizontal",
+    },
+    {
+        "name": "Pike Push-Up",
+        "primary_muscle": "shoulders",
+        "secondary_muscles": ["triceps", "core"],
+        "equipment": "bodyweight",
+        "movement_pattern": "push_vertical",
+    },
+    {
+        "name": "Single-Leg Glute Bridge",
+        "primary_muscle": "glutes",
+        "secondary_muscles": ["hamstrings", "core"],
+        "equipment": "bodyweight",
+        "movement_pattern": "hinge",
+    },
+    {
+        "name": "Superman",
+        "primary_muscle": "back",
+        "secondary_muscles": ["glutes", "hamstrings"],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "hinge",
+    },
+    {
+        "name": "Wall Sit",
+        "primary_muscle": "quads",
+        "secondary_muscles": ["glutes"],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "squat",
+        "measure": "seconds",
+    },
+    # --- Conditioning: timed cardio moves for the home / bodyweight cardio block ---
+    {
+        "name": "Jumping Jacks",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    {
+        "name": "High Knees",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    {
+        "name": "Butt Kicks",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    {
+        "name": "Mountain Climbers",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    {
+        "name": "Squat Jumps",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    {
+        "name": "Burpees",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
     },
 ]

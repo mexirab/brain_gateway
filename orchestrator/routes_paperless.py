@@ -38,12 +38,13 @@ async def paperless_upload(
     Multipart form fields:
       file (required)          - the file bytes
       title (optional)         - document title; Paperless infers if omitted
-      correspondent (optional) - sender/author name
-      document_type (optional) - doc type name (e.g. 'invoice')
-      tags (optional, repeat)  - one `tags` field per tag name
+      correspondent (optional) - sender/author name (must exist in Paperless)
+      document_type (optional) - doc type name, e.g. 'invoice' (must exist)
+      tags (optional, repeat)  - one `tags` field per tag name (must exist)
 
-    Returns 200 with task_id on success, 503 when the feature is disabled,
-    or 502 when Paperless rejected or was unreachable.
+    Names are resolved to Paperless IDs; unknown ones are dropped and listed
+    in `not_applied`. Returns 200 with task_id on success, 503 when the
+    feature is disabled, or 502 when Paperless rejected or was unreachable.
     """
     if not settings.paperless_enabled:
         return JSONResponse(
@@ -64,13 +65,16 @@ async def paperless_upload(
     )
 
     if result.get("success"):
-        return JSONResponse(
-            {
-                "ok": True,
-                "task_id": result.get("task_id"),
-                "latency_ms": result.get("latency_ms"),
-            }
-        )
+        ok = {
+            "ok": True,
+            "task_id": result.get("task_id"),
+            "latency_ms": result.get("latency_ms"),
+        }
+        # Names Paperless doesn't have (or that couldn't be looked up) were
+        # dropped; tell the caller which, rather than failing the upload.
+        if result.get("not_applied"):
+            ok["not_applied"] = result["not_applied"]
+        return JSONResponse(ok)
 
     # Disabled-at-runtime or missing config mid-flight — surface as 503 to
     # distinguish from Paperless returning an HTTP error.

@@ -32,6 +32,23 @@ REQUEST_LATENCY = Histogram(
     buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 13.0, 17.0, 22.0, 30.0, 45.0, 60.0, 120.0, 300.0],
 )
 
+# Bodies refused by RequestSizeLimitMiddleware (orchestrator.py), before auth.
+# surface: light (/light/*, published off the tailnet through Funnel) | api (every other route)
+# reason:  length_required (411: chunked/no length where one is needed, or any
+#          Transfer-Encoding on /light/) | too_large (413) | bad_length (400: unparsable Content-Length)
+# Never an alert: anyone on the internet can drive surface="light". Grafana:
+# the "Light Phone" row's "Request Bodies Refused Before Auth" panel (all
+# surfaces). surface is the path, not the caller, so LAN/tailnet calls to
+# :8888/light/... count as light too.
+REQUEST_BODY_REFUSED_TOTAL = Counter(
+    "bgw_request_body_refused_total",
+    "Requests refused for their body size or framing, before auth",
+    ["surface", "reason"],
+)
+for _s in ("light", "api"):
+    for _r in ("length_required", "too_large", "bad_length"):
+        REQUEST_BODY_REFUSED_TOTAL.labels(surface=_s, reason=_r)
+
 REQUEST_ERRORS = Counter(
     "bgw_request_errors_total",
     "Total request errors",
@@ -505,10 +522,42 @@ PAPERLESS_UPLOAD_TOTAL = Counter(
     "Uploads attempted to Paperless-ngx",
     # result: ok | fail | skipped
     # reason: ok | http_4xx | http_5xx | timeout | connect_error | other |
-    #         disabled | missing_url | missing_token | file_too_large |
-    #         file_missing
+    #         disabled | missing_url | missing_token | file_too_large
     ["result", "reason"],
 )
+# Pre-seeded so increase() sees the first failure after a restart
+# (PaperlessUploadFailing); every deploy restarts the counters.
+for _result, _reasons in (
+    ("ok", ("ok",)),
+    ("fail", ("http_4xx", "http_5xx", "timeout", "connect_error", "other")),
+    ("skipped", ("disabled", "missing_url", "missing_token", "file_too_large")),
+):
+    for _reason in _reasons:
+        PAPERLESS_UPLOAD_TOTAL.labels(result=_result, reason=_reason)
+
+PAPERLESS_UPLOAD_NAMES_TOTAL = Counter(
+    "bgw_paperless_upload_names_total",
+    "Tag / correspondent / document-type names on Paperless uploads, by how they resolved to an id",
+    # field: tag | correspondent | document_type
+    # result: applied (resolved, sent as an id) | unknown (Paperless has no such
+    #         name, or Jess's Paperless user can't see it) | lookup_failed |
+    #         too_many (tags past the 10-tag cap)
+    ["field", "result"],
+)
+for _field in ("tag", "correspondent", "document_type"):
+    for _result in ("applied", "unknown", "lookup_failed") + (("too_many",) if _field == "tag" else ()):
+        PAPERLESS_UPLOAD_NAMES_TOTAL.labels(field=_field, result=_result)
+
+PAPERLESS_UPLOADS_WITH_NAMES_TOTAL = Counter(
+    "bgw_paperless_uploads_with_names_total",
+    "Paperless uploads that carried tag / correspondent / document-type names, by whether any resolved",
+    # result: applied (at least one name sent as an id) | none_known (none
+    #         applied, at least one unknown) | lookup_failed (none applied,
+    #         every lookup failed). Feeds PaperlessNamesNeverResolve.
+    ["result"],
+)
+for _result in ("applied", "none_known", "lookup_failed"):
+    PAPERLESS_UPLOADS_WITH_NAMES_TOTAL.labels(result=_result)
 
 SPREADSHEET_TOTAL = Counter(
     "bgw_spreadsheet_total",
@@ -653,7 +702,9 @@ SATELLITE_TURN_TOTAL = Counter(
     #         aborted | dropped | helios_asleep | wake_failed | wake_timeout |
     #         service_down | stt_failed | chat_failed | speaker_unavailable |
     #         tts_failed | error | duplicate (another device heard the same
-    #         wake word first and answers; this one stays quiet)
+    #         wake word first and answers; this one stays quiet) |
+    #         not_recognized (voice match: not an enrolled voice, ended silently) |
+    #         vacation (vacation mode: ended silently before Helios/STT/brain)
     #         (no_speech + empty_transcript per wake_word ~ false wakes)
     # wake_word: hey_jess | okay_jess | okay_nabu | button | other
     # helios: unchecked (run never got that far) | awake | woken (waited for it)
@@ -671,6 +722,43 @@ SATELLITE_LISTEN_END_TOTAL = Counter(
     #         duplicate (another device answers the same wake word)
     # device: configured node name — each room has its own noise level
     ["reason", "device"],
+)
+
+SATELLITE_VOICE_MATCH_TOTAL = Counter(
+    "bgw_satellite_voice_match_total",
+    "Voice satellite voice match (VOICE_MATCH_DEVICES) checks by outcome",
+    # result: recognized | not_recognized (turned away, silently) | contested
+    #         (turned away while another device also heard the wake word: maybe
+    #         the owner from the next room) | too_short (nothing to compare;
+    #         turned away) | unavailable (model/voiceprints missing or bad: the
+    #         turn went ahead unchecked) | failed (error, timeout or busy pool:
+    #         went ahead unchecked)
+    # device: configured node name
+    ["result", "device"],
+)
+
+SATELLITE_VOICE_MATCH_SCORE = Histogram(
+    "bgw_satellite_voice_match_score",
+    "Voice satellite voice match: best similarity of a question to an enrolled voice "
+    "(1 = same voice; measured owner ~0.4-0.8, TV <= 0.3) — for tuning VOICE_MATCH_THRESHOLD",
+    ["device"],
+    buckets=(-0.2, 0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 1.0),
+)
+
+SATELLITE_VOICE_MATCH_READY = Gauge(
+    "bgw_satellite_voice_match_ready",
+    "Voice match: 1 = model and voiceprints loaded, 0 = not ready (that room's turns go "
+    "ahead unchecked); no series = voice match off for that device",
+    # device label on purpose: an unlabelled gauge exports 0 even when the
+    # feature is off, which would fire VoiceMatchFailing on every install.
+    ["device"],
+)
+
+SATELLITE_VOICE_MATCH_RETRY_TOTAL = Counter(
+    "bgw_satellite_voice_match_retry_total",
+    "Voice match: a turned-away question followed by a recognized one on the same device "
+    "within RETRY_WINDOW_S — most likely the owner turned away (false reject); tuning signal",
+    ["device"],
 )
 
 SATELLITE_TURN_SECONDS = Histogram(
@@ -752,6 +840,15 @@ SELF_AUDIT_TRUNCATED_TOTAL = Counter(
 for _group in ("orchestrator", "jupiter_other", "helios", "ups"):
     SELF_AUDIT_TRUNCATED_TOTAL.labels(group=_group)
 
+# redaction.RedactSecretsFilter could not render or scrub a log record (usually
+# a format-args bug at the calling line) and wrote "[log line withheld: ...]"
+# in its place. Any increase = a line Loki, check_system and the self-audit
+# never saw; the withheld line names the module and line to fix.
+LOG_LINES_WITHHELD_TOTAL = Counter(
+    "bgw_log_lines_withheld_total",
+    "Log lines replaced by a withheld notice because rendering or redaction failed",
+)
+
 # 1 = the brain's own journal (llama-server-primary) has no lines in Loki for
 # the last 30 min. Idle is normal: HeliosLogsSilent only fires when this is 1
 # WHILE llama-server's /metrics shows it served prompts in that window — the
@@ -778,11 +875,58 @@ SELF_INVESTIGATOR_RUNS_TOTAL = Counter(
     # trigger: daily | alert
     # result:  ok | budget (a limit ran out; final answer forced) |
     #          brain_asleep (skipped, deterministic digest only) | error
-    ["trigger", "result"],
+    # backend: local (the Helios brain) | claude (SELF_AUDIT_CLAUDE_API_KEY)
+    ["trigger", "result", "backend"],
 )
 for _trigger in ("daily", "alert"):
     for _result in ("ok", "budget", "brain_asleep", "error"):
-        SELF_INVESTIGATOR_RUNS_TOTAL.labels(trigger=_trigger, result=_result)
+        SELF_INVESTIGATOR_RUNS_TOTAL.labels(trigger=_trigger, result=_result, backend="local")
+    for _result in ("ok", "budget", "error"):
+        SELF_INVESTIGATOR_RUNS_TOTAL.labels(trigger=_trigger, result=_result, backend="claude")
+
+# Claude investigator spend. Token counts come from each response's usage;
+# the dollar figure is an estimate from a price table in self_investigator.py
+# (the Anthropic Console usage page is the source of truth).
+SELF_INVESTIGATOR_CLAUDE_TOKENS_TOTAL = Counter(
+    "bgw_self_investigator_claude_tokens_total",
+    "Tokens the Claude investigator used",
+    # kind: input (uncached) | cache_write | cache_read | output (incl. thinking)
+    ["kind"],
+)
+for _kind in ("input", "cache_write", "cache_read", "output"):
+    SELF_INVESTIGATOR_CLAUDE_TOKENS_TOTAL.labels(kind=_kind)
+SELF_INVESTIGATOR_CLAUDE_SPEND_USD = Gauge(
+    "bgw_self_investigator_claude_spend_usd",
+    "Estimated Claude investigator spend this calendar month (USD)",
+)
+SELF_INVESTIGATOR_CLAUDE_CAP_USD = Gauge(
+    "bgw_self_investigator_claude_cap_usd",
+    "SELF_AUDIT_CLAUDE_MONTHLY_USD (0 = Claude investigator off)",
+)
+SELF_INVESTIGATOR_CLAUDE_FALLBACK_TOTAL = Counter(
+    "bgw_self_investigator_claude_fallback_total",
+    "Investigator runs that wanted Claude but ran on the local brain",
+    # reason: cap (monthly cap reached, or the counter unreadable) |
+    #         daily_cap (CLAUDE_MAX_RUNS_PER_DAY) |
+    #         first call failed: auth | billing (no credit / Console spend
+    #         limit) | model (404) | rate_limit | server | connection |
+    #         bad_request | refusal | other
+    ["reason"],
+)
+for _reason in (
+    "cap",
+    "daily_cap",
+    "auth",
+    "billing",
+    "model",
+    "rate_limit",
+    "server",
+    "connection",
+    "bad_request",
+    "refusal",
+    "other",
+):
+    SELF_INVESTIGATOR_CLAUDE_FALLBACK_TOTAL.labels(reason=_reason)
 
 SELF_INVESTIGATOR_TOOL_CALLS_TOTAL = Counter(
     "bgw_self_investigator_tool_calls_total",
@@ -813,7 +957,8 @@ HELIOS_WAKE_TOTAL = Counter(
 HELIOS_SLEEP_TOTAL = Counter(
     "bgw_helios_sleep_total",
     "Helios power-cut (plug turn_off) attempts via Home Assistant",
-    # result: ok | disabled | error | refused (a coder session/job is using the brain)
+    # result: ok | disabled | error | refused (a coder session/job is using the brain,
+    # or a make_media job is queued or starting on Helios's ComfyUI)
     ["result"],
 )
 
@@ -1255,6 +1400,9 @@ MODEL_AUTH_REJECTED = Counter(
 
 # -- Progress Tracking -------------------------------------------------------
 # -- TTS Announcements -------------------------------------------------------
+# type = the announcement's base type: an alias such as routine_event counts as
+# its base (voice_style.ANNOUNCEMENT_TYPE_ALIASES); announcement_history and
+# the reminder_manager log lines keep the exact type.
 TTS_ANNOUNCEMENTS_TOTAL = Counter(
     "bgw_tts_announcements_total",
     "TTS announcements delivered",
@@ -1285,10 +1433,27 @@ ANNOUNCE_SPEAKER_UNAVAILABLE_TOTAL = Counter(
     ["speaker"],
 )
 
+# type = base announcement type, as for TTS_ANNOUNCEMENTS_TOTAL.
 ANNOUNCE_FALLBACK_TOTAL = Counter(
     "bgw_announcement_fallback_total",
     "Announcements re-routed to the reminder speakers because every routed speaker was dead",
     ["type"],
+)
+
+# Announcements _announce_voice held off the speakers on purpose (never a
+# failure). type = announcement_type (fixed strings in code; an alias such as
+# routine_event counts as its base type, voice_style.ANNOUNCEMENT_TYPE_ALIASES);
+# reason: vacation_mode | dnd_active | voice_session_active.
+ANNOUNCE_SUPPRESSED_TOTAL = Counter(
+    "bgw_announcement_suppressed_total",
+    "Announcements kept off the speakers by vacation mode, sleep mode or an active voice session",
+    ["type", "reason"],
+)
+
+# 1 while vacation mode (vacation_mode.py) keeps every house speaker silent.
+VACATION_MODE = Gauge(
+    "bgw_vacation_mode",
+    "1 while vacation mode keeps Jess off the house speakers",
 )
 
 PROGRESS_EVENTS_RECORDED = Counter(
@@ -1315,7 +1480,19 @@ VISION_REQUEST_COUNT = Counter(
     ["status"],
 )
 # Pre-created: these are rare, and a series born at 1 reads as 0 in rate()/increase().
-for _status in ("disabled", "skipped_unreachable", "rejected_url", "rejected_assistant", "skipped_cap"):
+# http_error / empty / error feed the VisionRequestsFailing alert.
+for _status in (
+    "success",
+    "http_error",
+    "empty",
+    "error",
+    "timeout",
+    "disabled",
+    "skipped_unreachable",
+    "rejected_url",
+    "rejected_assistant",
+    "skipped_cap",
+):
     VISION_REQUEST_COUNT.labels(status=_status)
 
 VISION_REQUEST_LATENCY = Histogram(
@@ -1812,7 +1989,7 @@ HA_CALL_REFUSED = Counter(
     "Home Assistant service calls refused by the shared guard",
     ["path"],
 )
-for _p in ("tool", "nlp", "api"):
+for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
 
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
@@ -1867,6 +2044,84 @@ for _r in ("blocked", "shadow"):
     for _v in ("none", "untrusted_content"):
         HA_INTENT_DECISION.labels(result=_r, via=_v)
 
+# Write-tool gate (tool_intent): decisions on gated write calls made after
+# someone else's text (web page, mail, document, sheet, photo, memory) was read
+# this turn, or on a turn earlier outside text made strict (an outside
+# announcement in the history, a relayed or refused reply being answered),
+# plus look_it_up questions carrying a URL (every turn). result:
+# allowed | blocked | shadow (TOOL_INTENT_GATE=shadow: would block, executed
+# anyway). via (allowed): request (the user's own words ask for that kind of
+# change) | confirmed (a yes to Jess's own question about it, on a judged
+# turn — how a refusal usually ends, since a refused turn's reply is
+# fingerprinted strict and the turn answering it is judged: prior_reply) | confirmed_next_turn (the same yes on a turn the gate
+# didn't judge: offers Jess made on her own) |
+# acknowledged (a short "okay" / "took it" right after a recorded reminder,
+# selfcare or plain routine announcement logged the selfcare action it names,
+# or marked the routine's current step done — one write a turn — on a turn
+# only an earlier outside announcement made strict) |
+# user_url (every look_it_up URL is in the user's message); via
+# (blocked/shadow): untrusted_content | foreign_url. Confirmed rising with the
+# blocks = the gate cost the user a question. The tool tuple must match
+# tool_intent.GATED_TOOLS (test).
+TOOL_INTENT_TOOLS = (
+    "update_memory",
+    "document_vault",
+    "brain_dump",
+    "update_data",
+    "decompose_task",
+    "bookmark_context",
+    "start_focus",
+    "set_reminder",
+    "cancel_reminder",
+    "create_calendar_event",
+    "sleep_mode",
+    "selfcare_log",
+    "log_meal",
+    "routine_action",
+    "helios_power",
+    "shopping_list",
+    "add_task",
+    "complete_task",
+    "drop_task",
+    "pantry",
+    "meal_plan",
+    "spreadsheet",
+    "workout_setup",
+    "modify_workout",
+    "log_set",
+    "make_media",
+    "make_music",
+)
+TOOL_INTENT_DECISION = Counter(
+    "bgw_tool_intent_decision_total",
+    "Decisions of the write-tool gate on chat-model calls after untrusted content (and look_it_up URLs); "
+    "via=safety_net: the loop's own selfcare log, refused",
+    ["tool", "result", "via"],
+)
+for _t in TOOL_INTENT_TOOLS:
+    for _v in ("request", "confirmed", "confirmed_next_turn"):
+        TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via=_v)
+    for _r in ("blocked", "shadow"):
+        TOOL_INTENT_DECISION.labels(tool=_t, result=_r, via="untrusted_content")
+# An ack only ever logs selfcare or marks a routine step done
+# (tool_intent.TurnIntent.acknowledges).
+for _t in ("selfcare_log", "routine_action"):
+    TOOL_INTENT_DECISION.labels(tool=_t, result="allowed", via="acknowledged")
+# The loop's own selfcare log (unified_loop's safety net), refused on a judged
+# turn: never a blocked turn.
+for _r in ("blocked", "shadow"):
+    TOOL_INTENT_DECISION.labels(tool="selfcare_log", result=_r, via="safety_net")
+TOOL_INTENT_DECISION.labels(tool="look_it_up", result="allowed", via="user_url")
+for _r in ("blocked", "shadow"):
+    TOOL_INTENT_DECISION.labels(tool="look_it_up", result=_r, via="foreign_url")
+# Chat turns in which the write-tool gate refused at least one call (enforce
+# only). The ToolIntentBlocked alert counts these, not calls: one round of
+# three refused calls is one event.
+TOOL_INTENT_BLOCKED_TURNS = Counter(
+    "bgw_tool_intent_blocked_turns_total",
+    "Chat turns in which the write-tool gate refused at least one call",
+)
+
 # ---------------------------------------------------------------------------
 # Document vault — photo name suggestion (routes_documents)
 # ---------------------------------------------------------------------------
@@ -1891,7 +2146,7 @@ INBOX_ITEMS_TOTAL = Counter(
     ["kind"],
 )
 # resolution: done | snoozed | dismissed | superseded
-# via: dashboard | telegram | ntfy (also Pushover taps — same HMAC route) |
+# via: dashboard | light (Light Phone) | telegram | ntfy (also Pushover taps — same HMAC route) |
 #      logged (selfcare logged another way) | redelivered | renudged |
 #      renewed (message card replaced by the next briefing of the same ref)
 INBOX_RESOLVED_TOTAL = Counter(
@@ -1906,6 +2161,104 @@ for _k in ("reminder", "selfcare"):
 INBOX_ITEMS_TOTAL.labels(kind="message")
 INBOX_RESOLVED_TOTAL.labels(kind="message", resolution="dismissed", via="dashboard")
 INBOX_RESOLVED_TOTAL.labels(kind="message", resolution="superseded", via="renewed")
+# kind="media" (make_media results) is dismiss-only too.
+INBOX_ITEMS_TOTAL.labels(kind="media")
+INBOX_RESOLVED_TOTAL.labels(kind="media", resolution="dismissed", via="dashboard")
+# kind="music" (make_music results) is dismiss-only too.
+INBOX_ITEMS_TOTAL.labels(kind="music")
+INBOX_RESOLVED_TOTAL.labels(kind="music", resolution="dismissed", via="dashboard")
+
+# -- Pictures + videos (media_maker.py, `make_media`) -------------------------
+# kind: picture | video
+# outcome: started | done | timeout (past its deadline on the ComfyUI box) |
+#   lost (ComfyUI forgot it: restarted) | error (ComfyUI reported an error) |
+#   bad_file (no / oversized / wrong-type output) | box_off (Helios switched off
+#   mid-job) | unreachable (couldn't queue) | waking (Helios was off: wake sent,
+#   nothing queued) | rejected (ComfyUI refused the graph, e.g. a model file
+#   named in .env is missing)
+MEDIA_JOBS_TOTAL = Counter(
+    "bgw_media_jobs_total",
+    "make_media jobs by outcome",
+    # kind: picture | video (unknown: a bad kind argument)
+    # outcome: started | done                      (a job)
+    #          timeout | lost | error | bad_file | box_off   (a started job that failed)
+    #          unreachable | waking | rejected | rejected_models   (ComfyUI didn't take it)
+    #          busy | no_photo | unsafe | invalid | off   (refused before asking ComfyUI)
+    #          person | unchecked   (a picture from a photo: a person seen in it / the check didn't answer)
+    ["kind", "outcome"],
+)
+for _k in ("picture", "video"):
+    for _o in (
+        "started",
+        "done",
+        "timeout",
+        "lost",
+        "error",
+        "bad_file",
+        "box_off",
+        "unreachable",
+        "waking",
+        "rejected",
+        "rejected_models",
+        "busy",
+        "no_photo",
+        "unsafe",
+        "invalid",
+        "off",
+        "person",
+        "unchecked",
+    ):
+        MEDIA_JOBS_TOTAL.labels(kind=_k, outcome=_o)
+MEDIA_JOB_SECONDS = Histogram(
+    "bgw_media_job_duration_seconds",
+    "make_media job time from queueing to the file being in Jess's store (includes ComfyUI queue wait)",
+    ["kind"],
+    buckets=(10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600),
+)
+# The picture prompt rewrite before a job (media_prompt.py): ok = the rewrite
+# was used; refused = the job was refused; otherwise the brain's own prompt ran.
+MEDIA_PROMPT_REWRITE_TOTAL = Counter(
+    "bgw_media_prompt_rewrite_total",
+    "make_media picture prompt rewrites by outcome",
+    # mode: text | photo (a picture from the shared photo)
+    # outcome: ok | timeout | error | unusable (empty, short or refusing reply)
+    #          | skipped (photo the brain can't see) | discarded (it added what the picture can't have)
+    #          | refused (with the original it screened refuse: the job was refused)
+    ["mode", "outcome"],
+)
+for _m in ("text", "photo"):
+    for _o in ("ok", "timeout", "error", "unusable", "skipped", "discarded", "refused"):
+        MEDIA_PROMPT_REWRITE_TOTAL.labels(mode=_m, outcome=_o)
+
+# -- Songs (music_maker.py, `make_music`) --------------------------------------
+MUSIC_JOBS_TOTAL = Counter(
+    "bgw_music_jobs_total",
+    "make_music jobs by outcome",
+    # outcome: started | done                                   (a job)
+    #          timeout | lost | error | bad_file | unreachable | rejected_key   (a started job that failed)
+    #          busy | unsafe | invalid | off | unreachable | rejected_key     (refused before starting)
+    ["outcome"],
+)
+for _o in (
+    "started",
+    "done",
+    "timeout",
+    "lost",
+    "error",
+    "bad_file",
+    "unreachable",
+    "rejected_key",
+    "busy",
+    "unsafe",
+    "invalid",
+    "off",
+):
+    MUSIC_JOBS_TOTAL.labels(outcome=_o)
+MUSIC_JOB_SECONDS = Histogram(
+    "bgw_music_job_duration_seconds",
+    "make_music job time from the tool call to the song being in Jess's store (includes the box being busy)",
+    buckets=(10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200),
+)
 
 # Web Push (orchestrator/webpush_manager.py).
 # result: ok | gone (404/410, row deleted) | auth (401/403 — VAPID key changed) |
@@ -2018,3 +2371,135 @@ CODER_SESSIONS_TOTAL = Counter(
 )
 CODER_SESSIONS_TOTAL.labels(action="minted")
 CODER_SESSIONS_TOTAL.labels(action="revoked")
+
+# -- Light Phone bridge (light_auth.py, light_push.py, light_chat.py, light_shortcuts.py) --
+# Bridge on/off, both set once at startup (light_auth.start_bridge), 1 = on.
+# state: configured (LIGHT_ENABLED in .env, before any check) |
+#        effective (the bridge serves /light/v1 after the config validator,
+#        the light-edge-net check and push init).
+# configured 1 + effective 0 = the bridge turned itself off (LightBridgeOff):
+# every /light/ call then 404s uncounted, and LightPhoneSilent can't fire (no
+# approved phone is counted). The cause is the ERROR line containing "bridge OFF".
+LIGHT_BRIDGE_STATE = Gauge(
+    "bgw_light_enabled",
+    "Light Phone bridge on (1) or off (0): as configured in .env, and in effect after the startup checks",
+    ["state"],
+)
+for _s in ("configured", "effective"):
+    LIGHT_BRIDGE_STATE.labels(state=_s)
+# reason: missing | bad_token | bad_device | locked_out (a bad token during a lockout) |
+#         rate_limited (a device over its per-minute budget)
+LIGHT_AUTH_FAILURES_TOTAL = Counter(
+    "bgw_light_auth_failures_total",
+    "Refused /light/v1 requests (auth + per-device limit)",
+    ["reason"],
+)
+for _r in ("missing", "bad_token", "bad_device", "locked_out", "rate_limited"):
+    LIGHT_AUTH_FAILURES_TOTAL.labels(reason=_r)
+LIGHT_LOCKOUTS_TOTAL = Counter(
+    "bgw_light_lockouts_total",
+    "Times /light locked out bad tokens (more than 20 in a minute)",
+)
+LIGHT_EDGE_BLOCKED_TOTAL = Counter(
+    "bgw_light_edge_blocked_total",
+    "Requests from the light-edge proxy for a path outside /light/v1 (refused 404)",
+)
+# result (one per device), sent: ok | gone (404/410: endpoint dropped) | http_4xx | http_5xx |
+#         timeout | redirect (refused) | error
+# not a send: debounced | no_devices | stale (during the debounce the phone was removed,
+#         unapproved or lost its push endpoint; a changed endpoint is still woken)
+LIGHT_PUSH_TOTAL = Counter(
+    "bgw_light_push_total",
+    "Light Phone push wake-ups (debounced / no_devices / stale = nothing sent)",
+    ["result"],
+)
+for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):
+    LIGHT_PUSH_TOTAL.labels(result=_r)
+LIGHT_DEVICES = Gauge(
+    "bgw_light_devices",
+    "Approved Light Phone devices with a working push endpoint",
+)
+# Push or not: LightPhoneSilent's gate. A phone LightOS gives no push endpoint
+# (push_state none) still polls /light/v1, so it counts here but not above.
+LIGHT_DEVICES_APPROVED = Gauge(
+    "bgw_light_devices_approved",
+    "Approved Light Phone devices, with or without push",
+)
+LIGHT_LAST_SEEN = Gauge(
+    "bgw_light_last_seen_timestamp_seconds",
+    "When an approved Light Phone last called /light/v1 (0 = no approved phone, or bridge off)",
+)
+# result: done (answered in the sync window) | late (answered after it, pushed) |
+#         asleep (brain asleep, wake off: the asleep reply) | asleep_timeout (woken brain
+#         never came up) | error | rate_limited | busy (2 turns already running) | duplicate
+LIGHT_CHAT_TURNS_TOTAL = Counter(
+    "bgw_light_chat_turns_total",
+    "Chat turns sent from a Light Phone",
+    ["result"],
+)
+for _r in ("done", "late", "asleep", "asleep_timeout", "error", "rate_limited", "busy", "duplicate"):
+    LIGHT_CHAT_TURNS_TOTAL.labels(result=_r)
+LIGHT_CHAT_DURATION_SECONDS = Histogram(
+    "bgw_light_chat_duration_seconds",
+    "Light Phone chat turn time, message in to reply ready (includes a Helios wake)",
+    buckets=(1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600),
+)
+# result: ok | refused (ha_guard) | unknown_entity | ha_error | unknown (no such shortcut) |
+#         config_error (HA not configured)
+LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
+    "bgw_light_shortcut_runs_total",
+    "Home Assistant shortcuts run from a Light Phone",
+    ["result"],
+)
+for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
+    LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)
+# kind: turn (the phone spoke) | speak ("Hear it" on a typed reply).
+# result: done | empty (nothing heard) | stt_down | tts_down | brain_error |
+#         bad_audio | busy | rate_limited | duplicate | error
+LIGHT_VOICE_TURNS_TOTAL = Counter(
+    "bgw_light_voice_turns_total",
+    "Voice turns and spoken replies for a Light Phone",
+    ["kind", "result"],
+)
+for _k in ("turn", "speak"):
+    for _r in (
+        "done",
+        "empty",
+        "stt_down",
+        "tts_down",
+        "brain_error",
+        "bad_audio",
+        "busy",
+        "rate_limited",
+        "duplicate",
+        "error",
+    ):
+        LIGHT_VOICE_TURNS_TOTAL.labels(kind=_k, result=_r)
+# stage: transcribe (incl. a Helios wake) | think (the chat turn) | speak (all TTS segments)
+LIGHT_VOICE_STAGE_SECONDS = Histogram(
+    "bgw_light_voice_stage_seconds",
+    "Time a Light Phone voice job spent in each stage",
+    ["stage"],
+    buckets=(0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300),
+)
+for _s in ("transcribe", "think", "speak"):
+    LIGHT_VOICE_STAGE_SECONDS.labels(stage=_s)
+# The single-purpose Light Phone tools (routes_light_<tool>.py), one series per
+# tool / action / result. shopping actions: list | add | check | uncheck | remove | clear.
+# result: ok | duplicate (add: already on the list) | replay (a retried client_msg_id) |
+#         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
+LIGHT_TOOL_ACTIONS_TOTAL = Counter(
+    "bgw_light_tool_actions_total",
+    "Actions from the Light Phone tools (Shopping, Workout, Pantry)",
+    ["tool", "action", "result"],
+)
+for _a, _results in (
+    ("list", ("ok", "bad_request", "error")),
+    ("add", ("ok", "duplicate", "replay", "list_full", "too_many_lists", "bad_request", "error")),
+    ("check", ("ok", "not_found", "bad_request", "error")),
+    ("uncheck", ("ok", "not_found", "bad_request", "error")),
+    ("remove", ("ok", "not_found", "bad_request", "error")),
+    ("clear", ("ok", "bad_request", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)

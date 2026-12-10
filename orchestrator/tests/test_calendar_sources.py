@@ -3,13 +3,14 @@
 
 import time
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from orchestrator import calendar_sources, shared
 from orchestrator.calendar_types import CalendarEvent, CalendarResponse
+from orchestrator.tests.calendar_fakes import fake_client
 
 TZ = ZoneInfo("America/Chicago")
 DAY = datetime(2026, 10, 20, tzinfo=TZ)
@@ -26,23 +27,16 @@ def _push(title, start, **kw):
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, delivery_phone_cache):
     """CalDAV + Google mocked; phone cache empty and never synced."""
-    caldav = MagicMock(is_configured=True)
-    caldav.list_window = AsyncMock(return_value=CalendarResponse(success=True, events=[]))
-    caldav.create_event = AsyncMock()
-    google = MagicMock(is_configured=False)
-    google.list_window = AsyncMock(return_value=CalendarResponse(success=True, events=[]))
-    google.create_event = AsyncMock()
+    caldav = fake_client(configured=True)
+    google = fake_client(configured=False)
     monkeypatch.setattr(calendar_sources, "get_caldav_client", lambda http_client=None: caldav)
     monkeypatch.setattr(calendar_sources, "get_google_client", lambda http_client=None: google)
     monkeypatch.setattr(shared, "TIMEZONE", "America/Chicago", raising=False)
     monkeypatch.setattr(shared, "CALENDAR_GOOGLE_ENABLED", True, raising=False)
     monkeypatch.setattr(shared, "PHONE_CALENDAR_SYNC_ENABLED", True, raising=False)
     monkeypatch.setattr(shared, "PHONE_CALENDAR_MAX_AGE_HOURS", 24.0, raising=False)
-    monkeypatch.setattr(shared, "_phone_calendar_events", [], raising=False)
-    monkeypatch.setattr(shared, "_phone_calendar_sync_time", 0.0, raising=False)
-    monkeypatch.setattr(shared, "_phone_calendar_source", "exchange", raising=False)
     return MagicMock(caldav=caldav, google=google)
 
 
@@ -329,3 +323,16 @@ async def test_alert_key_of_markup_title_is_stable_across_reads(env, monkeypatch
     keys = [calendar_sources.alert_key(e) for e in first.events]
     assert len(set(keys)) == 2
     assert keys == [calendar_sources.alert_key(e) for e in second.events]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_google_client_is_built_only_while_the_flag_is_on(env, monkeypatch, enabled):
+    """With CALENDAR_GOOGLE_ENABLED off (the live setting), startup's get_calendar()
+    and health() never build the Google client, so nothing reads or refreshes
+    the Google token (a blocking refresh there froze startup on 2026-12-04)."""
+    factory = MagicMock(return_value=env.google)
+    monkeypatch.setattr(calendar_sources, "get_google_client", factory)
+    monkeypatch.setattr(shared, "CALENDAR_GOOGLE_ENABLED", enabled)
+    calendar_sources.get_calendar(http_client=MagicMock())
+    calendar_sources.health()
+    assert factory.called is enabled

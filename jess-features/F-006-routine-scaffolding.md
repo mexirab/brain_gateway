@@ -168,7 +168,7 @@ routines:
         skippable: true
 ```
 
-Optional per-step `ha_action` (`{entity_id, service, data}`) fires via `shared.ha_client` when the step is announced (`routine_manager._fire_step_ha_action`). **Skipped while DND is active** (`shared.DND_ACTIVE`, set by `sleep_mode`) so a routine can't turn lights on during quiet time. The example above is illustrative; the live `data/routines.yaml` has no `ha_action` steps.
+Optional per-step `ha_action` (`{entity_id, service, data}`) fires via `shared.ha_client` when the step is announced (`routine_manager._fire_step_ha_action`). **Skipped while DND is active** (`shared.DND_ACTIVE`, set by `sleep_mode`) so a routine can't turn lights on during quiet time, and in vacation mode (`vacation_mode.py`), which also stops scheduled routines from starting. The example above is illustrative; the live `data/routines.yaml` has no `ha_action` steps.
 
 ### Tools
 
@@ -186,15 +186,25 @@ Add `start_routine`, `routine_action` to `TERMINAL_TOOLS`.
 First step:     "{Greeting}, Nadim. First up: {label}. Let me know when you're done."
                 (Greeting = Morning 04:00-11:59 / Afternoon 12:00-16:59 / Evening otherwise,
                  chosen by _greeting_word(hour) in routine_manager.py)
+Late first step:"{Greeting}, {name}. You're running a bit behind — {event} is coming up. First up: {label}. That's the priority."
+                (fallback_label replaces label when the buffer is under the step's fallback_threshold_minutes)
 Middle step:    "Got it. Next: {label}."
-Middle + time:  "Nice. {label} next. About {buffer} minutes before {event}."
-Late + fallback:"Running behind. {fallback_label} — need to be ready by {time}."
+Middle + event: "Got it. About {buffer} minutes until {event}. Next: {label}."   (event within 4 h)
 Last step:      "Almost done. Last thing: {label}."
 Nudge 1:        "Still on {label}? No pressure, just checking."
 Nudge 2:        "Still working on {label}? Take your time, or say 'skip'."
-Nudge 3:        "I'll skip {label} in a couple minutes unless you say otherwise."
-Complete:       "Morning routine done. {calendar_summary}. Have a good one."
+Nudge 3:        "I'll move past {label} soon unless you say otherwise."
+Complete:       "{display_name} done. All steps complete. {calendar_summary} Have a good one."
 ```
+
+### Announcement types and the write-tool gate
+
+The routine's announcements use two types (`routine_manager.ROUTINE` / `ROUTINE_EVENT`), both spoken, routed and counted as `routine` (`voice_style.ANNOUNCEMENT_TYPE_ALIASES`; no Settings row of its own):
+
+- `routine_event`: the text reads out a calendar event's title (late first step, middle step with an event ahead, a wrap-up listing events), and everything the same session says after it (`_session_type`: the title stays in the chat history the model reads). Anyone who sends an invite writes those titles, so the write-tool gate judges a reply to it: a bare "okay" / "took it" costs one "yes"; "done" / "next" still mark the step, one step a turn (a second step in the same turn costs a "yes": the gate judges a whole round before any of it runs); "skip" isn't gated. Selfcare words mark a step only when they name its selfcare action ("took my meds" on the meds step, never "I had a long day").
+- `routine`: every other step, nudge and pause / resume / stop line in a session that hasn't named an event. Labels come from the user's own routine config, so "okay" / "took it" after one runs with no question (the ANNOUNCEMENT ACKNOWLEDGMENTS prompt rule sends it to `routine_action`; a "yep" to a "Still on …?" nudge means still working). Once an outside announcement (calendar, briefing, `routine_event` …) is earlier in the chat, the write-tool gate judges the turn: a short ack right after a step that is still the current one (its prompt word for word) makes one write, marking the step done or logging the selfcare action it names, and the routine moves at most once that turn; anything else costs a "yes" (`tool_intent.py` docstring).
+
+The middle step with an event puts the event before "Next:" so the plain step's words are never part of an earlier event version (the gate matches a chat turn to every recent announcement that contains it). Exempting `routine_action` from the gate instead would reopen the fake-meds attack: on a meds step, "done" logs medication through the selfcare bridge. Detail: `TECHNICAL_REFERENCE.md` → Write-tool gate.
 
 ### No Always-On Mic Required
 
@@ -230,9 +240,9 @@ This prevents stuck evening/morning routines from nudging indefinitely when the 
 
 ### Selfcare bridge (bidirectional)
 
-**Selfcare -> routine:** `selfcare_log({action})` fires `_maybe_advance_routine_for_action` as a fire-and-forget async task. If an active routine's current step matches `action` via word-boundary regex on `step.id`/`step.label` (keyword map: `medication→{meds,medication,medications}`, `meal→{meal,breakfast,lunch,dinner,eat}`, `water→{water,hydrate,hydration}`, `movement→{movement,stretch,walk,exercise}`), the routine advances with `advance_step("done")`. Errors are logged at ERROR with `exc_info`; failures never block the selfcare write.
+**Selfcare -> routine:** `selfcare_log({action})` fires `_maybe_advance_routine_for_action` as a fire-and-forget async task. If an active routine's current step matches `action` via word-boundary regex on `step.id`/`step.label` (keyword map: `medication→{meds,medication,medications}`, `meal→{meal,breakfast,lunch,dinner,eat}`, `water→{water,hydrate,hydration}`, `movement→{movement,stretch,walk,exercise}`), the routine advances with `advance_step("done", log_step_selfcare=…)`, true only when the step's own action (`_infer_selfcare_action`, first match) is the one logged: a meal log on a "Breakfast and meds" step must not record medication, while a meds log on a meds step still sets the generic medication key below. Errors are logged at ERROR with `exc_info`; failures never block the selfcare write.
 
-**Routine -> selfcare (reverse):** after `advance_step("done")` appends to `completed_steps`, it calls `selfcare_manager.mark_selfcare_from_routine_step(step)` synchronously. This uses `_infer_selfcare_action(step)` (same keyword map as above) to dispatch to `record_medication_logged` / `record_meal_logged` / `record_hydration_logged` / `record_movement_logged`, which suppress the corresponding nudge. Routine-sourced medication logging unconditionally sets the generic `last_med_confirmation["medication"]` key (routine labels like `'routine:meds'` can't be mapped to a morning/evening med window). Only fires on `"done"` — NOT on `"skip"` or auto-end `"stop"` (skipped meds shouldn't mark as taken). Wrapped in try/except with `logger.error(exc_info=True)`; never blocks advance.
+**Routine -> selfcare (reverse):** after `advance_step("done")` (unless the forward bridge logged another action) appends to `completed_steps`, it calls `selfcare_manager.mark_selfcare_from_routine_step(step)` synchronously. This uses `_infer_selfcare_action(step)` (same keyword map as above) to dispatch to `record_medication_logged` / `record_meal_logged` / `record_hydration_logged` / `record_movement_logged`, which suppress the corresponding nudge. Routine-sourced medication logging unconditionally sets the generic `last_med_confirmation["medication"]` key (routine labels like `'routine:meds'` can't be mapped to a morning/evening med window). Only fires on `"done"` — NOT on `"skip"` or auto-end `"stop"` (skipped meds shouldn't mark as taken). Wrapped in try/except with `logger.error(exc_info=True)`; never blocks advance.
 
 ### Routine vs morning briefing
 
@@ -244,6 +254,39 @@ Both default to 07:00. Cast `play_media` replaces whatever is playing, so the br
 If either holds, the spoken briefing is skipped, its text is mirrored off the speakers — dashboard inbox `message` card + Telegram via `jobs_calendar._mirror_message` (the missed-reminder recap is mirrored separately), and the parked item stays parked. Outcome counted as `bgw_morning_briefing_outcome_total{outcome="skipped_routine"}`. The evening briefing applies the same active-session gate (no imminent-trigger window): it skips speech, keeps the item parked, mirrors the digest (inbox card + Telegram) and counts `bgw_evening_briefing_outcome_total{outcome="skipped_routine"}`. If the routine check itself fails it logs a WARNING and speaks. Under DND it parks silently with no card.
 
 **Known gap:** with the default 07:00 morning routine, the briefing is effectively inbox/Telegram-only every day (an inbox card in the `/chat` tray, Telegram if the bot is on). The routine does NOT speak weather, today's events, the parked item, or the missed-reminder recap. The `include_calendar_summary` step flag is parsed but unused; only `_complete_routine` speaks a calendar summary (Google-only, ≤3 events) and only if all steps finish.
+
+### Metrics
+
+`bgw_routine_started_total{routine,triggered_by}`, `bgw_routine_steps_advanced_total{routine,action}`, `bgw_routine_completed_total{routine}`, `bgw_routine_auto_skipped_total{routine,step}`, `bgw_routine_auto_ended_total{routine,step}` (the stuck-routine signal; Grafana-only alert `RoutineAutoEnded`), and `bgw_selfcare_logged_total{action}` for every self-care log, routine bridge included.
+
+### Evening shutdown ritual (evening briefing)
+
+`jobs_calendar.evening_briefing()`, daily cron at `EVENING_BRIEFING_TIME` (default 21:30; `EVENING_BRIEFING_ENABLED`). Registered in `orchestrator.py` whether or not a calendar is configured (meds + parking still deliver without one); registration is try/except-guarded so a malformed time can't crash-loop startup. The mirror of the morning briefing:
+
+- **Tomorrow's first event** from every calendar source (`jobs_calendar.get_tomorrow_events()`, shared with the wind-down nudge) + a leave-by time (`get_travel_time` + `TRAVEL_TIME_BUFFER`) when it has a physical location. Work (Exchange) locations are never sent to Maps. A calendar it couldn't read is said out loud, never read as a clear day.
+- **Evening meds check:** `selfcare_manager.evening_meds_status()`, same "confirmed today, hour ≥ 17" semantics as `_check_meds`.
+- **Parks ONE unfinished thing** (F-007): the active focus task, else the top open backlog task, in the `app_state` SQLite KV (`state_store.set_app_state` / `get_app_state_entry` / `delete_app_state`, key `parked_item`). `morning_briefing` offers it back and clears it only on a successful, non-suppressed announce. Items older than 36 h are dropped, not announced as "last night".
+- **Gates:** an active guided routine (the evening routine auto-triggers at 21:00) → no speech, the digest is mirrored, the item stays parked. DND → parks silently, no card.
+- **Mirroring:** `jobs_calendar._mirror_message` posts the morning digest (skip path), the evening digest and the missed-reminder recap as a dashboard inbox `message` card and via `telegram_bot.fire_system_message` (no-op when the bot is off). No Web Push under DND.
+- Speaker route: the `briefing` category.
+- **Monitoring:** `bgw_evening_briefing_outcome_total{outcome}` (no panel or alert; `skipped_routine` is normal on routine nights). Heartbeat `bgw_evening_briefing_last_run_timestamp_seconds` → `EveningBriefingStale` (25.5 h + `for: 30m`; the threshold rationale, incl. the 25 h DST fall-back night, is in `monitoring/prometheus/alert-rules.yml`).
+
+**Heartbeats** (morning/evening briefing, wind-down nudge + dim) go through `orchestrator/job_heartbeat.py` (docstring = contract): `stamp()` persists the run time to `app_state` (`heartbeat_<job>_ts`), `seed()` restores the real last run at startup (the first enable records the registration time once), `forget()` drops the key of a job not scheduled at startup, so re-enabling it doesn't page on an old stamp. Accepted edge: a restart across a fire time skips that run, and the Stale alert then fires truthfully.
+
+### Sleep wind-down ladder
+
+`orchestrator/jobs_winddown.py` (module docstring = overview). Two cron rungs ahead of `WIND_DOWN_BEDTIME` (default 22:30). Registration in `orchestrator.py` is try/except-guarded, and the minute math wraps past-midnight bedtimes.
+
+| Rung | Does | Rules |
+|------|------|-------|
+| `wind_down_dim` (T-60) | Activates each scene in the comma-separated `WIND_DOWN_SCENE` via `ha_client.call_service(scene, "turn_on")`. Silent | Non-`scene.*` entries are dropped with a WARN: a `.env` typo must not turn on an arbitrary domain every night. Per-scene error isolation. No-op when unset. Skipped under DND (a scene can raise lights an early goodnight turned off) and in vacation mode |
+| `wind_down_nudge` (T-30) | Speaks a screens-away line + a one-line tomorrow anchor (`get_tomorrow_events()`; no anchor when a calendar source failed) on the `briefing` speaker route | Same DND / active-routine silent-skip rules as the evening briefing, plus vacation mode. Outcome-honest log |
+
+**Morning half.** `sleep_mode("on")` stamps `app_state.sleep_started_at` via `tool_handlers._stamp_sleep_started` — **goodnight intent only**: indefinite mutes (no `duration_hours`) between 20:00 and 05:00. The same tool is also "mute, guests over" and "quiet for 2 h", and stamping those would falsely soften the next morning. `morning_briefing` reads + clears the stamp and goes gentle (softer greeting, weather skipped) when the night ran under `WIND_DOWN_SHORT_NIGHT_HOURS` (6.5 h). Stamps more than 16 h old are ignored, so afternoon timed mutes don't count.
+
+**Monitoring.** Heartbeats `bgw_wind_down_last_run_timestamp_seconds` (T-30 nudge) and `bgw_wind_down_dim_last_run_timestamp_seconds` (T-60 dim), both persisted + seeded via `job_heartbeat`. The dim stamp is written at the top of `wind_down_dim`, before its no-scene / DND early returns, so it proves the job fired even on nights it does nothing (the scene counter alone can't tell a dropped job from a legitimate no-op). The nudge has the `WindDownNudgeStale` warning alert (25.5 h, quiet Pushover): a missing spoken nudge is invisible by omission, and the feature targets the person least likely to notice. The dim rung has a heartbeat panel but no alert, by design (a failed dim is visible in the house). Grafana row "Sleep Wind-Down".
+
+Tests: `tests/test_evening_briefing.py`, `tests/test_wind_down.py`, `tests/test_morning_briefing.py` (parked-item pickup, short-night morning).
 
 ---
 

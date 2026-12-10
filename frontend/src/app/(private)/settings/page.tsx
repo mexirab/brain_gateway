@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { User, Heart, Moon, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette } from 'lucide-react';
+import { User, Heart, Moon, Plane, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette } from 'lucide-react';
 import AppearancePanel from '@/components/settings/AppearancePanel';
 import IdentityPanel from '@/components/settings/IdentityPanel';
 import SelfcarePanel from '@/components/settings/SelfcarePanel';
@@ -9,6 +9,8 @@ import QuietHoursPanel from '@/components/settings/QuietHoursPanel';
 import RecurringRemindersPanel from '@/components/settings/RecurringRemindersPanel';
 import RoutinesPanel from '@/components/settings/RoutinesPanel';
 import SpeakersPanel from '@/components/settings/SpeakersPanel';
+import VacationPanel from '@/components/settings/VacationPanel';
+import { settingsApi } from '@/lib/settings-api';
 import VoiceStylePanel from '@/components/settings/VoiceStylePanel';
 import WorkoutsPanel from '@/components/settings/WorkoutsPanel';
 import NotificationsPanel from '@/components/settings/NotificationsPanel';
@@ -21,6 +23,7 @@ export type PanelKey =
   | 'appearance'
   | 'selfcare'
   | 'quiet'
+  | 'vacation'
   | 'routines'
   | 'speakers'
   | 'voice'
@@ -40,6 +43,7 @@ const TABS: Tab[] = [
   { key: 'appearance', label: 'Appearance', icon: Palette, description: 'Light, dark or follow the device' },
   { key: 'selfcare', label: 'Selfcare Nudges', icon: Heart, description: 'Meals, water, meds, movement' },
   { key: 'quiet', label: 'Quiet Hours', icon: Moon, description: 'Do-not-disturb window' },
+  { key: 'vacation', label: 'Vacation Mode', icon: Plane, description: 'Keep Jess off the house speakers' },
   { key: 'routines', label: 'Routines', icon: Sunrise, description: 'Morning + evening step-by-step flows' },
   { key: 'speakers', label: 'Speakers', icon: Volume2, description: 'Per-category speaker routing' },
   { key: 'voice', label: 'Voice Style', icon: AudioLines, description: 'How Jess sounds in each situation' },
@@ -62,6 +66,7 @@ export default function SettingsPage() {
     appearance: false,
     selfcare: false,
     quiet: false,
+    vacation: false,
     routines: false,
     speakers: false,
     voice: false,
@@ -81,6 +86,16 @@ export default function SettingsPage() {
       .catch(() => setWorkoutsEnabled(true));
   }, []);
   const tabs = TABS.filter((t) => t.key !== 'workouts' || workoutsEnabled === true);
+
+  // Vacation mode is a live state, not a draft: the rail shows it while on so
+  // it's hard to forget once home. null = unknown (keep the static text).
+  const [vacationOn, setVacationOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    settingsApi
+      .getVacation()
+      .then((v) => setVacationOn(v.enabled === true))
+      .catch(() => setVacationOn(null));
+  }, []);
 
   const registerDirty = useCallback<DirtyRegister>((panel, dirty) => {
     dirtyRef.current[panel] = dirty;
@@ -130,7 +145,11 @@ export default function SettingsPage() {
                 <Icon size={18} className="mt-0.5 flex-shrink-0" />
                 <span className="flex flex-col min-w-0">
                   <span className="text-sm font-medium">{label}</span>
-                  <span className="text-xs text-content-muted truncate">{description}</span>
+                  {key === 'vacation' && vacationOn ? (
+                    <span className="text-xs font-medium text-warning truncate">ON: Jess is off the speakers</span>
+                  ) : (
+                    <span className="text-xs text-content-muted truncate">{description}</span>
+                  )}
                 </span>
               </button>
             );
@@ -143,6 +162,7 @@ export default function SettingsPage() {
           {active === 'appearance' && <AppearancePanel />}
           {active === 'selfcare' && <SelfcarePanel registerDirty={registerDirty} />}
           {active === 'quiet' && <QuietHoursPanel registerDirty={registerDirty} />}
+          {active === 'vacation' && <VacationPanel onChange={setVacationOn} />}
           {active === 'routines' && <RoutinesPanel registerDirty={registerDirty} />}
           {active === 'speakers' && <SpeakersPanel registerDirty={registerDirty} />}
           {active === 'voice' && <VoiceStylePanel registerDirty={registerDirty} />}

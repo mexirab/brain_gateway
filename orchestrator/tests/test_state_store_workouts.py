@@ -4,6 +4,13 @@ Tests for state_store workout and meal functions.
 Uses the tmp_db fixture from conftest to get a fresh isolated SQLite DB per test.
 """
 
+import sqlite3
+
+import pytest
+
+from orchestrator import state_store
+from orchestrator.exercises_seed import EQUIPMENT_TOKENS, EXERCISES, FALLBACK_VARIANTS, exercise_requires
+from orchestrator.tests.fixtures_pantry import workout_session
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -33,23 +40,8 @@ _BENCH_EX = {
 # ---------------------------------------------------------------------------
 
 
-def test_seed_exercises_inserts(tmp_db):
-    """seed_exercises inserts exercises that don't yet exist."""
-    from orchestrator import state_store
-
-    # Use novel names that the production seed definitely doesn't contain
-    novel = [
-        {**_SQUAT_EX, "name": "ZZZ_Test_Squat_Novel"},
-        {**_BENCH_EX, "name": "ZZZ_Test_Bench_Novel"},
-    ]
-    count = state_store.seed_exercises(novel)
-    assert count == 2
-
-
 def test_seed_exercises_idempotent(tmp_db):
     """Calling seed_exercises twice with the same data inserts each exercise once."""
-    from orchestrator import state_store
-
     novel = [
         {**_SQUAT_EX, "name": "ZZZ_Idempotent_Squat"},
         {**_BENCH_EX, "name": "ZZZ_Idempotent_Bench"},
@@ -73,8 +65,6 @@ def test_seed_exercises_idempotent(tmp_db):
 
 def test_get_exercises_by_pattern(tmp_db):
     """get_exercises(movement_pattern=...) filters correctly."""
-    from orchestrator import state_store
-
     # Use a novel pattern name that won't exist in the production seed
     novel = {**_SQUAT_EX, "name": "ZZZ_PatternFilter_Squat", "movement_pattern": "zzz_novel_pattern"}
     state_store.seed_exercises([novel])
@@ -85,22 +75,12 @@ def test_get_exercises_by_pattern(tmp_db):
     assert "glutes" in results[0]["secondary_muscles"]
 
 
-def test_get_exercises_catalog_is_seeded(tmp_db):
-    """init_db seeds the production catalog — catalog must be non-empty."""
-    from orchestrator import state_store
-
-    result = state_store.get_exercises()
-    assert len(result) > 0
-
-
 # ---------------------------------------------------------------------------
 # create_workout / get_workout / get_todays_workout
 # ---------------------------------------------------------------------------
 
 
 def test_create_and_get_workout(tmp_db):
-    from orchestrator import state_store
-
     wid = state_store.create_workout(
         workout_type="full_body",
         generated_by_jess=True,
@@ -117,8 +97,6 @@ def test_create_and_get_workout(tmp_db):
 
 
 def test_get_todays_workout(tmp_db):
-    from orchestrator import state_store
-
     assert state_store.get_todays_workout() is None
     wid = state_store.create_workout("full_body", True)
     today = state_store.get_todays_workout()
@@ -132,8 +110,6 @@ def test_get_todays_workout(tmp_db):
 
 
 def test_add_planned_set(tmp_db):
-    from orchestrator import state_store
-
     wid = state_store.create_workout("full_body", True)
     sid = state_store.add_planned_set(
         workout_id=wid,
@@ -154,8 +130,6 @@ def test_add_planned_set(tmp_db):
 
 
 def test_log_completed_set_updates_planned(tmp_db):
-    from orchestrator import state_store
-
     state_store.seed_exercises([_SQUAT_EX])
     wid = state_store.create_workout("full_body", True)
     sid = state_store.add_planned_set(wid, "Barbell Squat", ["quads"], 1, 8, 135.0)
@@ -175,8 +149,6 @@ def test_log_completed_set_updates_planned(tmp_db):
 
 def test_log_completed_set_insert_new(tmp_db):
     """Log a set without an existing planned set — should insert new row."""
-    from orchestrator import state_store
-
     state_store.seed_exercises([_SQUAT_EX])
     wid = state_store.create_workout("full_body", True)
     row = state_store.log_completed_set(
@@ -194,29 +166,15 @@ def test_log_completed_set_insert_new(tmp_db):
 # ---------------------------------------------------------------------------
 
 
-def test_count_workouts_in_window_zero(tmp_db):
-    from orchestrator import state_store
-
-    assert state_store.count_workouts_in_window(7) == 0
-
-
 def test_count_workouts_in_window(tmp_db):
-    from orchestrator import state_store
-
+    assert state_store.count_workouts_in_window(7) == 0
     state_store.create_workout("full_body", True)
     state_store.create_workout("push_day", True)
     assert state_store.count_workouts_in_window(7) == 2
 
 
-def test_days_since_last_workout_none_when_empty(tmp_db):
-    from orchestrator import state_store
-
-    assert state_store.days_since_last_workout() is None
-
-
 def test_days_since_last_workout_today(tmp_db):
-    from orchestrator import state_store
-
+    assert state_store.days_since_last_workout() is None
     state_store.create_workout("full_body", True)
     assert state_store.days_since_last_workout() == 0
 
@@ -226,16 +184,8 @@ def test_days_since_last_workout_today(tmp_db):
 # ---------------------------------------------------------------------------
 
 
-def test_get_recent_muscle_groups_empty(tmp_db):
-    from orchestrator import state_store
-
-    result = state_store.get_recent_muscle_groups(days=3)
-    assert result == {}
-
-
 def test_get_recent_muscle_groups_counts(tmp_db):
-    from orchestrator import state_store
-
+    assert state_store.get_recent_muscle_groups(days=3) == {}
     state_store.seed_exercises([_SQUAT_EX])
     wid = state_store.create_workout("full_body", True)
     state_store.log_completed_set(wid, "Barbell Squat", 135.0, 8)
@@ -250,15 +200,8 @@ def test_get_recent_muscle_groups_counts(tmp_db):
 # ---------------------------------------------------------------------------
 
 
-def test_get_exercise_prs_none_when_empty(tmp_db):
-    from orchestrator import state_store
-
-    assert state_store.get_exercise_prs("Barbell Squat") is None
-
-
 def test_get_exercise_prs_returns_best(tmp_db):
-    from orchestrator import state_store
-
+    assert state_store.get_exercise_prs("Barbell Squat") is None
     state_store.seed_exercises([_SQUAT_EX])
     wid = state_store.create_workout("full_body", True)
     state_store.log_completed_set(wid, "Barbell Squat", 100.0, 8)
@@ -276,8 +219,6 @@ def test_get_exercise_prs_returns_best(tmp_db):
 
 def test_update_meal_rejects_photo_path(tmp_db):
     """photo_path must NOT be in the update_meal allowlist."""
-    from orchestrator import state_store
-
     meal = state_store.add_meal(
         description="Salad",
         meal_type="lunch",
@@ -297,8 +238,6 @@ def test_update_meal_rejects_photo_path(tmp_db):
 
 def test_update_meal_allowed_fields(tmp_db):
     """description/meal_type/calories are allowed via update_meal."""
-    from orchestrator import state_store
-
     meal = state_store.add_meal(description="Oats", meal_type="breakfast", calories=350)
     ok = state_store.update_meal(meal["id"], {"calories": 400, "description": "Oats + banana"})
     assert ok is True
@@ -312,15 +251,8 @@ def test_update_meal_allowed_fields(tmp_db):
 # ---------------------------------------------------------------------------
 
 
-def test_get_meals_today_empty(tmp_db):
-    from orchestrator import state_store
-
-    assert state_store.get_meals_today() == []
-
-
 def test_get_meals_today_returns_todays_meals(tmp_db):
-    from orchestrator import state_store
-
+    assert state_store.get_meals_today() == []
     state_store.add_meal("Breakfast", "breakfast", 400)
     state_store.add_meal("Lunch", "lunch", 600)
     meals = state_store.get_meals_today()
@@ -337,15 +269,10 @@ def test_get_meals_today_returns_todays_meals(tmp_db):
 
 def test_seed_catalog_is_unchanged_on_reseed(tmp_db):
     """init_db already seeded the real catalog; seeding it again changes nothing."""
-    from orchestrator import state_store
-    from orchestrator.exercises_seed import EXERCISES
-
     assert state_store.seed_exercises(EXERCISES) == 0
 
 
 def test_seed_upsert_updates_requires(tmp_db):
-    from orchestrator import state_store
-
     ex = {**_BENCH_EX, "name": "ZZZ_Upsert_Bench", "requires": ["barbell"]}
     assert state_store.seed_exercises([ex]) == 1
     assert state_store.get_exercise("ZZZ_Upsert_Bench")["requires"] == ["barbell"]
@@ -357,8 +284,6 @@ def test_seed_upsert_updates_requires(tmp_db):
 
 
 def test_seed_derives_requires_from_equipment(tmp_db):
-    from orchestrator import state_store
-
     state_store.seed_exercises(
         [
             {**_BENCH_EX, "name": "ZZZ_Db", "equipment": "dumbbell"},
@@ -372,8 +297,6 @@ def test_seed_derives_requires_from_equipment(tmp_db):
 
 
 def test_catalog_requires_only_use_known_tokens():
-    from orchestrator.exercises_seed import EQUIPMENT_TOKENS, EXERCISES, FALLBACK_VARIANTS, exercise_requires
-
     names = {ex["name"] for ex in EXERCISES}
     assert len(names) == len(EXERCISES), "duplicate exercise names in seed"
     for ex in EXERCISES:
@@ -382,8 +305,6 @@ def test_catalog_requires_only_use_known_tokens():
 
 
 def test_get_exercises_available_equipment_filter(tmp_db):
-    from orchestrator import state_store
-
     everything = state_store.get_exercises()
     home = state_store.get_exercises(available_equipment={"dumbbells", "kettlebell"})
     bare = state_store.get_exercises(available_equipment=set())
@@ -394,8 +315,6 @@ def test_get_exercises_available_equipment_filter(tmp_db):
 
 
 def _old_schema_db(path):
-    import sqlite3
-
     conn = sqlite3.connect(path)
     conn.executescript(
         """
@@ -446,10 +365,6 @@ def _old_schema_db(path):
 
 
 def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
-    import sqlite3
-
-    from orchestrator import state_store
-
     path = str(tmp_path / "old.db")
     _old_schema_db(path)
     monkeypatch.setattr(state_store, "DB_PATH", path)
@@ -461,9 +376,13 @@ def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
     w_cols = {r[1] for r in conn.execute("PRAGMA table_info(workouts)")}
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     conn.close()
-    assert "requires" in ex_cols
+    assert {"requires", "measure", "is_custom"} <= ex_cols
     assert {"location_id", "program_id", "program_day", "is_deload"} <= w_cols
     assert {"workout_locations", "workout_programs"} <= tables
+    conn = sqlite3.connect(path)
+    set_cols = {r[1] for r in conn.execute("PRAGMA table_info(workout_sets)")}
+    conn.close()
+    assert {"target_seconds", "seconds", "rest_seconds"} <= set_cols
 
     # Existing rows survive; the catalog row gets its requires from the upsert,
     # a row the seed doesn't know keeps the column default.
@@ -474,6 +393,11 @@ def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
     assert len(w["sets"]) == 1
     assert state_store.get_exercise("Back Squat")["requires"] == ["barbell", "squat_rack"]
     assert state_store.get_exercise("ZZZ_Legacy_Only")["requires"] == []
+    # Timed catalog rows come from the seed; unknown rows keep the defaults.
+    assert state_store.get_exercise("Plank")["measure"] == "seconds"
+    legacy = state_store.get_exercise("ZZZ_Legacy_Only")
+    assert (legacy["measure"], legacy["is_custom"]) == ("reps", False)
+    assert w["sets"][0]["seconds"] is None and w["sets"][0]["rest_seconds"] is None
 
     # Idempotent: a second init on the migrated DB is a no-op.
     state_store.init_db()
@@ -481,12 +405,6 @@ def test_init_db_migrates_pre_program_schema(tmp_path, monkeypatch):
 
 
 def test_location_crud_and_ordering(tmp_db):
-    import sqlite3
-
-    import pytest
-
-    from orchestrator import state_store
-
     a = state_store.create_workout_location("Home", ["dumbbells"], {"dumbbell_max_lbs": 50})
     b = state_store.create_workout_location("Big Gym", ["barbell"], {})
     c = state_store.create_workout_location("Hotel", [], {})
@@ -510,8 +428,6 @@ def test_location_crud_and_ordering(tmp_db):
 
 
 def test_location_bad_json_columns_deserialize_safely(tmp_db):
-    from orchestrator import state_store
-
     loc = state_store.create_workout_location("Home", [], {})
     with state_store.get_db() as conn:
         conn.execute("UPDATE workout_locations SET equipment='nope', limits='{' WHERE id=?", (loc["id"],))
@@ -520,8 +436,6 @@ def test_location_bad_json_columns_deserialize_safely(tmp_db):
 
 
 def test_active_program_lifecycle(tmp_db):
-    from orchestrator import state_store
-
     assert state_store.get_active_program() is None
     p1 = state_store.set_active_program("general", 3, 45)
     p2 = state_store.set_active_program("strength", 4, 60)
@@ -539,8 +453,6 @@ def test_active_program_lifecycle(tmp_db):
 
 
 def test_last_trained_program_day_requires_completed_set(tmp_db):
-    from orchestrator import state_store
-
     p = state_store.set_active_program("general", 3, 45)
     assert state_store.last_trained_program_day(p["id"]) is None
 
@@ -564,36 +476,17 @@ def test_last_trained_program_day_requires_completed_set(tmp_db):
 # ---------------------------------------------------------------------------
 
 
-def _past_session(exercise, reps, days_ago, location_id=None, is_deload=False, weight=100.0):
-    from datetime import datetime, timedelta
-
-    from orchestrator import state_store
-
-    wid = state_store.create_workout("full_body", True)
-    when = (datetime.now() - timedelta(days=days_ago)).isoformat()
-    with state_store.get_db() as conn:
-        conn.execute("UPDATE workouts SET started_at = ? WHERE id = ?", (when, wid))
-    state_store.set_workout_context(wid, location_id, None, None, is_deload=is_deload)
-    for i, r in enumerate(reps, start=1):
-        sid = state_store.add_planned_set(wid, exercise, [], i, 8, weight)
-        if r is not None:
-            state_store.log_completed_set(wid, exercise, weight, r, set_id=sid)
-    return wid
-
-
 def test_get_exercise_sessions_corrupt_location_limits(tmp_db):
-    from orchestrator import state_store
-
     bad = state_store.create_workout_location("Bad", [], {"dumbbell_max_lbs": 50})
     listy = state_store.create_workout_location("Listy", [], {})
     good = state_store.create_workout_location("Good", [], {"dumbbell_max_lbs": 40})
     with state_store.get_db() as conn:
         conn.execute("UPDATE workout_locations SET limits = '{oops' WHERE id = ?", (bad["id"],))
         conn.execute("UPDATE workout_locations SET limits = '[1, 2]' WHERE id = ?", (listy["id"],))
-    w_bad = _past_session("Bench Press", [8], 3, location_id=bad["id"])
-    w_list = _past_session("Bench Press", [8], 2, location_id=listy["id"])
-    w_good = _past_session("Bench Press", [8], 1, location_id=good["id"])
-    w_none = _past_session("Bench Press", [8], 4, location_id=9999)  # location row gone
+    w_bad = workout_session("Bench Press", 100.0, [8], days_ago=3, location_id=bad["id"])
+    w_list = workout_session("Bench Press", 100.0, [8], days_ago=2, location_id=listy["id"])
+    w_good = workout_session("Bench Press", 100.0, [8], days_ago=1, location_id=good["id"])
+    w_none = workout_session("Bench Press", 100.0, [8], days_ago=4, location_id=9999)  # location row gone
 
     sessions = state_store.get_exercise_sessions("Bench Press", limit=10)
     assert [s["workout_id"] for s in sessions] == [w_good, w_list, w_bad, w_none]
@@ -601,14 +494,12 @@ def test_get_exercise_sessions_corrupt_location_limits(tmp_db):
 
 
 def test_get_exercise_sessions_limit_exclusions_and_rows(tmp_db):
-    from orchestrator import state_store
-
-    oldest = _past_session("Bench Press", [8, 8], 6)
-    middle = _past_session("Bench Press", [8, None], 4)
-    newest = _past_session("Bench Press", [8, 8], 2)
-    _past_session("Bench Press", [8, 8], 1, is_deload=True)  # deload: excluded
-    _past_session("Bench Press", [None, None], 0)  # planned only: excluded
-    _past_session("Back Squat", [5], 1)  # other exercise
+    oldest = workout_session("Bench Press", 100.0, [8, 8], days_ago=6)
+    middle = workout_session("Bench Press", 100.0, [8, None], days_ago=4)
+    newest = workout_session("Bench Press", 100.0, [8, 8], days_ago=2)
+    workout_session("Bench Press", 100.0, [8, 8], days_ago=1, deload=True)  # deload: excluded
+    workout_session("Bench Press", 100.0, [None, None], days_ago=0)  # planned only: excluded
+    workout_session("Back Squat", 100.0, [5], days_ago=1)  # other exercise
 
     assert [s["workout_id"] for s in state_store.get_exercise_sessions("Bench Press", limit=2)] == [newest, middle]
     assert [s["workout_id"] for s in state_store.get_exercise_sessions("Bench Press", exclude_workout_id=newest)] == [
@@ -620,12 +511,10 @@ def test_get_exercise_sessions_limit_exclusions_and_rows(tmp_db):
 
 
 def test_last_exercise_completed_at_counts_deload_ignores_planned(tmp_db):
-    from orchestrator import state_store
-
     assert state_store.last_exercise_completed_at("Bench Press") is None
-    _past_session("Bench Press", [8], 5)
-    deload = _past_session("Bench Press", [8], 2, is_deload=True)
-    _past_session("Bench Press", [None], 0)
+    workout_session("Bench Press", 100.0, [8], days_ago=5)
+    deload = workout_session("Bench Press", 100.0, [8], days_ago=2, deload=True)
+    workout_session("Bench Press", 100.0, [None], days_ago=0)
     got = state_store.last_exercise_completed_at("Bench Press")
     assert got == state_store.get_workout(deload)["started_at"]
     assert state_store.last_exercise_completed_at("Bench Press", exclude_workout_id=deload) < got
@@ -633,10 +522,6 @@ def test_last_exercise_completed_at_counts_deload_ignores_planned(tmp_db):
 
 def test_init_db_adds_deload_columns_to_program_builder_schema(tmp_path, monkeypatch):
     """A DB from the program-builder phase (programs + locations, no deload columns)."""
-    import sqlite3
-
-    from orchestrator import state_store
-
     path = str(tmp_path / "phase1.db")
     _old_schema_db(path)
     conn = sqlite3.connect(path)
@@ -684,3 +569,114 @@ def test_init_db_adds_deload_columns_to_program_builder_schema(tmp_path, monkeyp
 
     state_store.init_db()  # idempotent
     assert state_store.get_active_program()["deload_every_weeks"] == 6
+
+
+# ---------------------------------------------------------------------------
+# Timed sets + the user's own exercises
+# ---------------------------------------------------------------------------
+
+
+def test_seed_marks_timed_and_cardio_rows(tmp_db):
+    assert state_store.get_exercise("Plank")["measure"] == "seconds"
+    assert state_store.get_exercise("Push-Up")["measure"] == "reps"
+    cardio = state_store.get_exercises(movement_pattern="conditioning")
+    assert {"Jumping Jacks", "High Knees"} <= {e["name"] for e in cardio}
+    assert all(e["measure"] == "seconds" and e["requires"] == [] and e["primary_muscle"] == "cardio" for e in cardio)
+
+
+def test_seed_names_are_unique_ignoring_case():
+    names = [e["name"].lower() for e in EXERCISES]
+    assert len(names) == len(set(names))
+
+
+def test_get_exercise_falls_back_to_any_case(tmp_db):
+    assert state_store.get_exercise("plank")["name"] == "Plank"
+    assert state_store.get_exercise("PUSH-UP")["name"] == "Push-Up"
+    assert state_store.get_exercise("nope") is None
+
+
+def test_custom_exercise_create_and_case_insensitive_uniqueness(tmp_db):
+    ex = state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps")
+    assert (ex["is_custom"], ex["movement_pattern"], ex["requires"]) == (True, "custom", ["machines"])
+    assert state_store.create_custom_exercise("pec deck", "chest", "machine", ["machines"], True, "reps") is None
+    assert state_store.create_custom_exercise("PLANK", "core", "bodyweight", [], False, "seconds") is None
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_delete_custom_exercise_keeps_catalog_and_history(tmp_db):
+    state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps")
+    wid = state_store.create_workout("custom", False)
+    state_store.log_completed_set(wid, "Pec Deck", 100.0, 8)
+
+    assert state_store.delete_custom_exercise("Plank") is None
+    assert state_store.get_exercise("Plank") is not None
+    assert state_store.delete_custom_exercise("PEC DECK") == "Pec Deck"
+    assert state_store.get_exercise("Pec Deck") is None
+    assert [s["exercise_name"] for s in state_store.get_workout(wid)["sets"]] == ["Pec Deck"]
+
+
+def test_seed_takes_over_a_custom_row_with_the_same_name(tmp_db):
+    state_store.create_custom_exercise("Sissy Squat", "quads", "bodyweight", [], True, "reps")
+    seeded = {
+        "name": "Sissy Squat",
+        "primary_muscle": "quads",
+        "equipment": "bodyweight",
+        "movement_pattern": "squat",
+        "measure": "reps",
+    }
+    assert state_store.seed_exercises([seeded]) == 1
+    ex = state_store.get_exercise("Sissy Squat")
+    assert (ex["is_custom"], ex["movement_pattern"]) == (False, "squat")
+    assert state_store.seed_exercises([seeded]) == 0
+
+
+def test_timed_set_planned_and_logged_in_seconds(tmp_db):
+    wid = state_store.create_workout("full_body", True)
+    sid = state_store.add_planned_set(wid, "Plank", ["core"], 1, None, None, target_seconds=30, rest_seconds=45)
+    row = state_store.log_completed_set(wid, "Plank", None, None, set_id=sid, seconds=42)
+    assert (row["target_seconds"], row["seconds"], row["rest_seconds"]) == (30, 42, 45)
+    assert (row["weight_lbs"], row["reps"], row["completed"]) == (None, None, True)
+    session = state_store.get_exercise_sessions("Plank")[0]
+    assert (session["sets"][0]["seconds"], session["sets"][0]["target_seconds"]) == (42, 30)
+
+
+def test_adhoc_timed_set_insert(tmp_db):
+    wid = state_store.create_workout("custom", False)
+    row = state_store.log_completed_set(wid, "Wall Sit", None, None, seconds=60)
+    assert (row["seconds"], row["reps"], row["muscle_groups"]) == (60, None, ["quads", "glutes"])
+
+
+def test_custom_exercise_cap_is_checked_inside_the_insert(tmp_db):
+    state_store.create_custom_exercise("Pec Deck", "chest", "machine", ["machines"], True, "reps", max_custom=1)
+    with pytest.raises(state_store.CustomExerciseLimitReached):
+        state_store.create_custom_exercise("Hack Squat", "quads", "machine", ["machines"], True, "reps", max_custom=1)
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_concurrent_saves_of_one_name_in_different_case_store_one_row(tmp_db):
+    import threading
+
+    names = ["case var", "CASE VAR", "Case Var", "case VAR", "cAsE vAr", "Case var", "CASE var", "case Var"]
+    barrier = threading.Barrier(len(names))
+    results = []
+
+    def save(name):
+        barrier.wait()
+        results.append(state_store.create_custom_exercise(name, "core", "bodyweight", [], False, "reps"))
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in names]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(r is not None for r in results) == 1
+    assert state_store.count_custom_exercises() == 1
+
+
+def test_log_completed_set_refuses_a_set_id_from_another_workout(tmp_db):
+    a = state_store.create_workout("full_body", True)
+    b = state_store.create_workout("full_body", True)
+    sid = state_store.add_planned_set(a, "Bench Press", ["chest"], 1, 5, 135.0)
+    assert state_store.log_completed_set(b, "Bench Press", 100.0, 5, set_id=sid) == {}
+    assert state_store.log_completed_set(a, "Squat", 100.0, 5, set_id=sid) == {}
+    assert state_store.get_workout(a)["sets"][0]["completed"] is False

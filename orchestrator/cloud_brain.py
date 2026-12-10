@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from orchestrator import brain_slot, setup_env, shared, welcome
+from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     ACTIVE_REQUESTS,
     AUTO_LEARN_DEFERRED,
@@ -584,7 +585,7 @@ class CloudBrain:
                         }
                     )
             except Exception as e:
-                logger.warning("[FAST-PATH] Error, falling through: %s", e)
+                logger.warning("[FAST-PATH] Error, falling through: %s at %s", exc_brief(e), exc_where(e))
 
         # RAG prefetch — skip for greetings and short voice utterances (< 6
         # words). Short voice turns rarely need RAG and the 2-3k chars of
@@ -706,7 +707,7 @@ class CloudBrain:
                 is_voice=is_voice,
             )
         except Exception as e:
-            logger.error("[UNIFIED] Tool loop failed: %s", e)
+            logger.error("[UNIFIED] Tool loop failed: %s at %s", exc_brief(e), exc_where(e))
             REQUEST_ERRORS.labels(mode="unified", error_type="tool_loop_failed").inc()
             if self._fallback_model_url:
                 routing_info["fallback"] = "fallback_model"
@@ -757,7 +758,7 @@ class CloudBrain:
                 is_voice=is_voice,
             )
         except Exception as e:
-            logger.error("[UNIFIED-FALLBACK] Fallback also failed: %s", e)
+            logger.error("[UNIFIED-FALLBACK] Fallback also failed: %s at %s", exc_brief(e), exc_where(e))
             REQUEST_ERRORS.labels(mode="unified_fallback", error_type="fallback_failed").inc()
             return self._brain_asleep_response(stream, routing_info)
 
@@ -829,10 +830,12 @@ class CloudBrain:
                 cache_key = hashlib.sha256(image_url.encode("utf-8", "surrogatepass")).hexdigest()[:16]
                 shared._vision_image_cache.pop(cache_key, None)
                 shared._vision_image_cache[cache_key] = image_url
+                shared._vision_image_times[cache_key] = time.monotonic()
                 # Cap cache at 5 entries
                 while len(shared._vision_image_cache) > 5:
                     oldest = next(iter(shared._vision_image_cache))
                     shared._vision_image_cache.pop(oldest, None)
+                    shared._vision_image_times.pop(oldest, None)
 
                 if vision_up:
                     # thinking=False: on a busy photo the brain can spend the whole
@@ -1030,7 +1033,9 @@ class CloudBrain:
         - Loop failure with NOTHING emitted yet → try the fallback model
           (buffered), exactly like _chat_unified_inner's except branch.
         - Loop failure AFTER emission → the partial text stands; the stream
-          closes cleanly (a retry would double-send).
+          closes cleanly (a retry would double-send). The partial text is
+          fingerprinted for tool_intent as a strict reply (the loop records a
+          finished reply itself).
         - Rounds that fell back to buffered mode emit their text via the
           loop's _finalize, so the client always receives the full answer.
         - Client disconnect cancels the producer (tools mid-flight included);
@@ -1048,9 +1053,27 @@ class CloudBrain:
         # messages, which a different fallback backend can choke on.
         original_messages = list(messages)
 
+        emitted_parts: List[str] = []
+        loop_done = {"v": False}
+
         async def _on_delta(text: str) -> None:
             emitted_flag["v"] = True
+            emitted_parts.append(text)
             await queue.put(("delta", text))
+
+        def _remember_partial() -> None:
+            """The loop died after text reached the client, which keeps it
+            as a reply: fingerprint it for tool_intent the way the loop
+            fingerprints a finished one — as a strict reply too, since
+            whether the turn read outside content isn't known here."""
+            if loop_done["v"] or not emitted_parts:
+                return
+            try:
+                from orchestrator import tool_intent
+
+                tool_intent.remember_reply("".join(emitted_parts), strict=True)
+            except Exception as e:  # noqa: BLE001 — a gate bug must not change the turn's end
+                logger.error("[UNIFIED-STREAM] Reply fingerprint failed (%s)", type(e).__name__)
 
         async def producer():
             try:
@@ -1064,14 +1087,17 @@ class CloudBrain:
                     is_voice=is_voice,
                     on_delta=_on_delta,
                 )
+                loop_done["v"] = True
                 # The loop mutated `messages` in place (assistant/tool/synthetic user
                 # turns); learn from what the client actually sent.
                 self._schedule_auto_learn(original_messages)
                 await queue.put(("final", result))
             except asyncio.CancelledError:
+                _remember_partial()
                 raise
             except Exception as e:
-                logger.error("[UNIFIED-STREAM] Tool loop failed: %s", e)
+                _remember_partial()
+                logger.error("[UNIFIED-STREAM] Tool loop failed: %s at %s", exc_brief(e), exc_where(e))
                 REQUEST_ERRORS.labels(mode="unified", error_type="tool_loop_failed").inc()
                 if not emitted_flag["v"] and self._fallback_model_url:
                     logger.info("[UNIFIED-STREAM] Nothing emitted — trying fallback model (buffered)")
@@ -1091,12 +1117,14 @@ class CloudBrain:
                         await queue.put(("final", result))
                         return
                     except Exception as fb_err:
-                        logger.error("[UNIFIED-STREAM] Fallback also failed: %s", fb_err)
+                        logger.error(
+                            "[UNIFIED-STREAM] Fallback also failed: %s at %s", exc_brief(fb_err), exc_where(fb_err)
+                        )
                         REQUEST_ERRORS.labels(mode="unified_fallback", error_type="fallback_failed").inc()
                         CHAT_STREAM_OUTCOME.labels(outcome="loop_failed_error").inc()
                 else:
                     CHAT_STREAM_OUTCOME.labels(outcome="loop_failed_error").inc()
-                await queue.put(("error", str(e)))
+                await queue.put(("error", type(e).__name__))  # class only, like the log line
 
         def _sse(delta: Dict, finish_reason=None) -> str:
             return (

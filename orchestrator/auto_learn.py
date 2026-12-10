@@ -285,8 +285,26 @@ _EXTRACTION_MAX_WINDOWS = 4
 _CHAT_IDLE_WAIT_S = 60  # how long a window waits for interactive chat to finish
 
 
+def _outside_text_turn(content: str) -> bool:
+    """An assistant turn that may carry someone else's text, so not a fact
+    source: an announcement the dashboard labels with a type that may read
+    out someone else's text ("[Jess announced - calendar]: …" — an invite
+    title anyone can write), or a reply still fingerprinted as written after
+    outside content (a mail Jess summarised; forgotten on restart). Reminder,
+    selfcare and plain routine announcements (the orchestrator's text from
+    the user's own data and config) stay; ``routine_event`` (a step that read
+    out a calendar title) is left out."""
+    # Lazy: tool_intent → research_helper → shared, and mempalace imports
+    # this module at load time.
+    from orchestrator.tool_intent import is_strict_reply, outside_label
+
+    return outside_label(content) or is_strict_reply(content)
+
+
 def _conversation_lines(messages: List[Dict], assistant_max_chars: Optional[int] = None) -> List[str]:
-    """One "User: …" / "Assistant: …" entry per message, for extraction."""
+    """One "User: …" / "Assistant: …" entry per message, for extraction.
+    Assistant turns that may carry someone else's text are left out
+    (``_outside_text_turn``)."""
     lines = []
     for msg in messages:
         role = msg.get("role", "")
@@ -300,6 +318,8 @@ def _conversation_lines(messages: List[Dict], assistant_max_chars: Optional[int]
         if not isinstance(content, str) or not content.strip():
             continue
         content = content.strip()
+        if role == "assistant" and _outside_text_turn(content):
+            continue
         if role == "assistant" and assistant_max_chars and len(content) > assistant_max_chars:
             content = content[:assistant_max_chars] + " [...]"
         label = "User" if role == "user" else "Assistant"

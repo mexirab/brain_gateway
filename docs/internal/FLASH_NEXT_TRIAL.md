@@ -1,10 +1,10 @@
-# Qwen3.8-Flash-Next trial (2026-10-24) — now the live brain
+# Qwen3.8-Flash-Next trial (2026-10-24) — the live brain until 2026-12-04, now the rollback
 
 **Outcome:** Qwen3.8-Flash-Next replaced the Qwen3.8-27B Q6_K brain on 2026-10-24.
 - It runs on Helios with llama.cpp, split across both GPUs.
 - It needs `VOICE_THINKING_ENABLED=true` (PR #141). Without it, it takes Home Assistant actions on voice turns that nobody asked for.
 
-The authoritative facts (weights, sha256s, flags, rollback) are in the header of `tts/llama-server-primary.service`. The rollback unit is `tts/llama-server-primary-27b-q6k.service`.
+**Since 2026-12-04** the live brain is Qwen4-35B-A3B (`QWEN4_TRIAL.md`). This unit is the rollback: the authoritative facts (weights, sha256s, flags, the API key steps) are in the header of `tts/llama-server-primary-flash-next.service`. The older 27B rollback is `tts/llama-server-primary-27b-q6k.service`.
 
 ## How it started: StrataLLM
 
@@ -127,7 +127,7 @@ The trial began with a question about stratallm.org.
 ## Known limits / open items
 
 - **The flag fails open:** `VOICE_THINKING_ENABLED` defaults to `false`, and nothing ties it to the running brain. Restoring an `.env` from before 2026-10-24, or one rebuilt from `.env.example`, while Flash-Next is installed silently brings the voice-turn unrequested actions back. The deterministic gate in front of `home_assistant` calls is the real control.
-- **Context:** 64K until the TTS moves to Jupiter, which raises it to 262K. At 64K, the self-audit investigator's ~70K run (2026-10-21) was rejected and came back `partial`.
+- **Context:** 64K until the TTS moved to Jupiter (2026-11-23, PR #172); 262K since. At 64K, the self-audit investigator's ~70K run (2026-10-21) was rejected and came back `partial`.
   - At 262K, a cold 200K-token prompt takes ~140 s to prefill. That is longer than the unified loop's 120 s per-round timeout. Only a very long dashboard chat can get there (see the history point below); the investigator's budgets keep it near 45–60K tokens. Later rounds hit the prompt cache.
   - Decode slows with context depth: 88 tok/s at 100K, 57 tok/s at 200K.
   - Nothing caps client chat history any more. At 64K, an oversized conversation failed fast. Now a 64K–~170K-token history means roughly 40–110 s to first token per turn, while it holds the single llama slot (the per-turn context sits ahead of the history, so it is re-processed every turn). Follow-up: a size budget in `cloud_brain._sanitize_client_history`.

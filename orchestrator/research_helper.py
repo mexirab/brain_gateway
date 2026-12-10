@@ -18,7 +18,9 @@ The isolation is the point:
   prompt, and Jess's own tool list gains exactly one stable schema.
 - `read_page` may only open URLs this lookup's own search / docs results (or
   the question) produced — a hijacked helper can't be sent to an attacker's
-  URL to hand over the question. It only reaches public IPv4 addresses: every
+  URL to hand over the question. The chat loop's write-tool gate
+  (`tool_intent`) only lets a question through whose URLs the user wrote
+  (`urls_in_text`). It only reaches public IPv4 addresses: every
   hop's DNS answer must be globally routable and the connection is pinned to
   the checked IP, so a page can't redirect it onto the LAN / tailnet /
   loopback. Bodies are read raw with at most one gzip/deflate layer decoded
@@ -58,6 +60,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from orchestrator import shared
+from orchestrator.json_depth import loads_bounded
 from orchestrator.metrics import (
     BACKGROUND_LLM_ERRORS,
     LLM_CALL_COUNT,
@@ -95,6 +98,8 @@ SOURCE_WALL_S = 15.0
 SOURCE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MAX_PAGE_BYTES = 300_000
 MAX_DOCS_BYTES = 1_000_000
+# Context7 replies and tool arguments nest ~5 deep; checked before json.loads (json_depth).
+MAX_JSON_DEPTH = 64
 MAX_REDIRECTS = 3
 _USER_AGENT = "Mozilla/5.0 (compatible; JessResearchHelper/1.0)"
 _TEXT_TYPES = ("text/html", "text/plain", "text/markdown", "application/xhtml+xml", "application/json")
@@ -251,6 +256,23 @@ def _allow(state: _Lookup, url: str) -> None:
 
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+_TRAILING_URL_PUNCT = ".,;:!?"
+
+
+def urls_in_text(text: str, *, strip_trailing_punct: bool = False) -> Set[str]:
+    """Normalised http(s) URLs written in ``text``: what a question lets
+    ``read_page`` open (``_run``), and what the write-tool gate
+    (``tool_intent``) compares against the user's own message. Both pass
+    ``strip_trailing_punct`` ("see …/docs." → "…/docs"), so read_page opens
+    exactly what the gate approved."""
+    found: Set[str] = set()
+    # "Https://…" (phone auto-capitalisation) is the same URL.
+    text = re.sub(r"(?i)\bhttps?://", lambda m: m.group(0).lower(), text or "")
+    for raw in _URL_IN_TEXT_RE.findall(text):
+        norm = _norm_url(raw.rstrip(_TRAILING_URL_PUNCT) if strip_trailing_punct else raw)
+        if norm:
+            found.add(norm)
+    return found
 
 
 # ------------------------------------------------------------------ framing
@@ -553,6 +575,12 @@ def _format_context7(data: Any, state: _Lookup) -> str:
     return "\n\n".join(out)
 
 
+async def _parse_docs_json(body: bytes) -> Any:
+    """A Context7 body (≤ 1 MB, third-party), parsed in a worker thread: the
+    depth check is a Python loop that would otherwise hold the event loop."""
+    return await asyncio.to_thread(loads_bounded, body.decode("utf-8", errors="replace"), MAX_JSON_DEPTH)
+
+
 async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
     query = str(args.get("query") or "").strip()[:300]
     library = str(args.get("library") or "").strip()[:60]
@@ -584,7 +612,7 @@ async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
         # "nothing matched" vs "the endpoint is gone" (a retired API must not
         # look like "no docs" forever).
         try:
-            error = json.loads(body.decode("utf-8", errors="replace")).get("error")
+            error = (await _parse_docs_json(body)).get("error")
         except (ValueError, RecursionError, AttributeError):
             error = None
         if error in ("no_documentation_found", "library_not_found"):
@@ -599,7 +627,7 @@ async def _library_docs(args: Dict[str, Any], state: _Lookup) -> str:
         _count_source("library_docs", "error")
         return _source_result(f"The docs search answered HTTP {status}.")
     try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
+        data = await _parse_docs_json(body)
     except (ValueError, RecursionError):
         _count_source("library_docs", "error")
         return _source_result("The docs search returned something unreadable.")
@@ -741,7 +769,7 @@ def _parse_args(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, str):
         return None
     try:
-        val = json.loads(raw or "{}")
+        val = loads_bounded(raw or "{}", MAX_JSON_DEPTH)
     except (ValueError, RecursionError):
         return None
     return val if isinstance(val, dict) else None
@@ -842,8 +870,9 @@ async def _run(question: str, topic: Topic, stats: _RunStats) -> str:
     tool_names = _available_tools(topic)
     tools = [SOURCE_SCHEMAS[name] for name in tool_names]
     state = _Lookup()
-    for url in _URL_IN_TEXT_RE.findall(question):
-        _allow(state, url)
+    # The same reading the write-tool gate approved: read_page opens exactly
+    # the URLs the user wrote, trailing punctuation dropped.
+    state.allowed.update(urls_in_text(question, strip_trailing_punct=True))
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{topic.guidance}"},
         {"role": "user", "content": f"Question: {question}"},

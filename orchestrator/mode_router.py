@@ -49,7 +49,7 @@ MODE_PROMPTS = {
 - Minimal validation — the user asked to be pushed""",
     "baseline": """MODE: BASELINE (low cognitive load)
 - Reduce cognitive load — keep it simple
-- Offer 2-3 concrete options, not open-ended questions
+- Offer ONE concrete next step (2-3 options only if they ask for choices), not open-ended questions
 - Calm, steady tone
 - Grounding techniques ARE appropriate here (this is high intensity)""",
 }

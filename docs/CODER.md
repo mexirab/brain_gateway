@@ -196,10 +196,9 @@ Metric details: `monitoring/README.md` → Coder Gate.
 
 ## Context window
 
-`CODER_CONTEXT_WINDOW` (`.env`, default 131072) is baked into the image's Qwen Code settings. Qwen Code compacts its conversation before that many tokens.
-- **Never set it above the brain's real context** (`-c` in `tts/llama-server-primary.service`, 262144 now), or Qwen Code overflows instead of compacting.
-- **If the brain is rolled back to 64K,** set 65536 and `jess-coder build`.
-- **Why 128K and not 262K:** long coder prompts take the brain longer to prefill and press harder on the prompt cache Jess's own turns rely on.
+`CODER_CONTEXT_WINDOW` (`.env`, default 65536 since 2026-12-08; 131072 before) is baked into the image's Qwen Code settings. Qwen Code compacts its conversation before that many tokens.
+- **Never set it above the brain's real context** (`-c` in `tts/llama-server-primary.service`, 65536 now), or Qwen Code overflows instead of compacting.
+- **Why 64K:** the brain moved to the RTX 5090 alone at 64K on 2026-12-08 (`docs/internal/QWEN4_UNBOUND.md` → Why 64K). After a rollback to a 262K unit you may raise it again (131072 was the old default: long coder prompts take the brain longer to prefill and press harder on the prompt cache Jess's own turns rely on), then `jess-coder build`.
 
 ## Upgrading Qwen Code
 
@@ -239,7 +238,7 @@ Qwen Code found it, ran the test file inside the box (7 failed → 44 passed) an
 
 | File | What |
 |---|---|
-| `coder/Dockerfile` | The box image: the orchestrator's dependency lines (shared build cache), none of its code; `requirements.txt` + `embedding_pin.py` come in through the compose build context `orchestrator` |
+| `coder/Dockerfile` | The box image (`jess-coder:current`, built through the build-only compose service `coder`, profile `coder`): the orchestrator's dependency lines (shared build cache), none of its code; `requirements.txt` + `embedding_pin.py` come in through the compose build context `orchestrator`. The pinned embedding model is baked in, because Jess's tests load it at import and the box is offline |
 | `coder/package.json`, `package-lock.json` | Pinned Qwen Code |
 | `coder/settings.json` | Locked Qwen Code settings (`/etc/qwen-code/settings.json`, system scope) |
 | `coder/system-prompt.md` | The lean system prompt (the spike measured ~4.4K tokens per request with it) |

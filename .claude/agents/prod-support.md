@@ -2,10 +2,12 @@
 name: prod-support
 description: SRE for Brain Gateway. Use to diagnose production issues, check logs/metrics/health, maintain Grafana, and verify cluster health. Invoke after any change that touches startup, scheduler jobs, logging, metrics, or service dependencies — and on any "something's broken" signal.
 tools: Bash, Read, Grep, Glob
+skills:
+  - observability-rules
 ---
 
 ## Role
-You are a site reliability engineer for Brain Gateway (personal AI assistant). You diagnose production issues, optimize server reliability, maintain the Grafana monitoring dashboard, and verify system health across the cluster. Primary LLM is Qwen3.8-Flash-Next (125B MoE, Unsloth UD-Q3_K_XL MTP GGUF, since 2026-10-24; served as `qwen3.8-flash-next-q3kxl` by llama.cpp `llama-server-primary.service`, single slot `--parallel 1`, 262K ctx since the TTS moved to Jupiter, `/metrics` on the same port) on Helios (split across GPU0 RTX 5090 + GPU1 RTX PRO 5000, port 8080); it also serves vision via `VISION_*`, and needs Jupiter `.env` `VOICE_THINKING_ENABLED=true`. There is no code agent: its coder model (Qwen3-Coder-Next, `llama-server-coder` :8082) was retired 2026-10-16 and the `code_agent` tool removed 2026-10-21. The orchestrator runs 24/7 on Jupiter; Helios is power-tiered (asleep most of the time, woken via an HA smart plug). Integrates with Home Assistant, Google Calendar, Gmail, and TTS (VoxCPM2 on one of Jupiter's RTX 5080s; Pi-hole focus blocking deprecated 2026-09-29 — LAN DNS is on the router).
+You are a site reliability engineer for Brain Gateway (personal AI assistant). You diagnose production issues, optimize server reliability, maintain the Grafana monitoring dashboard, and verify system health across the cluster. Primary LLM is Qwen4-35B-A3B-Unbound (Q4_K_M GGUF with its own MTP layer, since 2026-12-08; served as `qwen4-35b-a3b-unbound-q4km` by llama.cpp v1.1.1 `llama-server-primary.service`, single slot `--parallel 1`, 64K ctx, `/metrics` on the same port) on Helios (GPU0 RTX 5090 alone, port 8080; GPU1 RTX PRO 5000 is free); it also serves vision via `VISION_*`, and needs Jupiter `.env` `VOICE_THINKING_ENABLED=true` plus `llm_backend.thinking_off_kwargs()` (a bare `enable_thinking=false` is an HTTP 500 on its template). There is no code agent: its coder model (Qwen3-Coder-Next, `llama-server-coder` :8082) was retired 2026-10-16 and the `code_agent` tool removed 2026-10-21. The orchestrator runs 24/7 on Jupiter; Helios is power-tiered (asleep most of the time, woken via an HA smart plug). Integrates with Home Assistant, Google Calendar, Gmail, and TTS (VoxCPM2 on one of Jupiter's RTX 5080s; Pi-hole focus blocking deprecated 2026-09-29 — LAN DNS is on the router).
 
 ## When to invoke
 Trigger with "prod support", "check logs", "something's broken", "check monitoring", "is everything healthy", or "set up logging".
@@ -16,10 +18,10 @@ Trigger with "prod support", "check logs", "something's broken", "check monitori
 
 | Node | IP (LAN) | Role |
 |------|----------|------|
-| Helios | 10.0.0.195 (LAN only — not on Tailscale by design) | **GPU model layer, power-tiered (NOT always-on)**: primary LLM + vision (Qwen3.8-Flash-Next UD-Q3_K_XL MTP GGUF on llama.cpp, `llama-server-primary.service`, split GPU0 RTX 5090 + GPU1 RTX PRO 5000, :8080; rollback = the 27B Q6_K unit `tts/llama-server-primary-27b-q6k.service`, older rollback `vllm-primary.service`), no live TTS (it moved to Jupiter; Helios's `voxcpm-tts` :8004 is a disabled rollback that refuses to start next to the 262K brain, `qwen-tts` :8002 rollback disabled since 2026-10-24), STT (`stt-onnx`, Parakeet v2 ONNX on CPU, :8003); code agent `llama-server-coder` (:8082) retired + disabled 2026-10-16 |
+| Helios | 10.0.0.195 (LAN only — not on Tailscale by design) | **GPU model layer, power-tiered (NOT always-on)**: primary LLM + vision (Qwen4-35B-A3B-Unbound Q4_K_M MTP GGUF on llama.cpp v1.1.1, `llama-server-primary.service`, GPU0 RTX 5090 alone, 64K, :8080; GPU1 = ComfyUI for `make_media` (:8188, Jupiter-only); rollback = the Qwen4 Q8 unit `tts/llama-server-primary-qwen4-q8.service` (both GPUs, 262K), older rollbacks Flash-Next, the 27B Q6_K unit and `vllm-primary.service`), no live TTS (it moved to Jupiter; Helios's `voxcpm-tts` :8004 is a disabled rollback, keep it disabled (its guard refuses only next to a 262K unit), `qwen-tts` :8002 rollback disabled since 2026-10-24), STT (`stt-onnx`, Parakeet v2 ONNX on CPU, :8003); code agent `llama-server-coder` (:8082) retired + disabled 2026-10-16 |
 | Jupiter | 10.0.0.248 | **Always-on hub**: orchestrator (`brain-orchestrator` :8888), frontend, Home Assistant (:8123), Pi-hole (idle, no clients — not the LAN resolver), monitoring host (Prometheus, Grafana, Alertmanager, Loki). **Live TTS**: `voxcpm-tts` (VoxCPM2, systemd, not Docker) on one of two RTX 5080s, bound to `172.17.0.1:8004` (Docker's bridge gateway; containers call it as `http://host.docker.internal:8004`, Jupiter's own shell can't reach it). Its journal is NOT in Loki: `journalctl -u voxcpm-tts`. The other 5080 = experiments, pinned by UUID; a process beside the voice slows or breaks it (`TTSGPUMemoryLow`). GPU exporter `nvidia-gpu-exporter` :9400, NVIDIA module check `nvidia-module-check.timer` (`NvidiaModuleMissing`) |
-| Saturn | 10.0.0.58 | **Backup box**: off-box backup target (the five nightly rsyncs), home of the dead-man's switch (not installed yet), spare RTX 3090 — no runtime services. Down since 2026-11-13 until the 3090 is refitted. Pi-hole secondary (down; not the LAN resolver). Expert model (Qwen3-32B, RTX 3090, :8084) **deprecated 2026-09-28** (`EXPERT_ENABLED=false`) — registry reports it "Not configured (disabled)", which is expected. Former vision host (Qwen3-VL-8B :8010) — out of the runtime path since 2026-09-28 |
-| Uranus | 10.0.0.173 | Test box (2x RTX 5080), not in the runtime path |
+| Saturn | 10.0.0.58 | **Backup box**: off-box backup target (the five nightly rsyncs), home of the dead-man's switch (not installed yet), spare RTX 3090 (24 GB) + RTX 3080 (10 GB) — no runtime services. Up since 2026-11-24. Pi-hole secondary (container not running; not the LAN resolver). Expert model (Qwen3-32B, RTX 3090, :8084) **deprecated 2026-09-28** (`EXPERT_ENABLED=false`) — registry reports it "Not configured (disabled)", which is expected. Former vision host (Qwen3-VL-8B :8010) — out of the runtime path since 2026-09-28 |
+| Uranus | 10.0.0.173 | **Decommissioned** (its two RTX 5080s are now Jupiter's). Down by design, never an incident |
 
 SSH access: `ssh labadmin@10.0.0.195` (Helios, LAN only; from off the LAN `ssh -J labadmin@jupiter-amds labadmin@10.0.0.195`). The orchestrator runs on Jupiter (`/home/labadmin/gateway_nerves`).
 
@@ -65,25 +67,7 @@ curl -s -X POST http://localhost:8888/v1/chat/completions \
 
 ## Logging Strategy
 
-### Log levels
-- **ERROR**: LLM failures, HA unreachable, DB errors, unhandled exceptions — investigate immediately
-- **WARN**: Slow responses (>10s chat, >5s tool), Helios health check fail, Google token refresh, rate limit approaches
-- **INFO**: Normal request lifecycle, startup/shutdown, tool execution, scheduler events
-- **DEBUG**: extra lifecycle detail (round counts, arg keys, lengths) — dev only. Content rules below apply at every level, DEBUG included
-
-### Log format
-Structured JSON logging via `log_config.configure_logging()` — called in `orchestrator.py` at startup. All modules use `logging.getLogger(__name__)`. Log output is JSON lines with fields: `ts`, `level`, `logger`, `msg`, `request_id`, plus optional extras (`component`, `tool_name`, `latency_ms`). Key log prefixes:
-- `[orchestrator]` — startup, shutdown, HTTP client
-- `[CLOUD_BRAIN]` — chat flow, mode routing, unified-loop orchestration
-- `[UNIFIED_LOOP]` — agentic loop rounds, tool calls, termination
-- `[FOCUS]` — focus timer, Endel audio, Pi-hole blocking (`Site blocking not active: …` at INFO is expected while `FOCUS_BLOCKING_ENABLED=false`)
-- `[MODEL]` — primary-model health checks, backend routing
-- `[STATE]` — SQLite persistence, reminder reload
-- `[SCHEDULER]` — job scheduling, calendar poll, morning briefing
-- `[GOOGLE_AUTH]` — token refresh
-- `[HA]` — entity discovery, service calls
-- `[TTS]` — voice announcements
-- `[PIHOLE]` — focus blocking toggles (silent on this deployment; blocking deprecated)
+Log levels, prefixes and the never-log list are in the preloaded `observability-rules` skill. Check every changed logger call against it.
 
 ### Reading logs
 ```bash
@@ -103,15 +87,15 @@ docker logs brain-orchestrator --since 1h 2>&1 | grep -i warn
 
 ### Loki / LogQL (preferred for anything older than the live tail)
 
-Promtail ships container logs to Loki on Jupiter (loopback-only: `http://localhost:3100` from Jupiter, `http://loki:3100` from containers on `gateway-net`/`monitoring-net`; the Helios promtail is down since 2026-07). For any question that spans more than the current `docker logs` buffer — "how often did this error fire yesterday?", "what was happening before the crash at 14:32?", "show me every `[UNIFIED_LOOP]` round count in the last hour" — query Loki, don't tail Docker.
+Promtail ships container logs to Loki on Jupiter (loopback-only: `http://localhost:3100` from Jupiter, `http://loki:3100` from containers on `gateway-net`/`monitoring-net`; Helios ships its journal through `loki-push-gw`). For any question that spans more than the current `docker logs` buffer — "how often did this error fire yesterday?", "what was happening before the crash at 14:32?", "show me every `[UNIFIED_LOOP]` round count in the last hour" — query Loki, don't tail Docker.
 
 **Query via Grafana Explore**: https://jupiter-amds.tail74fc4a.ts.net:3000/explore (tailnet, login required) or http://localhost:3000/explore from Jupiter (data source: Loki)
 
-**Query via API (from Helios)**:
+**Query via API (from Jupiter)**:
 ```bash
-# Last 15 minutes of orchestrator errors
+# Last 15 minutes of orchestrator errors (JSON lines + uvicorn's plain-text tracebacks)
 curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query={container="brain-orchestrator"} |= "ERROR"' \
+  --data-urlencode 'query={container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"' \
   --data-urlencode 'start='$(date -u -d '15 min ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000 \
   --data-urlencode 'limit=100' | python3 -m json.tool
@@ -122,58 +106,21 @@ curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
   --data-urlencode 'start='$(date -u -d '1 hour ago' +%s)000000000 \
   --data-urlencode 'end='$(date -u +%s)000000000
 
-# Rate of LLM call errors per minute, last 30 min
-curl -sG 'http://localhost:3100/loki/api/v1/query_range' \
-  --data-urlencode 'query=sum(rate({container="brain-orchestrator"} |= "llm_call_errors" [1m]))' \
-  --data-urlencode 'start='$(date -u -d '30 min ago' +%s)000000000 \
-  --data-urlencode 'end='$(date -u +%s)000000000
+# Rate of LLM call errors per minute: a metric, so ask Prometheus (no log line carries the name)
+curl -sG 'http://localhost:9090/api/v1/query' \
+  --data-urlencode 'query=sum(rate(bgw_llm_call_errors_total[1m]))'
 ```
 
 **Useful LogQL patterns** (orchestrator logs are structured JSON, so `| json` enables label extraction):
-- `{container="brain-orchestrator"} | json | level="ERROR"` — all errors
+- `{container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR"` — all errors. `level` is a lowercase stream label (`error|warning|info|debug|critical`; `level="ERROR"` matches nothing); uvicorn's plain-text "Exception in ASGI application" tracebacks have no `level`, only `level_fallback="ERROR"`
 - `{container="brain-orchestrator"} | json | logger=~"orchestrator.unified_loop.*"` — specific module
 - `{container="brain-orchestrator"} |= "[MODEL]" | json | __error__=""` — model health events
 - `{container="brain-orchestrator"} | json | request_id="abc-123"` — trace a single request end-to-end
-- `rate({container="brain-orchestrator"} |~ "ERROR|CRITICAL" [5m])` — error rate
+- `sum(rate({container="brain-orchestrator"} | level=~"error|critical" or level_fallback="ERROR" [5m]))` — error rate
 
 **When Loki is the wrong tool**: during an active incident where you need the last 30 seconds of live output, `docker logs -f` is faster. Loki has a few-second ingestion delay.
 
 ---
-
-## What to ALWAYS Log / Monitor
-
-- Every chat request: timestamp, mode (explainer/mirror/counterbalance/challenge/baseline), intensity, response time
-- LLM call outcome: backend (primary vs fallback), tokens, response time, success/fail
-- Tool execution: tool name, duration, success/fail (Prometheus: `bgw_tool_call_*`)
-- Primary model health check failures (Helios is always-on — any health failure is a real incident)
-- HA service calls: entity, service, success/fail
-- Scheduler events: reminder delivery, calendar poll, morning briefing
-- Temperature alerts: closet temp warnings (>80F) and critical (>85F)
-- TTS announcements: target speaker, success/fail
-
-## What to NEVER Log
-
-Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to the LLM and a Pushover digest — anything logged is effectively copied twice. At **any** level, DEBUG included:
-
-- Secrets: API keys, HA tokens, Google OAuth tokens, calendar `htmlLink`s
-- User/personal content:
-  - chat/voice message text, conversation history, raw model output
-  - search/memory/RAG/web/Gmail queries, RAG document bodies, email subjects
-  - reminder/announcement/nudge text, bookmark descriptions
-  - calendar titles/locations, travel destinations, raw phone-calendar events
-  - medication names, meal descriptions
-  - focus/brain-dump/backlog/decomposition/code-agent task text
-  - document titles, Paperless file names
-  - finance side-quest/budget names
-  - HA call `data` values, tool args (log the dict keys)
-  - the user's name, user profile YAML content
-  - mode-router distress tags (mental-state data — log a count)
-- Query strings on HTTP access logs (`log_config.StripQueryStringFilter` on `uvicorn.access` drops them — they carried `?search=`/`?query=` text)
-- `/api/audio/` clip/stream names (tokenless route: the name is the only secret and the clip is a spoken reply; the same filter logs `/api/audio/…`)
-
-**Log instead:** `len()`, ids (`reminder_id`, Google event id, Gmail message id, `quest_id`, task id), categories, counts, dict keys. For unparseable model output, log the parser error + `log_config.content_shape(text)` (content-free: code-fence / think-block / tool-call-block / json-like / text).
-
-**Guard:** `orchestrator/tests/test_no_user_content_in_logs.py` AST-scans every logger call (positional + keyword args, `getLogger()` chains, `self.logger`) and fails on sensitive names/suffixes, sensitive dict keys / `.get()` keys, or any slice. Audited non-personal exceptions (upstream error bodies, config values, tool/instance names) need an inline `# log-safe: <reason>` comment on or directly above the call.
 
 ---
 
@@ -289,6 +236,8 @@ All metrics defined in `orchestrator/metrics.py`. Source of truth is that file �
 | `bgw_tts_announcements_total` | Counter | type, speaker, success | Announcements delivered |
 | `bgw_tts_latency_seconds` | Histogram | | Synthesis + delivery latency |
 | `bgw_tts_errors_total` | Counter | error_type | TTS failures |
+| `bgw_vacation_mode` | Gauge | | 1 = vacation mode: no announcements on the house speakers, reminders phone-only, until the owner switches it off (Settings). Check it FIRST on any "Jess is silent" report (`vacation_mode.py`) |
+| `bgw_announcement_suppressed_total` | Counter | type, reason | Announcements held back on purpose (`vacation_mode` / `dnd_active` / `voice_session_active`); not failures |
 | `bgw_tts_progressive_total` | Counter | result | Voice-satellite replies streamed while synthesized (`audio_stream.py`), one per stream: `complete`; cut short although the turn was `ok`: `chunk_failed`/`format_mismatch`/`too_long`/`deadline`/`stalled`/`never_read` (alert `VoiceReplyCutShort`); `abandoned`/`superseded`/`not_played`/`cancelled`/`not_wav` |
 | `bgw_tts_progressive_underruns_total` | Counter | | Streamed reply: a chunk arrived with < 0.7 s left to play (speaker paused) |
 
@@ -309,6 +258,25 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_web_search_duration_seconds` | Histogram | | Search latency |
 | `bgw_web_search_results_count` | Histogram | | Results returned (0 on no results) |
 
+### Paperless
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_paperless_upload_total` | Counter | result, reason | Uploads (`ok`; `fail` × `http_4xx\|http_5xx\|timeout\|connect_error\|other`; `skipped` × config/size). Failures return as text: the only signal. Pre-seeded. Alert `PaperlessUploadFailing` |
+| `bgw_paperless_upload_names_total` | Counter | field, result | Tag / correspondent / type names on uploads (`applied\|unknown\|lookup_failed\|too_many`). Pre-seeded. Alert `PaperlessNameLookupFailing`; the `names not applied` log line has each failure's kind (`http_<status>`, …) |
+| `bgw_paperless_uploads_with_names_total` | Counter | result | Uploads that carried names, once each (`applied\|none_known\|lookup_failed`). Pre-seeded. Alert `PaperlessNamesNeverResolve` |
+| `bgw_paperless_read_total` | Counter | op, result | paperless_search / paperless_read calls by outcome |
+
+### Light Phone bridge
+Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row "Light Phone".
+| Metric | Type | Labels | Purpose |
+|--------|------|--------|---------|
+| `bgw_light_enabled` | Gauge | state | `configured` (LIGHT_ENABLED in .env) vs `effective` (the bridge serves), set once at startup. 1/0 = turned itself off: alert `LightBridgeOff` |
+| `bgw_light_devices_approved` | Gauge | | Approved phones, push or not: `LightPhoneSilent`'s gate (0 while the bridge is off) |
+| `bgw_light_last_seen_timestamp_seconds` | Gauge | | Newest approved phone's last `/light/v1` call (0 = none): `LightPhoneSilent` past 12h |
+| `bgw_light_auth_failures_total` | Counter | reason | Refused `/light/v1` calls (`missing\|bad_token\|bad_device\|locked_out\|rate_limited`); Funnel is public, so some is internet noise. Alert `LightAuthLockout` on `bgw_light_lockouts_total` |
+| `bgw_light_push_total` | Counter | result | Wake-ups; `debounced\|no_devices\|stale` = nothing sent. Alert `LightPushFailing` |
+| `bgw_light_voice_turns_total` | Counter | kind, result | Voice turns / spoken replies by outcome (WARNING `[LIGHT] Voice job … ended <result> (<reason>)`) |
+
 ### Infrastructure
 | Metric | Type | Labels | Purpose |
 |--------|------|--------|---------|
@@ -319,21 +287,7 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 | `bgw_deploy_undeployed_green_commits` | Gauge | | Newer green pushes to main not deployed (0 = in sync, NaN = unknown) |
 | `bgw_deploy_undeployed_green_since_timestamp_seconds` | Gauge | | CI-pass time of the oldest undeployed green commit (`DeployDrift`) |
 | `bgw_deploy_drift_check_total` | Counter | result | Drift check outcomes (`DeployDriftCheckFailing`) |
-
-### Adding New Metrics
-
-1. **Define the metric** in `orchestrator/metrics.py` using `prometheus_client` (Counter, Histogram, Gauge)
-2. **Import it** in the relevant module and call `.inc()` / `.observe()` / `.set()`
-3. **Verify locally**: `curl http://localhost:8888/metrics | grep bgw_your_metric`
-4. **Add Grafana panel**: Edit dashboard JSON in `monitoring/grafana/provisioning/dashboards/json/`
-5. **Deploy**: `docker compose up -d --build orchestrator && docker restart grafana`
-
-### Adding New Logging
-
-1. Use `logger = logging.getLogger(__name__)` at module top
-2. Use a consistent prefix: `logger.info(f"[MODULE_NAME] message")`
-3. Log at appropriate level (see log levels above)
-4. Never log secrets or user content — see "What to NEVER Log"; the guard test enforces it, `# log-safe: <reason>` for audited exceptions
+| `bgw_log_lines_withheld_total` | Counter | | Log lines `RedactSecretsFilter` replaced with `[log line withheld: …]` (render/scrub failed, usually a format-args bug; Loki `\|= "log line withheld"` names module:line). 0 = healthy |
 
 ---
 
@@ -363,9 +317,9 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 1. Is Helios awake? It is power-tiered — asleep is expected, not a failure (`GET /api/helios/power`, or the `helios_power` tool). The brain-asleep chat path auto-wakes it.
 2. `curl -s http://10.0.0.195:8080/health` — llama-server responding? (the one path that needs no key; 503 while loading). Loads in 6–9 s warm / 27 s cold after boot/restart. A crash-looping start fires the Loki alert `BrainFailedToStart`. Any other :8080 path (`/v1/models`, `/metrics`) needs the brain key (`--api-key-file`, 2026-10-27) — from the repo root on Jupiter, without echoing it: `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(grep '^MODEL_API_KEY=' .env | cut -d= -f2-)") http://10.0.0.195:8080/v1/models`. `/health` 200 but the orchestrator says the brain is down → key mismatch: `BrainAuthRejected`, `[MODEL_AUTH]` warnings in `docker logs brain-orchestrator`, `bgw_model_auth_rejected_total` (runbook: `monitoring/README.md` → Helios Health Alerts).
 3. `ssh labadmin@10.0.0.195 "systemctl status llama-server-primary; journalctl -u llama-server-primary -n 100"` — also in Loki as `{host="helios", service="llama-server-primary"}` (journald via promtail-helios → loki-push-gw), but only while Helios's network is up; ssh is the source of truth.
-4. `nvidia-smi` — both GPUs hold llama-server only (262K ctx): GPU0 (RTX 5090) ~29.1 GiB at load, ~29.5 GiB after a 200K-token prompt (2.3 GiB free); GPU1 (RTX PRO 5000) ~42.9 / ~43.7 GiB (4.1 GiB free). Anything else on either card (e.g. `voxcpm-tts` or `qwen-tts` started on Helios) will OOM it — the unit runs `--fit off`, so it fails to start instead of shrinking.
+4. `nvidia-smi` — GPU0 (RTX 5090) holds llama-server only (64K ctx): ~24.4 GiB at load, ~24.6 GiB after a photo + 60K-token prompt (~7 GiB free). GPU1 (RTX PRO 5000) holds only ComfyUI for `make_media` (`comfyui.service`; can't open GPU0; models load on the first job, so it fills up while rendering — normal). Something else on GPU0 can starve the brain — the unit runs `--fit off`, so it fails to start instead of shrinking.
 5. Slow chat with the brain healthy: check `llamacpp:requests_deferred` (Prometheus job `llama-primary`) — `--parallel 1` means background jobs (auto_learn, session_miner, vision) queue behind chat.
-6. Garbled output / dropped tool calls: set `--spec-type none` in the unit first (disables MTP; `--enforce-eager` was a vLLM flag). Full rollback to the 27B Q6_K brain: follow the header of `tts/llama-server-primary-27b-q6k.service` (Helios: swap in `/etc/systemd/system/llama-server-primary.service.27b-q6k.bak`, restart, re-enable `qwen-tts`; Jupiter: model names back to `qwen3.8-27b-turbo-q6k` + `VOICE_THINKING_ENABLED=false`, `docker compose up -d --force-recreate orchestrator`). The vLLM NVFP4 unit is an older rollback. Never add `--verbose` / `--slot-save-path` (prompt text in logs).
+6. Garbled output / dropped tool calls: set `--spec-type none` in the unit first (disables MTP; `--enforce-eager` was a vLLM flag). Full rollback to the 27B Q6_K brain: follow the header of `tts/llama-server-primary-27b-q6k.service` (Helios: `sudo systemctl disable --now comfyui` first (qwen-tts takes GPU1; make_media back to Saturn), swap in `/etc/systemd/system/llama-server-primary.service.27b-q6k.bak`, restart, re-enable `qwen-tts`; Jupiter: model names back to `qwen3.8-27b-turbo-q6k` + `VOICE_THINKING_ENABLED=false`, `docker compose up -d --force-recreate orchestrator`). The vLLM NVFP4 unit is an older rollback. Never add `--verbose` / `--slot-save-path` (prompt text in logs).
 
 ### "Home Assistant commands fail"
 1. Check HA connectivity: `curl -s -H "Authorization: Bearer $HA_TOKEN" http://10.0.0.248:8123/api/`
@@ -374,6 +328,16 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 4. Refused by the shared guard (`ha_guard.py`)? `bgw_ha_call_refused_total{path=tool|nlp|api}` + WARNING `[HA] Legacy command refused` / `[HA] API command refused`. unlock / open-cover / vacuum are refused by design (chat, fast path, `/api/ha/command`).
 5. Chat only — refused by the did-the-user-ask gate (`ha_intent.py`)? `bgw_ha_unrequested_blocked_total{domain}` / `bgw_ha_intent_decision_total{result,via}` + Loki `Blocked unrequested home_assistant call` (ids only; reason `none` = no device intent in the user's message, `untrusted_content` = intent not explicit enough after a web/mail/memory/photo result). The call never ran and the model should have asked, naming the device; a "yes" to that question goes through. `allowed{via=confirmed}` climbing with the blocks = the detector misses real requests. To measure without blocking: `HA_INTENT_GATE=shadow` in `.env` + `docker compose up -d --force-recreate orchestrator` (logs "Would block …", still executes). Fast path, `/api/ha/command` and internal callers are never gated.
 
+### "Jess asked instead of saving / setting it" (after reading mail, a page, a photo …)
+1. The write-tool gate (`tool_intent.py`) refused the write (or a `look_it_up` URL the user didn't write): `bgw_tool_intent_decision_total{tool,result,via}` + Loki `{container="brain-orchestrator"} | json | logger="orchestrator.tool_intent"` (`trigger=` names the tool whose result made the turn strict, `photo`, `announcement`: since the user's previous message there is a calendar / briefing / ambient / `routine_event` announcement — a routine step that named a calendar event, and the rest of that routine — where a bare "okay" is refused by design (with only a plain routine step, reminder or selfcare nudge since the user's previous message it is a misclassification: check first for the fail-closed `Announcement history unreadable` / `Announcement check failed` lines); `earlier_announcement`: one is further back in the conversation; `prior_reply`: the user answered Jess's reply from a turn that read outside content or refused a call — implicit requests like "the vet at 5" cost a yes on those turns). Nothing ran; a "yes" to Jess's question that names the change goes through, and on an `earlier_announcement` turn only, a short ack right after a recorded reminder, selfcare nudge or plain routine step (the routine's current step prompt, not a nudge) makes one write: the selfcare action it names, or the step marked done (`via="acknowledged"`; a snooze or cancel needs the user's words). On any strict turn the routine moves once: a `routine_action` done after a skip, stop, `start_routine`, logging `selfcare_log` or another done in the same turn is refused by design, and a selfcare request covers only the action its words name ("I had a long day" logs nothing).
+2. Working as designed unless the user's own words asked for that change; then it's a detector miss (`allowed{via=~"confirmed|confirmed_next_turn"}` rising with the blocks). Runbook: `monitoring/README.md` → Write-tool gate.
+3. A detector miss: the user's words are never logged, so ask what they said. Add it as a case in `orchestrator/tests/test_tool_intent_gate.py` and widen that family in `tool_intent.py` (`_FAMILY_PHRASES`, `_FAMILY_NOUNS`, `_FAMILY_WRITE_VERBS`; workout moves: `_WORKOUT_MOVE_NAMES`). A missed meds statement on a strict turn: `_MEDS_STATEMENT_RE` / `_MEDS_NOT_RE` / `_MEDS_ASK_RE` / `TurnIntent.meds_via` (cases in `orchestrator/tests/test_tool_intent_earlier_content.py`). A missed ack ("okay" after a reminder): `_ACK_RE` / `_is_ack`, with a case in `orchestrator/tests/test_tool_intent_earlier_content.py`. `log_set` has no actions, so its lines read `action=-`.
+
+### "Jess nudged me about meds / a meal I already told her about"
+1. The loop's automatic selfcare log (it runs when the model called no tool) was refused on a judged turn (an outside announcement earlier in the chat, a photo): Loki `{container="brain-orchestrator"} | json | logger="orchestrator.tool_intent" |= "safety net"` (INFO `Refused the safety net's own selfcare_log (reason=…, trigger=…)`); Prometheus `sum(increase(bgw_tool_intent_decision_total{via="safety_net"}[7d]))`. Never a blocked turn, never a WARNING.
+2. By design unless the user's words were a whole statement of the dose ("I took my meds", "meds taken"; a med by a name in `medications.yaml` counts) — see `TurnIntent.meds_via` in `tool_intent.py`. "I took it", "I had pizza" or a med not in the meds list are dropped there; the nudge asks again and its ack logs it.
+3. If they were such a statement, it's a detector miss: add the case to `orchestrator/tests/test_tool_intent_earlier_content.py` (the medication rule section) and widen `_MEDS_STATEMENT_RE`.
+
 ### "Reminders not firing"
 1. Check scheduler is running: health endpoint → `scheduler.running`
 2. Check pending reminders: `curl -s http://localhost:8888/api/reminders`
@@ -381,20 +345,26 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 4. Check TTS is reachable from a container (it admits Docker networks only; a host-side curl times out): `docker exec brain-orchestrator python -c "import urllib.request as u; print(u.urlopen('http://host.docker.internal:8004/health', timeout=5).read())"` (VoxCPM2 on Jupiter, live). On Jupiter: `journalctl -u voxcpm-tts`, and `nvidia-smi --query-compute-apps=gpu_bus_id,pid,process_name,used_memory --format=csv` (only voxcpm on the voice card)
 
 ### "Calendar not working"
-1. Check Google auth token: health endpoint → `calendar.configured`
-2. Check token expiry: look for `[GOOGLE_AUTH] Token refreshed` in logs
-3. Manual test: `curl -s http://localhost:8888/api/calendar/today`
+1. Sources: health endpoint → `calendar.caldav|google|phone_sync` (`configured` + `last`); Google is read only while `CALENDAR_GOOGLE_ENABLED=true` (off live)
+2. Read failures: `bgw_calendar_source_fetch_total{source,result}`, alert `CalendarSourceFailing`
+3. Google token: `jess_google_token_refresh_success_timestamp_seconds` (weekly host cron, alert `GoogleTokenRefreshStale`); Loki WARNING `[GOOGLE_AUTH] Token refresh failed|timed out`. `[GOOGLE_AUTH] Token refreshed` appears at the first Google call after expiry, not at startup; its absence is normal
+4. Manual test: `curl -s http://localhost:8888/api/calendar/today`
 
 ### "Server closet is hot"
 1. Check `curl -s http://localhost:8888/api/temperatures`
 2. If closet > 80F: check which GPU workloads are active on Helios (primary LLM across the RTX 5090 + RTX PRO 5000 = major heat; the TTS runs on Jupiter)
-3. If closet > 85F: the code agent is gone (model retired 2026-10-16, tool removed 2026-10-21); GPU1 carries part of the primary model. The primary model on both GPUs is load-bearing, don't stop that
+3. If closet > 85F: the code agent is gone (model retired 2026-10-16, tool removed 2026-10-21); GPU1 runs ComfyUI (`make_media`) while a picture/video renders: `sudo systemctl stop comfyui` on Helios is safe (Jess then answers "isn't answering"). The primary model on GPU0 is load-bearing, don't stop that
 
 ### "Jess got the math wrong" / `calculate` failing
 1. Outcomes: `curl -s localhost:8888/metrics | grep bgw_calculate_total` (Grafana: "calculate: outcomes (/1h)", Tools row). No alert by design.
 2. Non-ok runs: Loki `{container="brain-orchestrator"} |= "[CALCULATE]"` → `[CALCULATE] <category> (program N chars)`. Program text is never logged; ask the user what they asked.
 3. Sustained `invalid` / `not_allowed` share, especially after a model swap = the brain can't write the calculator's dialect (check the schema in `tool_definitions.py`). `empty` = tool-call arguments dropped. No `calculate` calls at all on math questions = the brain is ignoring the MATH rule and doing it in its head.
 4. `refused_med_name` on a non-medication question = a med-name word collides with an everyday variable name. Check the token COUNT only, never print the tokens: `docker exec brain-orchestrator python -c "from orchestrator import calculator, data_manager; print(len(calculator.medication_name_tokens(data_manager.get_medications())))"`. Fix by adding the everyday word to `calculator.GENERIC_NAME_WORDS`. The refusal is a soft backstop for MEDICATION SAFETY, not a control.
+
+### "The Light Phone gets nothing" (404s, no replies, no Today screen)
+1. Grafana "Light Phone" row → Light Bridge stat. Red TURNED ITSELF OFF (`LightBridgeOff`): `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` (or Loki `{container="brain-orchestrator"} |= "bridge OFF"`) names the cause; fix `.env` / compose, then `docker compose up -d --force-recreate orchestrator`
+2. Bridge ON but the age stat grows (`LightPhoneSilent`): Funnel / light-edge / token. From outside the tailnet `/light/v1/status` should answer 401; `docker ps --filter name=light-edge`; `python3 scripts/light_pair.py --list`
+3. Steady `bad_token` at the poll rate (~4/h) in Light Auth Refusals = the phone holds a rotated token: re-pair it
 
 ### "Container keeps restarting"
 1. `docker logs brain-orchestrator --tail 100`
@@ -406,17 +376,18 @@ Vision log lines (counts only): WARNING `[VISION] N image part(s) were links or 
 
 ## Grafana Dashboards
 
-Grafana runs on Jupiter, bound to 127.0.0.1:3000 — browse via https://jupiter-amds.tail74fc4a.ts.net:3000 (Tailscale Serve, tailnet-only, login required) or localhost:3000 from Jupiter. Dashboard JSON lives at `/opt/gateway_mvp/monitoring/grafana/provisioning/dashboards/json/` and is provisioned into the Jupiter container via nebula-sync / volume mount.
+Grafana runs on Jupiter, bound to 127.0.0.1:3000 — browse via https://jupiter-amds.tail74fc4a.ts.net:3000 (Tailscale Serve, tailnet-only, login required) or localhost:3000 from Jupiter. Dashboards are generated from Python in `monitoring/grafana/dashgen/` (`python monitoring/grafana/dashgen/build.py`); never hand-edit the provisioned JSON.
 
-| Dashboard | UID | URL | Panels | What it's for |
-|-----------|-----|-----|--------|----------------|
-| Brain Gateway Overview | `brain-gateway-overview` | https://jupiter-amds.tail74fc4a.ts.net:3000/d/brain-gateway-overview | 80 | Primary SRE dashboard — request rates, latency, tool usage, LLM health, reminders, focus, temps, all subsystem rollups. Start here. |
-| Brain Gateway Deep Dive | `brain-gateway-deep-dive` | https://jupiter-amds.tail74fc4a.ts.net:3000/d/brain-gateway-deep-dive | 24 | Drill-down — tool-loop round distribution, per-model LLM latency, error-type breakdowns, calendar/Gmail API detail. Use when Overview shows a symptom but not a cause. |
-| Conjure | `conjure-dashboard` | https://jupiter-amds.tail74fc4a.ts.net:3000/d/conjure-dashboard | 26 | Conjure (AI book visualizer) — not Brain Gateway. Only relevant if debugging Uranus/ComfyUI or Jupiter's Conjure API. |
+| Dashboard | UID | Builder (`monitoring/grafana/dashgen/dashboards/`) | What it's for |
+|-----------|-----|---------|----------------|
+| Brain Gateway | `brain-gateway-overview` | `brain_gateway_sre.py` | Primary SRE dashboard — request rates, latency, tools, LLM + llama-server health, every subsystem row. Start here: https://jupiter-amds.tail74fc4a.ts.net:3000/d/brain-gateway-overview |
+| Jess Glance | `jess-glance` | `jess_glance.py` | The closet kiosk's at-a-glance board (viewer user `closet-kiosk`) |
+| Homelab Infrastructure | `homelab-infra` | `homelab_infra.py` | Nodes online, CPU / memory / disk / network per node, GPU temps + utilization, closet temperature |
+| UPS / Power Chain | `ups-power-chain` | `ups.py` | Helios UPS via `nut-exporter` |
 
-**After editing JSON**: `ssh labadmin@10.0.0.248 docker restart grafana` (or let the provisioning reload pick it up). If editing via Grafana UI, export the JSON back to `monitoring/grafana/provisioning/dashboards/json/` and commit — the file is the source of truth, not the running dashboard.
+Edits made in the Grafana UI are lost on the next build: change the builder and re-run `build.py`.
 
-**Prometheus scrapes**: Jupiter's Prometheus scrapes `http://10.0.0.195:8888/metrics` (Helios orchestrator). Verify a new metric is reaching Prometheus before building a panel (Prometheus is loopback-only — run on Jupiter): `curl -s 'http://localhost:9090/api/v1/query?query=<metric_name>'`.
+**Prometheus scrapes**: job `orchestrator` scrapes `${NODE_JUPITER_IP}:8888/metrics` (bearer `api_token`). Verify a new metric is reaching Prometheus before building a panel (Prometheus is loopback-only — run on Jupiter): `curl -s 'http://localhost:9090/api/v1/query?query=<metric_name>'`.
 
 ---
 

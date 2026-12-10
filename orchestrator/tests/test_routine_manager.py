@@ -7,40 +7,22 @@ Requires full orchestrator dependencies (runs inside Docker).
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-
-def _counter_value(counter, **labels):
-    """Read a labelled Prometheus counter sample, treating an unseen
-    label-set as 0 (a child only materializes after the first .labels(...)).
-    """
-    try:
-        return counter.labels(**labels)._value.get()
-    except Exception:
-        return 0.0
-
-
-# ---------------------------------------------------------------------------
-# Import guard — skip if orchestrator deps not available locally
-# ---------------------------------------------------------------------------
-
-
-def _can_import():
-    try:
-        from orchestrator import routine_manager  # noqa: F401
-
-        return True
-    except (ImportError, ModuleNotFoundError):
-        return False
-
-
-_skip_no_deps = pytest.mark.skipif(
-    not _can_import(),
-    reason="routine_manager requires chromadb and full orchestrator dependencies",
+from orchestrator import routine_manager, shared
+from orchestrator.metrics import (
+    ROUTINE_AUTO_ENDED,
+    ROUTINE_AUTO_SKIPPED,
+    ROUTINE_COMPLETED,
+    ROUTINE_STARTED,
+    ROUTINE_STEPS_ADVANCED,
 )
-
+from orchestrator.routine_manager import RoutineStep
+from orchestrator.routine_manager import _fire_step_ha_action as _REAL_FIRE_STEP
+from orchestrator.tests._helpers import metric_value
 
 # ---------------------------------------------------------------------------
 # Sample data
@@ -86,12 +68,10 @@ SAMPLE_ROUTINES = {
 
 @pytest.fixture(autouse=True)
 def setup_routine_manager():
-    """Reset routine_manager state and mock voice/calendar for each test."""
-    if not _can_import():
-        pytest.skip("orchestrator deps not available")
+    """Reset routine_manager state and mock voice/calendar for each test.
 
-    from orchestrator import routine_manager
-
+    _fire_step_ha_action is mocked here; TestFireStepHaAction calls the real
+    one (_REAL_FIRE_STEP, imported before the patch)."""
     routine_manager._active_session = None
     routine_manager._routines = SAMPLE_ROUTINES["routines"]
 
@@ -123,28 +103,25 @@ def mock_voice(setup_routine_manager):
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestStartRoutine:
-    @pytest.mark.asyncio
     async def test_start_morning(self, rm, mock_voice):
+        before = metric_value(ROUTINE_STARTED, routine="morning", triggered_by="user")
         result = await rm.start_routine("morning")
+        assert metric_value(ROUTINE_STARTED, routine="morning", triggered_by="user") - before == 1
         assert "Take your meds" in result
         assert rm._active_session is not None
         assert rm._active_session.routine_id == "morning"
         mock_voice.assert_called()
 
-    @pytest.mark.asyncio
     async def test_start_unknown_routine(self, rm):
         result = await rm.start_routine("workout")
         assert "Unknown" in result
 
-    @pytest.mark.asyncio
     async def test_double_start_rejected(self, rm):
         await rm.start_routine("morning")
         result = await rm.start_routine("evening")
         assert "already" in result.lower()
 
-    @pytest.mark.asyncio
     async def test_skip_during_focus(self, rm):
         with patch.object(rm, "shared") as mock_shared:
             mock_shared.current_focus_session = {"active": True, "task": "coding"}
@@ -158,32 +135,32 @@ class TestStartRoutine:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestAdvanceStep:
-    @pytest.mark.asyncio
     async def test_done_advances(self, rm):
         await rm.start_routine("morning")
+        before = metric_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="done")
         result = await rm.advance_step("done")
+        assert metric_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="done") - before == 1
         assert "Shower" in result
         assert rm._active_session.current_step_index == 1
         assert "meds" in rm._active_session.completed_steps
 
-    @pytest.mark.asyncio
     async def test_skip_skippable_step(self, rm):
         await rm.start_routine("morning")
         await rm.advance_step("done")  # past meds
-        result = await rm.advance_step("skip")  # skip shower
+        before = metric_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="skip")
+        await rm.advance_step("skip")  # skip shower
         assert "shower" in rm._active_session.skipped_steps
+        assert metric_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="skip") - before == 1
 
-    @pytest.mark.asyncio
     async def test_skip_non_skippable_rejected(self, rm):
         await rm.start_routine("morning")
         result = await rm.advance_step("skip")  # meds not skippable
         assert "can't skip" in result.lower()
         assert rm._active_session.current_step_index == 0
 
-    @pytest.mark.asyncio
     async def test_complete_all_steps(self, rm):
+        before = metric_value(ROUTINE_COMPLETED, routine="morning")
         await rm.start_routine("morning")
         await rm.advance_step("done")  # meds
         await rm.advance_step("done")  # shower
@@ -191,8 +168,8 @@ class TestAdvanceStep:
             result = await rm.advance_step("done")  # breakfast (last)
         assert "done" in result.lower()
         assert rm._active_session is None
+        assert metric_value(ROUTINE_COMPLETED, routine="morning") - before == 1
 
-    @pytest.mark.asyncio
     async def test_no_active_session(self, rm):
         result = await rm.advance_step("done")
         assert "no routine" in result.lower()
@@ -203,16 +180,13 @@ class TestAdvanceStep:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestPauseResumeStop:
-    @pytest.mark.asyncio
     async def test_pause(self, rm):
         await rm.start_routine("morning")
         result = await rm.advance_step("pause")
         assert "paused" in result.lower()
         assert rm._active_session.paused is True
 
-    @pytest.mark.asyncio
     async def test_resume(self, rm):
         await rm.start_routine("morning")
         await rm.advance_step("pause")
@@ -220,14 +194,12 @@ class TestPauseResumeStop:
         assert "resumed" in result.lower()
         assert rm._active_session.paused is False
 
-    @pytest.mark.asyncio
     async def test_advance_while_paused(self, rm):
         await rm.start_routine("morning")
         await rm.advance_step("pause")
         result = await rm.advance_step("done")
         assert "paused" in result.lower()
 
-    @pytest.mark.asyncio
     async def test_stop(self, rm):
         await rm.start_routine("morning")
         await rm.advance_step("done")
@@ -242,46 +214,16 @@ class TestPauseResumeStop:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestStatus:
-    @pytest.mark.asyncio
     async def test_status_active(self, rm):
         await rm.start_routine("morning")
         result = await rm.get_routine_status()
         assert "step 1 of 3" in result
         assert "Take your meds" in result
 
-    @pytest.mark.asyncio
     async def test_status_no_session(self, rm):
         result = await rm.get_routine_status()
         assert "no routine" in result.lower()
-
-
-# ---------------------------------------------------------------------------
-# Nudge delivery
-# ---------------------------------------------------------------------------
-
-
-@_skip_no_deps
-class TestNudge:
-    @pytest.mark.asyncio
-    async def test_nudge_increments_count(self, rm, mock_voice):
-        await rm.start_routine("morning")
-        mock_voice.reset_mock()
-        # Re-enable _deliver_nudge (it was patched via _schedule_nudge mock)
-        # Call the real nudge function directly
-        with patch.object(rm, "_cancel_nudge"), patch.object(rm, "_schedule_nudge"):
-            await rm._deliver_nudge()
-        assert rm._active_session.nudge_count == 1
-
-    @pytest.mark.asyncio
-    async def test_nudge_when_paused(self, rm, mock_voice):
-        await rm.start_routine("morning")
-        rm._active_session.paused = True
-        mock_voice.reset_mock()
-        await rm._deliver_nudge()
-        # Should not announce when paused
-        assert rm._active_session.nudge_count == 0
 
 
 # ---------------------------------------------------------------------------
@@ -289,9 +231,7 @@ class TestNudge:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestPromptContext:
-    @pytest.mark.asyncio
     async def test_context_when_active(self, rm):
         await rm.start_routine("morning")
         ctx = rm.get_active_routine_context()
@@ -308,7 +248,6 @@ class TestPromptContext:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestGreetingWord:
     @pytest.mark.parametrize(
         "hour,expected",
@@ -333,7 +272,6 @@ class TestGreetingWord:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestDeliverNudgeAutoEnd:
     """Covers the post-cap safety net added after the 2026-04-17 overnight bug.
 
@@ -342,7 +280,6 @@ class TestDeliverNudgeAutoEnd:
     Now: past cap, auto-skip if possible, else advance_step("stop") cleanly.
     """
 
-    @pytest.mark.asyncio
     async def test_under_cap_announces_normally(self, rm, mock_voice, monkeypatch):
         """nudge_count <= nudge_max → normal nudge fires, session continues."""
         await rm.start_routine("morning")
@@ -350,6 +287,8 @@ class TestDeliverNudgeAutoEnd:
 
         monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
         monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
+        terminal = (ROUTINE_AUTO_ENDED, ROUTINE_AUTO_SKIPPED)
+        before = [metric_value(c, routine="morning", step="meds") for c in terminal]
 
         with patch.object(rm, "advance_step", new_callable=AsyncMock) as mock_advance:
             await rm._deliver_nudge()
@@ -357,10 +296,10 @@ class TestDeliverNudgeAutoEnd:
         assert rm._active_session is not None
         assert rm._active_session.nudge_count == 1
         mock_voice.assert_awaited_once()
-        # Normal nudge path should NOT trigger advance_step
+        # Normal nudge path should NOT trigger advance_step or the terminal counters
         mock_advance.assert_not_called()
+        assert [metric_value(c, routine="morning", step="meds") for c in terminal] == before
 
-    @pytest.mark.asyncio
     async def test_past_cap_skippable_auto_skips(self, rm, mock_voice, monkeypatch):
         """Past cap + skippable + ROUTINE_AUTO_SKIP=True → advance_step('skip')."""
         await rm.start_routine("morning")
@@ -372,13 +311,14 @@ class TestDeliverNudgeAutoEnd:
         monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 2, raising=False)
         monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
         rm._active_session.nudge_count = 2  # next nudge will push count > 2
+        before = metric_value(ROUTINE_AUTO_SKIPPED, routine="morning", step="shower")
 
         with patch.object(rm, "advance_step", new_callable=AsyncMock) as mock_advance:
             await rm._deliver_nudge()
 
         mock_advance.assert_awaited_once_with("skip")
+        assert metric_value(ROUTINE_AUTO_SKIPPED, routine="morning", step="shower") - before == 1
 
-    @pytest.mark.asyncio
     async def test_past_cap_non_skippable_stops(self, rm, mock_voice, monkeypatch, caplog):
         """Past cap + step.skippable=False → advance_step('stop'), WARNING logged."""
         # Start evening routine: single step evening_meds with skippable=False
@@ -389,6 +329,7 @@ class TestDeliverNudgeAutoEnd:
         monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 2, raising=False)
         monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
         rm._active_session.nudge_count = 2  # next nudge will push count > 2
+        before = metric_value(ROUTINE_AUTO_ENDED, routine="evening", step="evening_meds")
 
         with (
             patch.object(rm, "advance_step", new_callable=AsyncMock) as mock_advance,
@@ -397,13 +338,14 @@ class TestDeliverNudgeAutoEnd:
             await rm._deliver_nudge()
 
         mock_advance.assert_awaited_once_with("stop")
+        # The load-bearing counter: a stuck non-skippable step is visible in Grafana.
+        assert metric_value(ROUTINE_AUTO_ENDED, routine="evening", step="evening_meds") - before == 1
         # WARNING log mentions "Auto-ending" and the step id
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert any("Auto-ending" in r.getMessage() and "evening_meds" in r.getMessage() for r in warnings), (
             f"Expected 'Auto-ending'+step-id WARNING; got: {[r.getMessage() for r in warnings]}"
         )
 
-    @pytest.mark.asyncio
     async def test_past_cap_auto_skip_disabled_stops(self, rm, mock_voice, monkeypatch):
         """Past cap + skippable=True + ROUTINE_AUTO_SKIP=False → advance_step('stop')."""
         await rm.start_routine("morning")
@@ -419,7 +361,6 @@ class TestDeliverNudgeAutoEnd:
 
         mock_advance.assert_awaited_once_with("stop")
 
-    @pytest.mark.asyncio
     async def test_no_active_session_is_noop(self, rm, mock_voice):
         """_active_session=None → no announcement, no advance."""
         rm._active_session = None
@@ -428,7 +369,6 @@ class TestDeliverNudgeAutoEnd:
         mock_voice.assert_not_called()
         mock_advance.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_paused_session_is_noop(self, rm, mock_voice):
         """paused=True → no announcement, no advance, nudge_count unchanged."""
         await rm.start_routine("morning")
@@ -449,7 +389,6 @@ class TestDeliverNudgeAutoEnd:
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_deps
 class TestAdvanceStepSelfcareBridge:
     """Covers the reverse-direction bridge added 2026-04-17: completing a
     routine step via advance_step('done') calls mark_selfcare_from_routine_step
@@ -460,7 +399,6 @@ class TestAdvanceStepSelfcareBridge:
     'did you take your Guanfacine' nudges at the next 15-min cycle.
     """
 
-    @pytest.mark.asyncio
     async def test_done_fires_selfcare_bridge_with_step(self, rm):
         """advance_step('done') calls mark_selfcare_from_routine_step(step)
         with the completed step, not the next one."""
@@ -482,7 +420,6 @@ class TestAdvanceStepSelfcareBridge:
         assert called_step is completed_step
         assert called_step.id == "evening_meds"
 
-    @pytest.mark.asyncio
     async def test_skip_does_not_fire_selfcare_bridge(self, rm):
         """advance_step('skip') must NOT call the selfcare bridge — a skipped
         step means the user explicitly didn't take the meds/eat/etc."""
@@ -496,7 +433,6 @@ class TestAdvanceStepSelfcareBridge:
 
         mock_mark.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_bridge_exception_does_not_propagate(self, rm, caplog):
         """If mark_selfcare_from_routine_step raises, advance_step still
         returns normally (the routine continues) and logs at ERROR with
@@ -528,193 +464,200 @@ class TestAdvanceStepSelfcareBridge:
 
 
 # ---------------------------------------------------------------------------
-# Prometheus metrics — counter increments at the right call sites
-# ---------------------------------------------------------------------------
-
-
-@_skip_no_deps
-class TestRoutineMetrics:
-    """Asserts the bgw_routine_* counters increment exactly where the source
-    increments them. Counters are process-global and monotonic, so each test
-    reads a before/after delta for its specific label-set rather than an
-    absolute value.
-    """
-
-    @pytest.mark.asyncio
-    async def test_started_increments(self, rm):
-        from orchestrator.metrics import ROUTINE_STARTED
-
-        before = _counter_value(ROUTINE_STARTED, routine="morning", triggered_by="user")
-        await rm.start_routine("morning")
-        after = _counter_value(ROUTINE_STARTED, routine="morning", triggered_by="user")
-        assert after - before == 1
-
-    @pytest.mark.asyncio
-    async def test_steps_advanced_done_increments(self, rm):
-        from orchestrator.metrics import ROUTINE_STEPS_ADVANCED
-
-        await rm.start_routine("morning")
-        before = _counter_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="done")
-        await rm.advance_step("done")  # complete meds
-        after = _counter_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="done")
-        assert after - before == 1
-
-    @pytest.mark.asyncio
-    async def test_steps_advanced_skip_increments(self, rm):
-        from orchestrator.metrics import ROUTINE_STEPS_ADVANCED
-
-        await rm.start_routine("morning")
-        await rm.advance_step("done")  # past non-skippable meds
-        before = _counter_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="skip")
-        await rm.advance_step("skip")  # skip shower (skippable)
-        after = _counter_value(ROUTINE_STEPS_ADVANCED, routine="morning", action="skip")
-        assert after - before == 1
-
-    @pytest.mark.asyncio
-    async def test_completed_increments_on_final_step(self, rm):
-        from orchestrator.metrics import ROUTINE_COMPLETED
-
-        before = _counter_value(ROUTINE_COMPLETED, routine="evening")
-        await rm.start_routine("evening")  # single-step routine
-        with patch.object(rm, "_record_routine_progress"):
-            await rm.advance_step("done")  # final step -> _complete_routine
-        after = _counter_value(ROUTINE_COMPLETED, routine="evening")
-        assert after - before == 1
-        assert rm._active_session is None
-
-    @pytest.mark.asyncio
-    async def test_auto_ended_increments_on_non_skippable_past_cap(self, rm, monkeypatch):
-        """The load-bearing one: non-skippable step past cap -> ROUTINE_AUTO_ENDED
-        increments once, then advance_step('stop')."""
-        from orchestrator.metrics import ROUTINE_AUTO_ENDED
-
-        await rm.start_routine("evening")  # single non-skippable step
-        step = rm._active_session.steps[0]
-        assert step.skippable is False
-
-        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 2, raising=False)
-        monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
-        rm._active_session.nudge_count = 2  # next nudge pushes count past cap
-
-        before = _counter_value(ROUTINE_AUTO_ENDED, routine="evening", step=step.id)
-        with patch.object(rm, "advance_step", new_callable=AsyncMock) as mock_advance:
-            await rm._deliver_nudge()
-        after = _counter_value(ROUTINE_AUTO_ENDED, routine="evening", step=step.id)
-
-        assert after - before == 1
-        mock_advance.assert_awaited_once_with("stop")
-
-    @pytest.mark.asyncio
-    async def test_auto_skipped_increments_on_skippable_past_cap(self, rm, monkeypatch):
-        """Skippable step past cap with auto-skip enabled -> ROUTINE_AUTO_SKIPPED
-        increments once, then advance_step('skip')."""
-        from orchestrator.metrics import ROUTINE_AUTO_SKIPPED
-
-        await rm.start_routine("morning")
-        await rm.advance_step("done")  # move to shower (skippable=True)
-        step = rm._active_session.steps[1]
-        assert step.skippable is True
-
-        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 2, raising=False)
-        monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
-        rm._active_session.nudge_count = 2
-
-        before = _counter_value(ROUTINE_AUTO_SKIPPED, routine="morning", step=step.id)
-        with patch.object(rm, "advance_step", new_callable=AsyncMock) as mock_advance:
-            await rm._deliver_nudge()
-        after = _counter_value(ROUTINE_AUTO_SKIPPED, routine="morning", step=step.id)
-
-        assert after - before == 1
-        mock_advance.assert_awaited_once_with("skip")
-
-    @pytest.mark.asyncio
-    async def test_under_cap_does_not_touch_terminal_counters(self, rm, monkeypatch):
-        """A normal nudge under the cap must NOT increment auto-ended/auto-skipped."""
-        from orchestrator.metrics import ROUTINE_AUTO_ENDED, ROUTINE_AUTO_SKIPPED
-
-        await rm.start_routine("evening")
-        step = rm._active_session.steps[0]
-        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
-        monkeypatch.setattr(rm.shared, "ROUTINE_AUTO_SKIP", True, raising=False)
-
-        ended_before = _counter_value(ROUTINE_AUTO_ENDED, routine="evening", step=step.id)
-        skipped_before = _counter_value(ROUTINE_AUTO_SKIPPED, routine="evening", step=step.id)
-        with patch.object(rm, "advance_step", new_callable=AsyncMock):
-            await rm._deliver_nudge()
-        assert _counter_value(ROUTINE_AUTO_ENDED, routine="evening", step=step.id) == ended_before
-        assert _counter_value(ROUTINE_AUTO_SKIPPED, routine="evening", step=step.id) == skipped_before
-
-
-# ---------------------------------------------------------------------------
 # _fire_step_ha_action — shared.ha_client + DND gate
 # ---------------------------------------------------------------------------
-
-
-# The autouse fixture above patches _fire_step_ha_action with an AsyncMock;
-# grab the real function at collection time so these tests exercise it.
-try:
-    from orchestrator.routine_manager import _fire_step_ha_action as _REAL_FIRE_STEP
-except Exception:  # deps unavailable — the autouse fixture skips anyway
-    _REAL_FIRE_STEP = None
 
 
 class TestFireStepHaAction:
     @pytest.fixture
     def ha(self, monkeypatch):
-        from types import SimpleNamespace
-
-        from orchestrator import shared
-
         client = SimpleNamespace(call_service=AsyncMock(return_value=SimpleNamespace(success=True, message="ok")))
         monkeypatch.setattr(shared, "ha_client", client)
         monkeypatch.setattr(shared, "DND_ACTIVE", False)
         return client
 
     def _step(self, ha_action):
-        from orchestrator.routine_manager import RoutineStep
-
         return RoutineStep(id="lights", label="Lights on", ha_action=ha_action)
 
-    @pytest.mark.asyncio
     async def test_calls_shared_ha_client_when_dnd_off(self, ha):
-        _fire_step_ha_action = _REAL_FIRE_STEP
-
-        await _fire_step_ha_action(
+        await _REAL_FIRE_STEP(
             self._step({"entity_id": "light.kitchen", "service": "turn_on", "data": {"brightness": 50}})
         )
         ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {"brightness": 50})
 
-    @pytest.mark.asyncio
     async def test_data_defaults_to_empty_dict(self, ha):
-        _fire_step_ha_action = _REAL_FIRE_STEP
-
-        await _fire_step_ha_action(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))
+        await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))
         ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {})
 
-    @pytest.mark.asyncio
     async def test_skipped_under_dnd(self, ha, monkeypatch):
-        from orchestrator import shared
-
-        _fire_step_ha_action = _REAL_FIRE_STEP
-
         monkeypatch.setattr(shared, "DND_ACTIVE", True)
-        await _fire_step_ha_action(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))
+        await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))
         ha.call_service.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "action",
         [None, {}, {"entity_id": "light.kitchen"}, {"service": "turn_on"}, {"entity_id": "", "service": "turn_on"}],
     )
-    @pytest.mark.asyncio
     async def test_no_call_without_complete_action(self, ha, action):
-        _fire_step_ha_action = _REAL_FIRE_STEP
-
-        await _fire_step_ha_action(self._step(action))
+        await _REAL_FIRE_STEP(self._step(action))
         ha.call_service.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_ha_exception_is_swallowed(self, ha):
-        _fire_step_ha_action = _REAL_FIRE_STEP
-
         ha.call_service.side_effect = RuntimeError("HA down")
-        await _fire_step_ha_action(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))  # no raise
+        await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))  # no raise
+
+
+# ---------------------------------------------------------------------------
+# Announcement types: routine vs routine_event (the write-tool gate)
+# ---------------------------------------------------------------------------
+
+TITLE = "Invite title zq-7731"  # stands in for an event title anyone can send
+
+
+def _announced(mock_voice):
+    """(text, announcement_type) of every _announce_voice call so far."""
+    return [(c.args[0], c.kwargs["announcement_type"]) for c in mock_voice.await_args_list]
+
+
+class TestAnnouncementType:
+    """A routine announcement that reads out a calendar event's title, and
+    everything the same session says after it, is ``routine_event``
+    (tool_intent judges a reply to it); every other one is ``routine`` (an
+    "okay" after it runs)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_selfcare_bridge(self):
+        with (
+            patch("orchestrator.selfcare_manager.mark_selfcare_from_routine_step"),
+            patch.object(routine_manager, "_record_routine_progress"),
+        ):
+            yield
+
+    @pytest.mark.parametrize(
+        "buffer,kind",
+        [((None, None), "routine"), ((120, TITLE), "routine"), ((30, TITLE), "routine_event")],
+        ids=["no-event", "event-not-late", "running-late"],
+    )
+    async def test_first_step(self, rm, mock_voice, buffer, kind):
+        rm._get_calendar_buffer.return_value = buffer
+        await rm.start_routine("morning")
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind
+        assert (TITLE in text) == (kind == "routine_event")
+
+    @pytest.mark.parametrize(
+        "buffer,kind", [((None, None), "routine"), ((90, TITLE), "routine_event")], ids=["no-event", "event-ahead"]
+    )
+    async def test_middle_step(self, rm, mock_voice, buffer, kind):
+        await rm.start_routine("morning")
+        rm._get_calendar_buffer.return_value = buffer
+        mock_voice.reset_mock()
+        result = await rm.advance_step("done")  # meds → shower
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind and text == result
+        assert (TITLE in text) == (kind == "routine_event")
+
+    async def test_last_step_never_names_the_event(self, rm, mock_voice):
+        await rm.start_routine("morning")
+        await rm.advance_step("done")  # → shower
+        rm._get_calendar_buffer.return_value = (20, TITLE)
+        mock_voice.reset_mock()
+        await rm.advance_step("done")  # → breakfast (last)
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == "routine" and TITLE not in text
+
+    @pytest.mark.parametrize(
+        "summary,kind",
+        [(f"{TITLE} at 9:00 AM.", "routine_event"), ("Clear schedule ahead.", "routine"), ("", "routine")],
+        ids=["events", "clear", "unavailable"],
+    )
+    async def test_wrap_up(self, rm, mock_voice, summary, kind):
+        await rm.start_routine("evening")  # one step
+        mock_voice.reset_mock()
+        with patch.object(rm, "_get_calendar_summary_text", new_callable=AsyncMock, return_value=summary):
+            await rm.advance_step("done")
+        [(text, announced)] = _announced(mock_voice)
+        assert announced == kind and summary in text
+        if not summary:
+            assert TITLE not in text and rm._CLEAR_SCHEDULE not in text
+
+    async def test_nudge_pause_resume_and_stop_are_plain(self, rm, mock_voice, monkeypatch):
+        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
+        await rm.start_routine("morning")
+        mock_voice.reset_mock()
+        await rm._deliver_nudge()
+        await rm.advance_step("pause")
+        await rm.advance_step("resume")
+        await rm.advance_step("stop")
+        announced = _announced(mock_voice)
+        assert len(announced) == 4
+        assert all(kind == "routine" and TITLE not in text for text, kind in announced)
+
+    async def test_after_naming_an_event_the_session_stays_routine_event(self, rm, mock_voice, monkeypatch):
+        """The title stays in the chat history the model reads: an "okay" to a
+        later plain step in the same session must still be judged. The next
+        session starts plain again."""
+        monkeypatch.setattr(rm.shared, "ROUTINE_NUDGE_MAX", 3, raising=False)
+        await rm.start_routine("morning")  # plain first step
+        rm._get_calendar_buffer.return_value = (90, TITLE)
+        await rm.advance_step("done")  # → shower, names the event
+        rm._get_calendar_buffer.return_value = (None, None)
+        await rm._deliver_nudge()
+        await rm.advance_step("pause")
+        await rm.advance_step("resume")
+        await rm.advance_step("done")  # → breakfast (last)
+        with patch.object(rm, "_get_calendar_summary_text", new_callable=AsyncMock, return_value=rm._CLEAR_SCHEDULE):
+            await rm.advance_step("done")  # wrap-up
+        kinds = [kind for _, kind in _announced(mock_voice)]
+        assert kinds == ["routine"] + ["routine_event"] * 6
+        assert sum(TITLE in text for text, _ in _announced(mock_voice)) == 1
+
+        mock_voice.reset_mock()
+        await rm.start_routine("evening")
+        await rm.advance_step("stop")
+        assert [kind for _, kind in _announced(mock_voice)] == ["routine", "routine"]
+
+    async def test_a_late_start_makes_the_whole_session_routine_event(self, rm, mock_voice):
+        rm._get_calendar_buffer.return_value = (30, TITLE)
+        await rm.start_routine("morning")
+        rm._get_calendar_buffer.return_value = (None, None)
+        await rm.advance_step("done")
+        await rm.advance_step("stop")
+        assert [kind for _, kind in _announced(mock_voice)] == ["routine_event"] * 3
+
+    @pytest.mark.parametrize("first", [False, True], ids=["middle", "first"])
+    def test_the_event_version_never_contains_the_plain_one(self, rm, first):
+        """The gate ties a chat turn to every recent announcement that
+        contains its text: a plain step must not be part of an earlier event
+        version of the same step, or it would count as outside text."""
+        from orchestrator import ha_intent
+
+        step = RoutineStep(id="shower", label="Shower")
+        kwargs = {"step": step, "is_first": first, "is_last": False, "steps_remaining": 2}
+        plain, _ = rm._build_step_announcement(buffer_minutes=None, next_event_title=None, is_late=False, **kwargs)
+        event, _ = rm._build_step_announcement(buffer_minutes=20, next_event_title=TITLE, is_late=True, **kwargs)
+        index = ha_intent.announcement_index([{"text": event, "announcement_type": "routine_event"}])
+        assert ha_intent.matching_announcement_types(plain, index) == set()
+
+
+def test_routine_event_counts_as_routine_and_is_stored_as_itself(tmp_db):
+    """The DB row keeps the exact type (the gate reads it); the metrics count
+    it with the routine announcements and never grow a routine_event series."""
+    from orchestrator import reminder_manager, state_store
+    from orchestrator.metrics import ANNOUNCE_FALLBACK_TOTAL, ANNOUNCE_SUPPRESSED_TOTAL, TTS_ANNOUNCEMENTS_TOTAL
+
+    sent = {"type": "routine", "speaker": "media_player.x", "success": "true"}
+    before = metric_value(TTS_ANNOUNCEMENTS_TOTAL, **sent)
+    suppressed = metric_value(ANNOUNCE_SUPPRESSED_TOTAL, type="routine", reason="dnd_active")
+    fell_back = metric_value(ANNOUNCE_FALLBACK_TOTAL, type="routine")
+
+    reminder_manager._record_announcement("Got it. Next: stretch.", "routine_event", "media_player.x", True, None, 5)
+    reminder_manager._count_suppressed("routine_event", "dnd_active")
+    reminder_manager._count_fallback("routine_event")
+
+    assert metric_value(TTS_ANNOUNCEMENTS_TOTAL, **sent) == before + 1
+    assert metric_value(ANNOUNCE_SUPPRESSED_TOTAL, type="routine", reason="dnd_active") == suppressed + 1
+    assert metric_value(ANNOUNCE_FALLBACK_TOTAL, type="routine") == fell_back + 1
+    for metric in (TTS_ANNOUNCEMENTS_TOTAL, ANNOUNCE_SUPPRESSED_TOTAL, ANNOUNCE_FALLBACK_TOTAL):
+        assert metric_value(metric, type="routine_event") == 0
+    assert [r["announcement_type"] for r in state_store.get_announcement_history(limit=5)] == ["routine_event"]

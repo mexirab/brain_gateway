@@ -6,10 +6,14 @@
  */
 
 /**
- * Total characters spoken per reply before "the rest is on screen". Same as
- * Telegram's voice replies (TELEGRAM_VOICE_REPLY_MAX_CHARS default 1200).
+ * Total characters spoken per reply before "the rest is on screen": about
+ * 2.3 minutes. Sentence-by-sentence playback runs ~14 chars/s (1200 chars ≈ 85 s,
+ * measured on real dashboard replies 2026-12-01..08).
+ * Segments are synthesized while earlier ones play, so a bigger budget adds no
+ * wait before the first word. Telegram (`TELEGRAM_VOICE_REPLY_MAX_CHARS`, default
+ * 1200) and the voice satellite (1200) are separate caps.
  */
-export const SPEECH_MAX_CHARS = 1200;
+export const SPEECH_MAX_CHARS = 2000;
 
 /**
  * Longest single TTS request. /api/tts/synthesize rejects > 1000 chars, and a
