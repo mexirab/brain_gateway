@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: send Jess a photo (2026-12-11)
+
+Branch `feat/light-photos`. The phone side is Jess 1.4.0 (jess-light). **Owner step after merge:** recreate light-edge (below).
+
+### Why
+Step 2 of "see what Jess made, send Jess a photo": from the Light Phone, "what is this?" and "make a picture of this plant on the moon", like dashboard chat photos. The Light SDK gives tools no camera capture, so the photo is taken with the Light Phone's Camera and picked from the album in Jess.
+
+### Added
+- **`POST /light/v1/photos`** (`routes_light.py`, `orchestrator/light_photo.py`): one JPEG, re-encoded (upright, ≤ 1280 px, nothing but pixels; ≤ 4 MP from the header and ≤ 64 scans, both before decoding; two decodes at most at once), kept in RAM 30 min, ≤ 2 per phone, ≤ 20 overall, used once. One upload in flight and 6 a minute per phone, checked before the body is read.
+- **`photo_id`** on `POST /light/v1/chat` (the message may be empty) and **`X-Light-Photo`** on `POST /light/v1/voice/turn`: the photo goes to Jess as an `image_url` data-URL part, the dashboard's shape, so vision describes it and `make_media` can start from it. History keeps "[Shared a photo]"; a wake-and-retry re-sends the photo.
+- **`features.photos`**, **`LIGHT_PHOTOS_ENABLED`** (default on, needs `VISION_ENABLED`; a typo reads as off), **`LIGHT_PHOTO_MAX_BYTES`** (600 KB, 64 KB–1 MB).
+- **`bgw_light_photo_uploads_total{result}`**, pre-seeded.
+
+### Changed
+- **`deploy/light-edge/Caddyfile`**: the 1 MB exception covers `POST /light/v1/voice/turn` and `POST /light/v1/photos` (exact paths); `max_header_size 16KB`.
+- **`RequestSizeLimitMiddleware`**: `/light/v1/photos` (POST) gets `LIGHT_PHOTO_MAX_BYTES` and needs a Content-Length.
+- **`log_config`**: Pillow's logger held at WARNING (it logs every EXIF tag, GPS included, at DEBUG: dashboard photos too).
+- **`orchestrator/requirements.txt`**: Pillow ≥ 11.3 (its JPEG/EXIF parsers are now reachable from an approved phone across Funnel).
+
+### Upgrade
+CI deploys the orchestrator. Then, on Jupiter: `docker compose --profile light up -d --no-deps --force-recreate light-edge` (until then a photo over 16 KB gets Caddy's 413). Install Jess 1.4.0 on the phone.
+
+---
+
 ## [Unreleased] — Light Phone: see what Jess made (2026-12-10)
 
 Branch `feat/light-media`. The phone side is the next Jess app version (jess-light).

@@ -256,10 +256,12 @@ _PATH_UPLOAD_LIMITS = {
 
 # Light Phone bridge: every /light/v1 body is a small JSON object (a chat
 # message is ≤ LIGHT_CHAT_MAX_CHARS). The light-edge proxy caps it at 16 KB too.
-# One exception: the tap-to-talk clip (POST only, exact path), a 16 kHz mono
-# WAV of at most LIGHT_VOICE_MAX_SECONDS (light_voice.max_body(); Caddy: 1 MB).
+# Two exceptions (POST only, exact paths; Caddy: 1 MB each): the tap-to-talk
+# clip, a 16 kHz mono WAV of at most LIGHT_VOICE_MAX_SECONDS
+# (light_voice.max_body()), and one JPEG photo (LIGHT_PHOTO_MAX_BYTES).
 LIGHT_MAX_BODY = 16 * 1024
 LIGHT_VOICE_PATH = "/light/v1/voice/turn"
+LIGHT_PHOTO_PATH = "/light/v1/photos"
 
 # Upload routes that refuse chunked (length-less) bodies.
 _LENGTH_REQUIRED_PATHS = {
@@ -267,6 +269,7 @@ _LENGTH_REQUIRED_PATHS = {
     "/api/documents/suggest-name",
     "/api/self_audit/alert",
     LIGHT_VOICE_PATH,
+    LIGHT_PHOTO_PATH,
 }
 
 
@@ -313,6 +316,8 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         if content_length:
             if path == LIGHT_VOICE_PATH and request.method == "POST":
                 limit = light_voice.max_body()
+            elif path == LIGHT_PHOTO_PATH and request.method == "POST":
+                limit = _cfg.light_photo_max_bytes
             elif light:
                 limit = LIGHT_MAX_BODY
             elif request.method == "POST":

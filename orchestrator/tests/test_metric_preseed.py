@@ -62,6 +62,9 @@ PRESEEDED = (
     ("bgw_light_media_served_total", {"type": "list", "result": "error"}),
     ("bgw_light_media_served_total", {"type": "media", "result": "not_found"}),
     ("bgw_light_media_served_total", {"type": "song", "result": "not_found"}),
+    ("bgw_light_photo_uploads_total", {"result": "bad_image"}),
+    ("bgw_light_photo_uploads_total", {"result": "too_large"}),
+    ("bgw_light_photo_uploads_total", {"result": "expired"}),
     # Gauges, set at startup (light_auth.start_bridge): both exist at 0 before it.
     ("bgw_light_enabled", {"state": "configured"}),
     ("bgw_light_enabled", {"state": "effective"}),

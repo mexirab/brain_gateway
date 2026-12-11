@@ -38,9 +38,18 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
-from orchestrator import inbox, light_auth, light_chat, light_media, light_push, light_ring, light_shortcuts
+from orchestrator import (
+    inbox,
+    light_auth,
+    light_chat,
+    light_media,
+    light_photo,
+    light_push,
+    light_ring,
+    light_shortcuts,
+)
 from orchestrator.config import settings
-from orchestrator.metrics import LIGHT_MEDIA_SERVED_TOTAL, LIGHT_RING_EVENTS_TOTAL
+from orchestrator.metrics import LIGHT_MEDIA_SERVED_TOTAL, LIGHT_PHOTO_UPLOADS_TOTAL, LIGHT_RING_EVENTS_TOTAL
 from orchestrator.request_body import read_capped as _read_capped
 
 logger = logging.getLogger(__name__)
@@ -215,6 +224,8 @@ async def register_device(request: Request):
             "ring": True,
             # What Jess made: pictures, videos, songs (routes_light_media).
             "media": light_media.enabled(),
+            # Send Jess a photo from the phone's album (light_photo; needs vision).
+            "photos": light_photo.enabled(),
         },
     }
     if outcome["push_error"]:
@@ -563,7 +574,9 @@ async def chat(request: Request):
     body = await _json(request)
     if body is None:
         return _err("bad_body", 400)
-    status_code, payload = await light_chat.submit(_device(request), body.get("client_msg_id"), body.get("message"))
+    status_code, payload = await light_chat.submit(
+        _device(request), body.get("client_msg_id"), body.get("message"), body.get("photo_id")
+    )
     return JSONResponse(payload, status_code=status_code)
 
 
@@ -731,6 +744,11 @@ async def voice_turn(request: Request):
     if job_id := light_voice.known_turn(device_id, client_msg_id):
         # A retry (flaky uplink): the same job, without reading the clip again.
         return JSONResponse({"ok": True, "job_id": job_id}, status_code=202)
+    photo_id = request.headers.get("x-light-photo")
+    if photo_id and not light_photo.exists(device_id, photo_id):
+        # Before the (up to ~1 MB) clip is read; start_turn checks again.
+        light_photo.note_expired()
+        return _err("photo_expired", 404)
     # Refused before the (up to ~1 MB) body is read: a running turn, or another
     # upload from this phone still in flight, so slow uploads can't pile up.
     if light_voice.busy(device_id) or not light_voice.begin_upload(device_id):
@@ -739,7 +757,7 @@ async def voice_turn(request: Request):
         audio = await _read_capped(request, light_voice.max_body())
         if audio is None:
             return _err("too_large", 413)
-        status_code, payload = light_voice.start_turn(device_id, client_msg_id, audio)
+        status_code, payload = light_voice.start_turn(device_id, client_msg_id, audio, photo_id=photo_id)
     except ClientDisconnect:
         # A flaky uplink dropped mid-upload: nothing to answer, nothing to log loudly.
         logger.debug("[LIGHT] Voice upload from %s interrupted", device_id[:8])  # log-safe: device id prefix
@@ -747,6 +765,86 @@ async def voice_turn(request: Request):
     finally:
         light_voice.end_upload(device_id)
     return JSONResponse(payload, status_code=status_code)
+
+
+_JPEG_TYPES = ("image/jpeg", "image/jpg")
+# At most two photo decodes at once, whatever the number of phones (each up to
+# ~60 MB and a core while it runs). Per event loop: one under uvicorn.
+_PHOTO_DECODES = 2
+_photo_slots: Optional[Tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = None
+
+
+def _decode_slots() -> asyncio.Semaphore:
+    global _photo_slots
+    loop = asyncio.get_running_loop()
+    if _photo_slots is None or _photo_slots[0] is not loop:
+        _photo_slots = (loop, asyncio.Semaphore(_PHOTO_DECODES))
+    return _photo_slots[1]
+
+
+@router.post("/photos")
+async def photo_upload(request: Request):
+    """One JPEG from the phone's album, ``X-Client-Msg-Id``. 200 ``{photo_id}``:
+    the next chat (``photo_id``) or voice turn (``X-Light-Photo``) sends it to
+    Jess (light_photo)."""
+
+    def refused(result: str, code: str, status: int) -> JSONResponse:
+        LIGHT_PHOTO_UPLOADS_TOTAL.labels(result=result).inc()
+        return _err(code, status)
+
+    if err := await _paired(request):
+        return err
+    if not light_photo.enabled():
+        return refused("feature_off", "feature_off", 404)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() not in _JPEG_TYPES:
+        return refused("bad_content_type", "bad_content_type", 415)
+    device_id, client_msg_id = _device(request), request.headers.get("x-client-msg-id")
+    if not light_photo.valid_client_msg_id(client_msg_id):
+        return refused("bad_request", "bad_client_msg_id", 400)
+    if photo_id := light_photo.known(device_id, client_msg_id):
+        # A retry (flaky uplink): the same photo, without reading the body again.
+        LIGHT_PHOTO_UPLOADS_TOTAL.labels(result="duplicate").inc()
+        return JSONResponse({"ok": True, "photo_id": photo_id})
+    # Refused before the (up to LIGHT_PHOTO_MAX_BYTES) body is read.
+    if light_photo.limited(device_id):
+        return refused("rate_limited", "rate_limited", 429)
+    if not light_photo.begin_upload(device_id):
+        return refused("busy", "busy", 429)
+    try:
+        raw = await _read_capped(request, settings.light_photo_max_bytes)
+        if raw is None:
+            return refused("too_large", "too_large", 413)
+        try:
+            async with _decode_slots():
+                jpeg, (width, height) = await asyncio.to_thread(light_photo.prepare, raw)
+        except ValueError as e:
+            # log-safe: a fixed reason code, an exception class and a random device id prefix
+            logger.info(
+                "[LIGHT] Photo from %s refused: %s (%s)",
+                device_id[:8],
+                e.args[0] if e.args else "bad_image",
+                type(e.__cause__).__name__ if e.__cause__ else "-",
+            )
+            return refused("bad_image", "bad_image", 400)
+        photo_id = light_photo.store(device_id, client_msg_id, jpeg)
+    except ClientDisconnect:
+        # A flaky uplink dropped mid-upload: nothing to answer, nothing to log loudly.
+        logger.debug("[LIGHT] Photo upload from %s interrupted", device_id[:8])  # log-safe: device id prefix
+        return refused("interrupted", "upload_interrupted", 400)
+    finally:
+        light_photo.end_upload(device_id)
+    LIGHT_PHOTO_UPLOADS_TOTAL.labels(result="ok").inc()
+    # log-safe: random photo / device id prefixes and sizes, never pixels
+    logger.info(
+        "[LIGHT] Photo %s from %s (%d KB in, %d KB kept, %dx%d)",
+        photo_id[:8],
+        device_id[:8],
+        len(raw) // 1024,
+        len(jpeg) // 1024,
+        width,
+        height,
+    )
+    return JSONResponse({"ok": True, "photo_id": photo_id})
 
 
 @router.post("/voice/speak")

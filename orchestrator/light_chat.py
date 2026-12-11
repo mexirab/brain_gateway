@@ -28,6 +28,13 @@ chat route treats the turn like any spoken one (``is_voice``: short spoken
 replies, the voice tool set). Only this process knows the token, so no other
 caller can flip a typed turn into a voice one.
 
+A turn may carry one photo the phone uploaded first (``light_photo``, by
+``photo_id``): the relay sends it as an ``image_url`` data-URL part, exactly
+as the dashboard does, so vision describes it and ``make_media`` can start
+from it. History keeps "[Shared a photo]" in its place (the dashboard's
+marker), never the image: a later turn must not re-run vision on it. A
+wake-and-retry re-sends the photo with the words.
+
 Conversation history is RAM-only by design (like Telegram's): a rolling
 window per device, cleared by ``POST /chat/new`` or a restart. Durable memory
 lives in the gateway (memory palace, reminders, tasks), not in this transport.
@@ -39,6 +46,7 @@ Logs carry ids, lengths and outcomes only — never message or reply text.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hmac
 import logging
@@ -192,11 +200,32 @@ def pending_replies(device_id: str) -> int:
     return len(unacked_replies(device_id))
 
 
-async def _relay(device_id: str, text: str, voice: bool = False) -> Tuple[str, str, Optional[str]]:
+PHOTO_MARKER = "[Shared a photo]"
+
+
+def _user_content(text: str, photo: Optional[bytes]) -> Any:
+    """The phone's turn as the chat route takes it: plain text, or (with a
+    photo) the dashboard's shape, ``[text part?, image_url part]``."""
+    if not photo:
+        return text
+    url = "data:image/jpeg;base64," + base64.b64encode(photo).decode("ascii")
+    parts: List[Dict[str, Any]] = [{"type": "text", "text": text}] if text else []
+    return [*parts, {"type": "image_url", "image_url": {"url": url}}]
+
+
+def _history_text(text: str, photo: Optional[bytes]) -> str:
+    if not photo:
+        return text
+    return f"{PHOTO_MARKER} {text}" if text else PHOTO_MARKER
+
+
+async def _relay(
+    device_id: str, text: str, voice: bool = False, photo: Optional[bytes] = None
+) -> Tuple[str, str, Optional[str]]:
     """One pass through /v1/chat/completions. Returns ``(reply, mode,
     helios_wake)``; mode is the chat route's ``_routing.mode`` or ``"error"``."""
     conv = _conversation(device_id)
-    messages = [*conv["history"], {"role": "user", "content": text}]
+    messages = [*conv["history"], {"role": "user", "content": _user_content(text, photo)}]
     conversation_id = f"light:{device_id[:8]}:{conv['started']}"
     headers = {"Authorization": f"Bearer {settings.api_token}"}
     if voice:
@@ -266,6 +295,8 @@ async def _run(job: Dict[str, Any], text: str) -> None:
         job["reply"], job["status"] = _RELAY_FAILED, "error"
         LIGHT_CHAT_DURATION_SECONDS.observe(time.time() - job["created"])
         _finish(job, "error")
+    finally:
+        job["photo"] = None  # the job outlives the turn by an hour: don't keep the picture
 
 
 async def _run_turn(job: Dict[str, Any], text: str) -> None:
@@ -274,12 +305,13 @@ async def _run_turn(job: Dict[str, Any], text: str) -> None:
     result = "done"
     async with _lock(device_id):
         job["status"] = "running"
-        reply, mode, wake = await _relay(device_id, text, job["voice"])
+        photo = job["photo"]
+        reply, mode, wake = await _relay(device_id, text, job["voice"], photo)
         if mode == "brain_asleep" and wake == "dispatched":
             job["status"] = "waking"
             if await _wait_for_brain(settings.light_chat_wake_wait_seconds):
                 job["status"] = "running"
-                reply, mode, _ = await _relay(device_id, text, job["voice"])
+                reply, mode, _ = await _relay(device_id, text, job["voice"], photo)
             else:
                 reply, mode, result = _ASLEEP_GAVE_UP, "error", "asleep_timeout"
         if mode == "brain_asleep":
@@ -288,18 +320,26 @@ async def _run_turn(job: Dict[str, Any], text: str) -> None:
             result = "error" if result == "done" else result
         else:
             conv = _conversation(device_id)
-            conv["history"].extend([{"role": "user", "content": text}, {"role": "assistant", "content": reply}])
+            conv["history"].extend(
+                [{"role": "user", "content": _history_text(text, photo)}, {"role": "assistant", "content": reply}]
+            )
             cap = settings.light_chat_history_turns
             if len(conv["history"]) > cap:
                 del conv["history"][: len(conv["history"]) - cap]
         job["reply"] = reply
         job["status"] = "error" if mode == "error" else "done"
+        if photo and result != "done":
+            # No answer (brain asleep, relay error): the reply says try again, so the
+            # same photo_id must still work.
+            from orchestrator import light_photo
+
+            light_photo.restore(device_id, job["photo_id"], photo, job["photo_created"])
     LIGHT_CHAT_DURATION_SECONDS.observe(time.monotonic() - started)
     _finish(job, result)
 
 
 def start_turn(
-    device_id: str, client_msg_id: Any, text: Any, *, voice: bool = False
+    device_id: str, client_msg_id: Any, text: Any, *, voice: bool = False, photo_id: Any = None
 ) -> Tuple[int, Dict[str, Any], Optional[Dict[str, Any]], bool]:
     """Validate, dedupe and start a chat turn without waiting for it.
 
@@ -307,10 +347,17 @@ def start_turn(
     already-known job, or None when the turn was refused (``body`` says why);
     ``created`` is True only for a job started by this call. ``submit`` waits on
     top of this; a voice turn (``light_voice``) watches the job itself.
+    ``photo_id``: a photo this phone uploaded (``light_photo``); the message may
+    then be empty. It is taken (used once) only once the turn starts, so a
+    retry or a refused turn leaves it in place.
     """
     if not isinstance(client_msg_id, str) or not _CLIENT_MSG_RE.fullmatch(client_msg_id):
         return 400, {"ok": False, "error": "bad_client_msg_id"}, None, False
-    if not isinstance(text, str) or not text.strip():
+    if photo_id is not None and not isinstance(photo_id, str):
+        return 400, {"ok": False, "error": "bad_photo_id"}, None, False
+    if text is None and photo_id:
+        text = ""
+    if not isinstance(text, str) or (not text.strip() and not photo_id):
         return 400, {"ok": False, "error": "empty_message"}, None, False
     if len(text) > settings.light_chat_max_chars:
         return (
@@ -339,9 +386,22 @@ def start_turn(
     ):
         LIGHT_CHAT_TURNS_TOTAL.labels(result="busy").inc()
         return 429, {"ok": False, "error": "busy"}, None, False
+    photo: Optional[bytes] = None
+    if photo_id:
+        from orchestrator import light_photo
+
+        if not light_photo.exists(device_id, photo_id):
+            light_photo.note_expired()
+            return 404, {"ok": False, "error": "photo_expired"}, None, False
     if _rate_limited(device_id):
         LIGHT_CHAT_TURNS_TOTAL.labels(result="rate_limited").inc()
         return 429, {"ok": False, "error": "rate_limited"}, None, False
+    photo_created = 0.0
+    if photo_id:
+        taken = light_photo.take(device_id, photo_id)
+        if taken is None:  # expired between the check and now
+            return 404, {"ok": False, "error": "photo_expired"}, None, False
+        photo, photo_created = taken
 
     job = {
         "id": uuid.uuid4().hex,
@@ -355,6 +415,9 @@ def start_turn(
         "wake_on_done": False,
         "result": None,
         "voice": voice,
+        "photo": photo,
+        "photo_id": photo_id if photo else None,
+        "photo_created": photo_created,
         "done_event": asyncio.Event(),
     }
     _jobs[job["id"]] = job
@@ -363,9 +426,14 @@ def start_turn(
     job["task"] = task
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
-    # log-safe: random job / device id prefixes and a length, not user content
+    # log-safe: random job / device id prefixes, a length and flags, not user content
     logger.info(
-        "[LIGHT] Chat job %s from %s (%d chars%s)", job["id"][:8], device_id[:8], len(text), ", voice" if voice else ""
+        "[LIGHT] Chat job %s from %s (%d chars%s%s)",
+        job["id"][:8],
+        device_id[:8],
+        len(text),
+        ", voice" if voice else "",
+        ", photo" if photo else "",
     )
     return 202, {"ok": True, **public_job(job)}, job, True
 
@@ -376,9 +444,9 @@ def job_status(job_id: Optional[str]) -> Optional[str]:
     return job["status"] if job else None
 
 
-async def submit(device_id: str, client_msg_id: Any, text: Any) -> Tuple[int, Dict[str, Any]]:
+async def submit(device_id: str, client_msg_id: Any, text: Any, photo_id: Any = None) -> Tuple[int, Dict[str, Any]]:
     """Start a chat turn and wait up to LIGHT_CHAT_SYNC_SECONDS. Returns ``(http_status, body)``."""
-    status, body, job, created = start_turn(device_id, client_msg_id, text)
+    status, body, job, created = start_turn(device_id, client_msg_id, text, photo_id=photo_id)
     if not created:
         return status, body
     task = job["task"]

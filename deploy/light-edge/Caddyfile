@@ -2,9 +2,12 @@
 # docs/LIGHT_PHONE.md). Tailscale Funnel → 127.0.0.1:8099 → here.
 #
 # Forwards /light/v1/* (GET, POST, DELETE; body ≤ 16 KB) to the orchestrator
-# and answers 404 to everything else. One exception to the body cap: POST
-# /light/v1/voice/turn (the tap-to-talk clip, ≤ 1 MB; the orchestrator holds
-# it to LIGHT_VOICE_MAX_SECONDS of 16 kHz audio, light_voice.max_body()).
+# and answers 404 to everything else. Two exceptions to the body cap, POST and
+# exact paths only, ≤ 1 MB each: /light/v1/voice/turn (the tap-to-talk clip;
+# the orchestrator holds it to LIGHT_VOICE_MAX_SECONDS of 16 kHz audio,
+# light_voice.max_body()) and /light/v1/photos (one JPEG; the orchestrator
+# holds it to LIGHT_PHOTO_MAX_BYTES). Request headers ≤ 16 KB: the phone sends
+# a few short ones, and a huge one (a many-range Range) costs the orchestrator.
 # Not the only control: the orchestrator refuses any request from
 # light-edge-net outside /light/v1/* and accepts LIGHT_TOKEN only there
 # (orchestrator/light_auth.py).
@@ -19,9 +22,10 @@
 	auto_https off
 	persist_config off
 	servers {
+		max_header_size 16KB
 		timeouts {
 			read_header 10s
-			# A ~1 MB voice clip over a slow uplink; small bodies finish long before.
+			# A ~1 MB voice clip or photo over a slow uplink; small bodies finish long before.
 			read_body 30s
 			idle 60s
 		}
@@ -29,20 +33,20 @@
 }
 
 :8080 {
-	@voice_upload {
-		path /light/v1/voice/turn
+	@big_upload {
+		path /light/v1/voice/turn /light/v1/photos
 		method POST
 	}
-	@not_voice_upload {
+	@not_big_upload {
 		not {
-			path /light/v1/voice/turn
+			path /light/v1/voice/turn /light/v1/photos
 			method POST
 		}
 	}
-	request_body @voice_upload {
+	request_body @big_upload {
 		max_size 1MB
 	}
-	request_body @not_voice_upload {
+	request_body @not_big_upload {
 		max_size 16KB
 	}
 

@@ -5,6 +5,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - see today's and tomorrow's events from the merged calendar (home + work), with an alarm-style heads-up 10 minutes before each timed event (scheduled on the phone);
 - see and clear inbox cards (reminders, selfcare nudges, briefings, finished pictures and songs);
 - open the pictures, videos and songs Jess made (see [What Jess made](#what-jess-made));
+- send Jess a photo from the phone's album with a typed or spoken question (see [Photos](#photos));
 - set and cancel reminders;
 - run a few Home Assistant shortcuts;
 - read and answer messages (iMessage now; Signal and WhatsApp later), once `MESSAGES_ENABLED` is on: `docs/MESSAGES.md`.
@@ -28,7 +29,8 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
 
 1. **Funnel** publishes one port (10000). Funnel only allows 443, 8443 and 10000, and on Jupiter the other two are tailnet-only Tailscale Serve ports: 443 is the dashboard, 8443 is the whole orchestrator API. **Never funnel 443 or 8443.**
 2. **Caddy** (`deploy/light-edge/Caddyfile`):
-   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The one exception to 16 KB is `POST /light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip). The orchestrator holds that path to `light_voice.max_body()`, gives every other path, method or spelling 16 KB, and refuses any `/light/` request that carries `Transfer-Encoding` (411), so every body has a checked length;
+   - forwards `/light/v1/*` (GET, POST, DELETE, ≤ 16 KB) and answers 404 to everything else. The two exceptions to 16 KB, POST on exact paths only, are `/light/v1/voice/turn` (≤ 1 MB, the tap-to-talk clip) and `/light/v1/photos` (≤ 1 MB, one JPEG). The orchestrator holds them to `light_voice.max_body()` and `LIGHT_PHOTO_MAX_BYTES`, gives every other path, method or spelling 16 KB, and refuses any `/light/` request that carries `Transfer-Encoding` (411), so every body has a checked length;
+   - takes request headers up to 16 KB (`max_header_size`): the phone sends a few short ones;
    - has header/body/idle timeouts and no access log;
    - runs read-only with `cap_drop: ALL` and pids/memory/CPU limits.
 3. **Edge confinement** (`orchestrator/light_auth.py`, checked first in `BearerAuthMiddleware`):
@@ -193,6 +195,14 @@ Tap to talk on the phone; the phone detects silence, uploads the clip, and plays
 - The phone streams the file into its own storage while the viewer is open and deletes it on close. It gives up after 90 s (~56 KB/s for a 5 MB video); the edge puts no size or time cap on responses. A video or song over 48 MB isn't sent (`too_big`); one `Range` (a seek) is served, several are refused (416) before Starlette parses them.
 - A card whose file can't be checked (an unreadable media dir) goes out without `media`: the sync never fails for it (`bgw_light_media_served_total{type="card",result="error"}`, WARNING `[LIGHT] Card media lookup failed: <Class>`).
 
+## Photos
+
+`light_photo.py` (its docstring is the spec). Needs `LIGHT_PHOTOS_ENABLED` (default on; a typo reads as off) and `VISION_ENABLED`; `features.photos` tells the phone. The Light SDK has no camera a tool may use, so the photo is taken with the Light Phone's Camera and picked from the album in Jess.
+1. `POST /light/v1/photos`: one JPEG (`image/jpeg`, ≤ `LIGHT_PHOTO_MAX_BYTES`, 600 KB) with `X-Client-Msg-Id` → `{photo_id}`. The phone already shrank it (1280 px, no EXIF). Jupiter checks it is a JPEG that decodes (≤ 4 MP from the header and ≤ 64 scans, both before decoding; at most two decodes at once), turns it upright, shrinks it to 1280 px and re-encodes it with no metadata: only that copy is kept, in RAM, 30 minutes, ≤ 2 per phone, ≤ 20 overall. A retry with the same id gets the same photo; one upload at a time and 6 a minute per phone, both checked before the body is read.
+2. The next `POST /light/v1/chat` with `photo_id` (the message may be empty), or `POST /light/v1/voice/turn` with `X-Light-Photo`, takes the photo (used once) and sends it to Jess as an `image_url` part, exactly like the dashboard. The chat route's vision step describes it (framed as untrusted photo content) and keeps it as "the last shared photo", so "make a picture of this on the moon" works. History keeps "[Shared a photo] <text>", never the image. A wake-and-retry re-sends it.
+3. With Helios asleep, the first pass can't describe the photo (vision is on Helios too); the chat route wakes Helios and the wake-and-retry sends the photo again, described this time. With a fallback model on another box (not the live setup), a turn while Helios sleeps would answer without the photo and use it up, as a dashboard photo would.
+4. A photo that's gone (used, expired, another phone's) → 404 `photo_expired`; a voice turn checks it before the clip is read, and again when the words are ready (`photo_expired`, "That photo isn't here any more"). A turn refused for being busy or rate-limited leaves the photo in place, and so does a turn Jess couldn't answer (brain asleep, relay error): its "try again" can name the same `photo_id`.
+
 ## Chat behaviour
 
 - A turn is a RAM job.
@@ -234,7 +244,7 @@ LightOS gives tools no push and no location, so "find" means "ring" (`light_ring
 
 ## Monitoring
 
-Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`. What Jess made: `bgw_light_media_served_total{type,result}`.
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`. What Jess made: `bgw_light_media_served_total{type,result}`. Photos: `bgw_light_photo_uploads_total{result}`.
 
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
@@ -253,6 +263,8 @@ Caddy logs only to `docker logs light-edge`.
 - **Everything Jess made, from any channel.** Any approved device (the Shopping tool too) can fetch every picture, video and song of the last week, dashboard-made ones included. The picture model is uncensored, so a picture can be adult content; it shows only when opened, and nothing stays on the phone or in a cache.
 - **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
-- **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a failed upload at the edge leaves no metric (Caddy keeps no access log).
+- **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a photo is ~150-400 KB. A failed upload at the edge leaves no metric (Caddy keeps no access log).
+- **A photo is "the last shared photo" for every channel.** The vision cache is process-wide (the last 5 photos, until replaced or a restart): `analyze_image` asked on the dashboard or by voice can look at a photo sent from the phone (and the other way round), and so can a picture "from my photo" within 30 minutes.
+- **Photos don't survive a restart.** A deploy drops photos not yet used: the next turn naming one gets 404 `photo_expired` (the phone says to attach it again).
 - **Find my phone is slow and blind.** A ring waits for the next check-in (usually ~15 min; up to 2.5 h measured on a still phone, when LightOS stretches the sync), there is no location, and a phone that is off or flat never rings. Whether the alarm sound plays on silent is up to LightOS. The "is Jess" check is the device name the phone registered, so any approved device can name itself like Jess; they're all the owner's.
-- **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413.
+- **CI never redeploys `light-edge`.** A merged Caddyfile or image change waits for the manual recreate (Setup step 4). Until then, voice clips over 16 KB get Caddy's 413, and so do photos (`/light/v1/photos` gets the 16 KB cap: the phone shows "That's too big to send"), with no metric or log on Jupiter. So recreate the edge **before** installing a Jess version that sends photos (1.4.0+). CI doesn't validate the Caddyfile either: a broken one takes the whole bridge down on the recreate, so validate first (Setup step 4).

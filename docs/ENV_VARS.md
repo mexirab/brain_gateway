@@ -587,6 +587,8 @@ At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_A
 | `LIGHT_VOICE_MAX_SECONDS` | `30` | Longest clip the phone may send (3–30). Also sizes the orchestrator's body cap for `POST /light/v1/voice/turn` (16 kHz × 2 bytes × seconds + 4 KB); Caddy's 1 MB is fixed and covers 30 s. |
 | `LIGHT_VOICE_STT_WAIT_SECONDS` | `240` | How long a voice turn waits for STT after waking Helios (10–600). A cold wake measured ~121 s to STT. |
 | `LIGHT_MEDIA_ENABLED` | `true` | The phone opens the pictures, videos and songs Jess made (`GET /light/v1/media*`, `/light/v1/music/{id}`, the `media` field on cards). Pictures and videos also need `COMFYUI_ENABLED`, songs `MUSIC_ENABLED`. A value that isn't true/false reads as off (ERROR line), never stopping the orchestrator. `docs/LIGHT_PHONE.md` → What Jess made. |
+| `LIGHT_PHOTOS_ENABLED` | `true` | The phone sends Jess a photo from its album (`POST /light/v1/photos`, then `photo_id` on chat / `X-Light-Photo` on voice). Advertised only with `VISION_ENABLED`. A value that isn't true/false reads as off (ERROR line). `docs/LIGHT_PHONE.md` → Photos. |
+| `LIGHT_PHOTO_MAX_BYTES` | `600000` | Largest photo upload (64 KB–1 MB, clamped; the light-edge exception is 1 MB). The phone sends ~150-400 KB. |
 
 Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
