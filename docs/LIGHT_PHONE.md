@@ -12,7 +12,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
-- **Workout**: today's gym session, one set at a time (server routes ready; the app is next).
+- **Workout** (Workout 1.0.0): today's gym session, one set at a time, with a rest timer that buzzes, and logging that works with no signal.
 
 Default off (`LIGHT_ENABLED=false`).
 
@@ -237,6 +237,8 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - Logging fills in a planned set by its id and overwrites it, so the phone can resend; the exercise comes from the row. Timed or not follows the rule the phone is shown (`exercise_measure`); a loaded lift needs a weight.
   - Log and end reach only a workout started in the last 36 h: older history is the dashboard's.
   - Swaps, setup, history and how-to photos stay on the dashboard; how-to steps come as plain text.
+  - The app (jess-light `workout/`, its README has the screens): DONE and END go through the same offline outbox as Shopping (`workout-outbox` job), so sets logged with no signal land once Jupiter answers; planning and how-to need Jupiter. The phone asks for a weight exactly when the log would refuse one (a rep set with `gear` or a planned weight). A saved workout from an earlier day isn't shown as today's, so it can't take today's sets offline.
+  - The rest timer is a LightOS alert, so it wakes and buzzes the phone with the screen off; that needs notifications allowed for Workout (it asks once after pairing).
 
 ## Find my phone
 
