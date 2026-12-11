@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse
 from orchestrator.schemas import CategoryMappingRequest, ReclassifyTransactionRequest
 
 if TYPE_CHECKING:
-    from orchestrator.actual_client import ActualSnapshot
+    from orchestrator.actual_client import ActualSnapshot, ActualTransaction
 
 logger = logging.getLogger(__name__)
 
@@ -859,6 +859,17 @@ async def get_xp_history(limit: int = 20):
 # Last successful snapshot's categories, reused by the settings page so
 # opening it doesn't re-download the budget. (monotonic_ts, snapshot)
 _category_cache: tuple[float, ActualSnapshot] | None = None
+# How many of the newest synced transactions the cache keeps (see recent_transactions).
+RECENT_KEPT = 60
+
+
+def recent_transactions(transactions: list[ActualTransaction]) -> list[ActualTransaction]:
+    """The newest RECENT_KEPT transactions, newest first (by date; ties keep sync order),
+    without their notes (never served, so not kept)."""
+    newest = sorted(transactions, key=lambda t: t.date, reverse=True)[:RECENT_KEPT]
+    return [dataclasses.replace(t, notes="") for t in newest]
+
+
 _CATEGORY_CACHE_TTL = 15 * 60
 # Last failed fetch, so a down server / wrong password isn't re-hit on every
 # settings-page load. (monotonic_ts, error)
@@ -1127,7 +1138,8 @@ async def sync_budget_transactions(*, allow_mass_delete: bool = False) -> dict:
 
     Called by the APScheduler job, the dashboard Sync button and the settings
     page. Returns ``{"busy": True, ...}`` instead of queueing when another
-    sync holds the lock or a timed-out download is still running, and
+    sync holds the lock or another Actual operation (a timed-out download,
+    a Light Phone write) is still running, and
     ``{"refused": True, ...}`` when the snapshot would mass-delete synced rows
     (``allow_mass_delete`` = the operator accepted that, once).
     """
@@ -1183,6 +1195,7 @@ async def sync_budget_transactions(*, allow_mass_delete: bool = False) -> dict:
             msg = f"local database error: {type(e).__name__}"
             logger.error("[ACTUAL] Sync failed writing finance.db: %s", e, exc_info=True)
             BUDGET_SYNC_TOTAL.labels(result="error").inc()
+            _category_fail = (time.monotonic(), msg)  # back-off for the Light Phone's views too
             await asyncio.to_thread(_record_failure, msg)
             return {"synced": 0, "error": msg}
 
@@ -1202,7 +1215,13 @@ async def sync_budget_transactions(*, allow_mass_delete: bool = False) -> dict:
                 logger.error("[ACTUAL] Refreshing the query_budget history failed: %s", type(e).__name__)
 
         # Only categories + fun money are read from the cache; drop the rows.
-        _category_cache = (time.monotonic(), dataclasses.replace(snapshot, transactions=[]))
+        # Only the newest transactions are kept: the Light Phone's Budget tool
+        # shows the recent ones and suggests recent payees (routes_light_budget).
+        cached = dataclasses.replace(snapshot, transactions=recent_transactions(snapshot.transactions))
+        if "accounts_failed" in snapshot.degraded and _category_cache is not None:
+            # Accounts couldn't be listed this time: keep the last list, so the phone can still add.
+            cached = dataclasses.replace(cached, accounts=_category_cache[1].accounts)
+        _category_cache = (time.monotonic(), cached)
         _category_fail = None
         BUDGET_SYNC_TOTAL.labels(result="ok").inc()
         BUDGET_SYNC_LAST_SUCCESS.set(time.time())
