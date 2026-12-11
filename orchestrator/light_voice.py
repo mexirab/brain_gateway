@@ -73,6 +73,7 @@ _ERROR_TEXT = {
     "busy": "I'm still on your last one. Give me a moment.",
     "rate_limited": "That's a lot at once. Give me a minute.",
     "error": "Something went wrong on my side. Try again.",
+    "photo_expired": "That photo isn't here any more. Attach it again.",
 }
 
 
@@ -313,10 +314,11 @@ async def _think(job: Dict[str, Any], text: str) -> Optional[str]:
     started = time.monotonic()
     job["stage"] = "thinking"
     _status, body, chat_job, _created = light_chat.start_turn(
-        job["device"], job["id"], text[: settings.light_chat_max_chars], voice=True
+        job["device"], job["id"], text[: settings.light_chat_max_chars], voice=True, photo_id=job.get("photo_id")
     )
     if chat_job is None:
-        _fail(job, body.get("error") if body.get("error") in ("busy", "rate_limited") else "brain_error")
+        error = body.get("error")
+        _fail(job, error if error in ("busy", "rate_limited", "photo_expired") else "brain_error")
         return None
     job["chat_job_id"] = chat_job["id"]
     # The chat job is bounded by its own timeouts (relay, brain wake); this ceiling
@@ -415,8 +417,12 @@ def _wake_if_unread(job_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def start_turn(device_id: str, client_msg_id: Any, audio: bytes) -> Tuple[int, Dict[str, Any]]:
-    """Start a voice turn. Returns ``(http_status, body)``."""
+def start_turn(
+    device_id: str, client_msg_id: Any, audio: bytes, photo_id: Optional[str] = None
+) -> Tuple[int, Dict[str, Any]]:
+    """Start a voice turn. Returns ``(http_status, body)``. ``photo_id``
+    (``X-Light-Photo``): a photo this phone uploaded, sent to Jess with the
+    words (``light_photo``; checked here, taken when the chat turn starts)."""
     if not isinstance(client_msg_id, str) or not _CLIENT_MSG_RE.fullmatch(client_msg_id):
         return 400, {"ok": False, "error": "bad_client_msg_id"}
     _prune()
@@ -428,13 +434,22 @@ def start_turn(device_id: str, client_msg_id: Any, audio: bytes) -> Tuple[int, D
     if error:
         LIGHT_VOICE_TURNS_TOTAL.labels(kind="turn", result="bad_audio").inc()
         return (413 if error == "too_long" else 400), {"ok": False, "error": error}
+    if photo_id:
+        from orchestrator import light_photo
+
+        if not light_photo.exists(device_id, photo_id):
+            light_photo.note_expired()
+            return 404, {"ok": False, "error": "photo_expired"}
     if limited := _limited(device_id):
         LIGHT_VOICE_TURNS_TOTAL.labels(kind="turn", result=limited).inc()
         return 429, {"ok": False, "error": limited}
     job = _new_job(device_id, "turn", client_msg_id)
+    job["photo_id"] = photo_id or None
     _spawn(job, _run_turn(job, clean))
     # log-safe: random job / device id prefixes and a duration, not user content
-    logger.info("[LIGHT] Voice turn %s from %s (%.1f s)", job["id"][:8], device_id[:8], seconds)
+    logger.info(
+        "[LIGHT] Voice turn %s from %s (%.1f s%s)", job["id"][:8], device_id[:8], seconds, ", photo" if photo_id else ""
+    )
     return 202, {"ok": True, "job_id": job["id"]}
 
 

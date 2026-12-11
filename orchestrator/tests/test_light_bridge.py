@@ -1368,8 +1368,8 @@ class TestRoutes:
         _register_approved(light_client, admin_client)
         seen = {}
 
-        async def fake_submit(device, client_msg_id, message):
-            seen.update(device=device, client_msg_id=client_msg_id, message=message)
+        async def fake_submit(device, client_msg_id, message, photo_id=None):
+            seen.update(device=device, client_msg_id=client_msg_id, message=message, photo_id=photo_id)
             return 202, {"ok": True, "job_id": "j", "status": "waking", "note": "waking"}
 
         monkeypatch.setattr(light_chat, "submit", fake_submit)
@@ -1377,7 +1377,7 @@ class TestRoutes:
             "/light/v1/chat", headers=_headers(), json={"client_msg_id": "m-12345678", "message": "hi"}
         )
         assert r.status_code == 202
-        assert seen == {"device": DEVICE, "client_msg_id": "m-12345678", "message": "hi"}
+        assert seen == {"device": DEVICE, "client_msg_id": "m-12345678", "message": "hi", "photo_id": None}
 
     def test_unknown_job_404(self, light_client, admin_client):
         _register_approved(light_client, admin_client)
@@ -2157,3 +2157,412 @@ class TestVoiceRelayRoute:
         r = client.post("/v1/chat/completions", json=self.BODY, headers={light_chat.VOICE_RELAY_HEADER: value})
         assert r.status_code == 200
         assert seen["chat"][-1]["is_voice"] is False
+
+
+# ===========================================================================
+# Photos from the phone (light_photo, POST /light/v1/photos, photo_id on chat
+# and X-Light-Photo on voice turns)
+# ===========================================================================
+
+SECRET_MAKE = "SecretCam-Nadim"  # EXIF text that must never survive the re-encode
+
+
+def _jpeg(size=(2000, 1500), orientation: int = 6, color=(30, 120, 200), quality: int = 80) -> bytes:
+    """A camera-like JPEG: EXIF orientation (6 = rotate 90°) and a maker string."""
+    import io
+
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif[0x010F] = SECRET_MAKE
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, format="JPEG", quality=quality, exif=exif.tobytes())
+    return out.getvalue()
+
+
+def _photo_headers(msg_id: str = "photo-0000001", device: str = DEVICE, content_type: str = "image/jpeg") -> dict:
+    return {**_headers(device=device), "Content-Type": content_type, "X-Client-Msg-Id": msg_id}
+
+
+def _photo_count(result: str) -> float:
+    return REGISTRY.get_sample_value("bgw_light_photo_uploads_total", {"result": result}) or 0.0
+
+
+@pytest.fixture
+def photos_on(light_client, monkeypatch):
+    from orchestrator import light_photo
+
+    monkeypatch.setattr(settings, "vision_enabled", True)
+    monkeypatch.setattr(settings, "light_photos_enabled", True)
+    monkeypatch.setattr(settings, "light_photo_max_bytes", 600_000)
+    light_photo.reset_for_tests()
+    _pair()
+    yield light_client
+    light_photo.reset_for_tests()
+
+
+def _upload(client, data: bytes, msg_id: str = "photo-0000001", **kw):
+    return client.post("/light/v1/photos", content=data, headers=_photo_headers(msg_id, **kw))
+
+
+class TestPhotoUpload:
+    def test_keeps_only_an_upright_small_copy_with_nothing_but_pixels(self, photos_on):
+        import io
+
+        from PIL import Image
+
+        from orchestrator import light_photo
+
+        before = _photo_count("ok")
+        r = _upload(photos_on, _jpeg())
+        assert r.status_code == 200
+        photo_id = r.json()["photo_id"]
+        assert len(photo_id) == 32 and all(c in "0123456789abcdef" for c in photo_id)
+        kept = light_photo._photos[photo_id]["data"]
+        img = Image.open(io.BytesIO(kept))
+        assert img.format == "JPEG"
+        assert img.size == (960, 1280)  # rotated upright (orientation 6), shrunk to 1280
+        assert not img.getexif() and "exif" not in img.info
+        assert SECRET_MAKE.encode() not in kept
+        assert _photo_count("ok") == before + 1
+
+    def test_a_retry_gets_the_same_photo_without_a_second_copy(self, photos_on):
+        from orchestrator import light_photo
+
+        first = _upload(photos_on, _jpeg()).json()["photo_id"]
+        before = _photo_count("duplicate")
+        again = _upload(photos_on, b"not even read")
+        assert again.status_code == 200 and again.json()["photo_id"] == first
+        assert light_photo.count() == 1
+        assert _photo_count("duplicate") == before + 1
+
+    @pytest.mark.parametrize(
+        "body,content_type,status,error",
+        [
+            pytest.param(b"\x89PNG\r\n\x1a\n" + b"x" * 100, "image/jpeg", 400, "bad_image", id="png-as-jpeg"),
+            pytest.param(b"\xff\xd8\xff\xe0" + b"\x00" * 50, "image/jpeg", 400, "bad_image", id="truncated"),
+            pytest.param(b"\xff\xd8\xff", "image/png", 415, "bad_content_type", id="wrong-type"),
+            pytest.param(b"\xff\xd8\xff", "text/plain", 415, "bad_content_type", id="text"),
+        ],
+    )
+    def test_refuses_what_isnt_a_jpeg(self, photos_on, body, content_type, status, error):
+        r = _upload(photos_on, body, content_type=content_type)
+        assert r.status_code == status and r.json()["error"] == error
+
+    def test_a_decompression_bomb_is_refused_from_its_header(self, photos_on):
+        import io
+
+        from PIL import Image
+
+        out = io.BytesIO()
+        Image.new("L", (2049, 2048)).save(out, format="JPEG", quality=10)  # just over 4 MP
+        r = _upload(photos_on, out.getvalue())
+        assert r.status_code == 400 and r.json()["error"] == "bad_image"
+
+    def test_a_jpeg_with_thousands_of_scans_is_refused_before_decoding(self, photos_on, monkeypatch):
+        from orchestrator import light_photo
+
+        decoded = []
+        monkeypatch.setattr("PIL.Image.open", lambda *a, **k: decoded.append(1))
+        body = _jpeg() + b"\xff\xda\x00\x08" * (light_photo.MAX_SCANS + 1)
+        r = _upload(photos_on, body)
+        assert r.status_code == 400 and r.json()["error"] == "bad_image"
+        assert decoded == []  # Pillow never saw it
+
+    def test_a_progressive_photo_is_fine(self, photos_on):
+        import io
+
+        from PIL import Image
+
+        out = io.BytesIO()
+        Image.new("RGB", (1600, 1200), (10, 200, 10)).save(out, format="JPEG", progressive=True)
+        assert _upload(photos_on, out.getvalue()).status_code == 200
+
+    def test_too_large_is_413(self, photos_on, monkeypatch):
+        monkeypatch.setattr(settings, "light_photo_max_bytes", 64 * 1024)
+        r = _upload(photos_on, _jpeg(size=(1200, 1200), quality=100) + b"\x00" * 70_000)
+        assert r.status_code == 413 and r.json()["error"] == "too_large"
+
+    def test_bad_client_msg_id(self, photos_on):
+        r = photos_on.post("/light/v1/photos", content=_jpeg(), headers={**_photo_headers(), "X-Client-Msg-Id": "x"})
+        assert r.status_code == 400 and r.json()["error"] == "bad_client_msg_id"
+
+    def test_off_without_vision_and_advertised_with_it(self, photos_on, monkeypatch):
+        body = {"name": "Light", "app_version": "1.4.0"}
+        assert photos_on.post("/light/v1/device", headers=_headers(), json=body).json()["features"]["photos"] is True
+        monkeypatch.setattr(settings, "vision_enabled", False)
+        assert photos_on.post("/light/v1/device", headers=_headers(), json=body).json()["features"]["photos"] is False
+        r = _upload(photos_on, _jpeg())
+        assert r.status_code == 404 and r.json()["error"] == "feature_off"
+
+    def test_unpaired_phone_is_refused_before_anything(self, photos_on):
+        r = _upload(photos_on, _jpeg(), device=OTHER_DEVICE)
+        assert r.status_code == 409
+
+    def test_one_upload_at_a_time_and_six_a_minute(self, photos_on):
+        from orchestrator import light_photo
+
+        assert light_photo.begin_upload(DEVICE)
+        r = _upload(photos_on, _jpeg(), msg_id="photo-0000002")
+        assert r.status_code == 429 and r.json()["error"] == "busy"
+        light_photo.end_upload(DEVICE)
+        for _ in range(light_photo.RATE_LIMIT - 1):
+            assert light_photo.begin_upload(DEVICE)
+            light_photo.end_upload(DEVICE)
+        r = _upload(photos_on, _jpeg(), msg_id="photo-0000003")
+        assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+
+    def test_at_most_two_kept_per_phone(self, photos_on):
+        from orchestrator import light_photo
+
+        ids = [_upload(photos_on, _jpeg(), msg_id=f"photo-000000{n}").json()["photo_id"] for n in range(3)]
+        assert light_photo.count() == 2
+        assert not light_photo.exists(DEVICE, ids[0]) and light_photo.exists(DEVICE, ids[2])
+
+    def test_logs_carry_no_pixels_or_exif(self, photos_on, caplog):
+        import logging
+
+        from orchestrator.log_config import quiet_url_logging_libs
+
+        with caplog.at_level(logging.DEBUG):
+            photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        ours = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("PIL"))
+        assert SECRET_MAKE not in ours
+        assert photo_id not in ours and photo_id[:8] in ours
+        assert "/9j/" not in ours  # no base64 JPEG
+        # Pillow logs each EXIF tag it reads at DEBUG: the app's logging setup holds it at WARNING.
+        pil = logging.getLogger("PIL")
+        old = pil.level
+        try:
+            quiet_url_logging_libs()
+            assert pil.getEffectiveLevel() == logging.WARNING
+        finally:
+            pil.setLevel(old)
+
+
+class TestPhotoChat:
+    async def test_photo_goes_with_the_words_and_history_keeps_the_marker(self, photos_on):
+        import base64
+
+        from orchestrator import light_photo
+        from orchestrator.vision_handler import extract_images_from_messages
+
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        kept = light_photo._photos[photo_id]["data"]
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("It's a blue square."))
+            status, body = await light_chat.submit(DEVICE, "chat-00000001", "what is this?", photo_id)
+            assert status == 200 and body["reply"] == "It's a blue square."
+            content = json.loads(route.calls.last.request.content)["messages"][-1]["content"]
+            assert content[0] == {"type": "text", "text": "what is this?"}
+            assert content[1]["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(kept).decode()
+            # The chat route's own vision step finds it, as it does the dashboard's.
+            assert len(extract_images_from_messages(json.loads(route.calls.last.request.content)["messages"])) == 1
+            assert light_chat.history(DEVICE)[-2]["content"] == "[Shared a photo] what is this?"
+            assert light_photo.count() == 0  # used once
+            # The next turn carries only the marker, so vision doesn't run on it again.
+            route.mock(return_value=_chat_reply("Sure."))
+            await light_chat.submit(DEVICE, "chat-00000002", "thanks")
+            later = json.loads(route.calls.last.request.content)["messages"]
+            assert not any(isinstance(m["content"], list) for m in later)
+        job = light_chat._jobs[light_chat._by_client_msg[(DEVICE, "chat-00000001")]]
+        assert job["photo"] is None  # not kept on the finished job
+
+    async def test_a_photo_alone_needs_no_words(self, photos_on):
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("A blue square."))
+            r = photos_on.post(
+                "/light/v1/chat", headers=_headers(), json={"client_msg_id": "chat-00000003", "photo_id": photo_id}
+            )
+            assert r.status_code == 200
+            content = json.loads(route.calls.last.request.content)["messages"][-1]["content"]
+        assert [p["type"] for p in content] == ["image_url"]
+        assert light_chat.history(DEVICE)[-2]["content"] == "[Shared a photo]"
+
+    async def test_unknown_used_or_another_phones_photo_is_404(self, photos_on):
+        from orchestrator import light_photo
+
+        theirs = light_photo.store(OTHER_DEVICE, "photo-other01", b"\xff\xd8\xff")
+        before = _photo_count("expired")
+        for n, photo_id in enumerate(("a" * 32, theirs, "../etc/passwd")):
+            status, body = await light_chat.submit(DEVICE, f"chat-expired-{n}", "hi", photo_id)
+            assert status == 404 and body["error"] == "photo_expired"
+        assert _photo_count("expired") == before + 3
+        assert light_photo.exists(OTHER_DEVICE, theirs)  # never handed to this phone
+        status, body = await light_chat.submit(DEVICE, "chat-00000004", "hi", 42)
+        assert status == 400 and body["error"] == "bad_photo_id"
+
+    @pytest.mark.parametrize("refusal", ["rate_limited", "busy"])
+    async def test_a_refused_turn_leaves_the_photo(self, photos_on, monkeypatch, refusal):
+        from orchestrator import light_photo
+
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        if refusal == "rate_limited":
+            monkeypatch.setattr(light_chat, "_rate_limited", lambda device_id: True)
+        else:
+            monkeypatch.setattr(light_chat, "MAX_ACTIVE_TURNS", 0)
+        status, body = await light_chat.submit(DEVICE, "chat-00000005", "what is this?", photo_id)
+        assert status == 429 and body["error"] == refusal
+        assert light_photo.exists(DEVICE, photo_id)
+
+    async def test_a_retry_gets_its_job_back_after_the_photo_was_used(self, photos_on):
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("A blue square."))
+            status, first = await light_chat.submit(DEVICE, "chat-00000007", "what is this?", photo_id)
+            status2, again = await light_chat.submit(DEVICE, "chat-00000007", "what is this?", photo_id)
+        assert status == 200 and status2 == 200
+        assert again["job_id"] == first["job_id"] and again["reply"] == "A blue square."
+
+    async def test_no_answer_puts_the_photo_back(self, photos_on):
+        from orchestrator import light_photo
+
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        uploaded_at = light_photo._photos[photo_id]["created"]
+        with respx.mock:
+            respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("asleep", mode="brain_asleep"))
+            await light_chat.submit(DEVICE, "chat-00000008", "what is this?", photo_id)
+            await _settle()
+        assert light_photo.exists(DEVICE, photo_id)  # the "try again" can name the same photo
+        assert light_photo._photos[photo_id]["created"] == uploaded_at  # the 30 minutes don't restart
+
+    def test_restore_keeps_the_per_phone_limit_and_drops_an_expired_photo(self, photos_on):
+        import time
+
+        from orchestrator import light_photo
+
+        ids = [light_photo.store(DEVICE, f"photo-lim-{n}", b"\xff\xd8\xff") for n in range(2)]
+        light_photo.restore(DEVICE, "d" * 32, b"\xff\xd8\xff", time.monotonic())
+        assert light_photo.count() == 2 and not light_photo.exists(DEVICE, ids[0])
+        light_photo.restore(DEVICE, "e" * 32, b"\xff\xd8\xff", time.monotonic() - light_photo.TTL_SECONDS - 1)
+        assert not light_photo.exists(DEVICE, "e" * 32)
+
+    async def test_a_photo_gone_between_check_and_take_is_404(self, photos_on, monkeypatch):
+        from orchestrator import light_photo
+
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+        monkeypatch.setattr(light_photo, "take", lambda device_id, pid: None)  # expired in between
+        status, body = await light_chat.submit(DEVICE, "chat-00000009", "", photo_id)
+        assert status == 404 and body["error"] == "photo_expired"
+
+    @pytest.mark.parametrize("value,expected", [("flase", False), ("false", False), ("", True)])
+    def test_a_typo_in_the_switch_reads_as_off(self, monkeypatch, value, expected):
+        monkeypatch.setenv("LIGHT_PHOTOS_ENABLED", value)
+        assert Settings().light_photos_enabled is expected
+
+    async def test_wake_and_retry_resends_the_photo(self, photos_on, monkeypatch):
+        photo_id = _upload(photos_on, _jpeg()).json()["photo_id"]
+
+        async def awake(timeout_s):
+            return True
+
+        monkeypatch.setattr(light_chat, "_wait_for_brain", awake)
+        with respx.mock:
+            route = respx.post(f"{SELF}/v1/chat/completions").mock(
+                side_effect=[_chat_reply("asleep", mode="brain_asleep", wake="dispatched"), _chat_reply("A square.")]
+            )
+            await light_chat.submit(DEVICE, "chat-00000006", "what is this?", photo_id)
+            await _settle()
+            assert route.call_count == 2
+            for call in route.calls:
+                assert isinstance(json.loads(call.request.content)["messages"][-1]["content"], list)
+
+
+class TestPhotoVoice:
+    async def test_a_voice_turn_carries_the_photo(self, voice_on, monkeypatch):
+        from orchestrator import light_photo, light_voice
+
+        monkeypatch.setattr(settings, "vision_enabled", True)
+        try:
+            photo_id = light_photo.store(DEVICE, "photo-voice01", _jpeg())
+            with respx.mock:
+                route = respx.post(f"{SELF}/v1/chat/completions").mock(return_value=_chat_reply("That's a lamp."))
+                status, body = light_voice.start_turn(DEVICE, "voice-photo01", _wav(1.0), photo_id=photo_id)
+                assert status == 202
+                await _settle()
+                content = json.loads(route.calls.last.request.content)["messages"][-1]["content"]
+            assert content[0] == {"type": "text", "text": "what's on my calendar today"}
+            assert content[1]["type"] == "image_url"
+            assert light_chat.history(DEVICE)[-2]["content"] == "[Shared a photo] what's on my calendar today"
+        finally:
+            light_photo.reset_for_tests()
+
+    async def test_a_photo_gone_before_thinking_says_so(self, voice_on, monkeypatch):
+        from orchestrator import light_photo, light_voice
+
+        try:
+            photo_id = light_photo.store(DEVICE, "photo-voice03", _jpeg())
+            status, body = light_voice.start_turn(DEVICE, "voice-photo03", _wav(1.0), photo_id=photo_id)
+            assert status == 202 and voice_on["transcribed"] == 0
+            light_photo.reset_for_tests()  # used or expired while the clip was transcribed
+            await _settle()
+            job = light_voice.get_job(DEVICE, body["job_id"])
+            assert job["status"] == "error" and job["error"] == "photo_expired"
+            assert "photo" in job["message"]
+        finally:
+            light_photo.reset_for_tests()
+
+    def test_the_voice_route_checks_the_photo_before_reading_the_clip(self, light_client, voice_on, monkeypatch):
+        monkeypatch.setattr(settings, "vision_enabled", True)
+        r = light_client.post(
+            "/light/v1/voice/turn",
+            content=_wav(1.0),
+            headers={
+                **_headers(),
+                "Content-Type": "audio/wav",
+                "X-Client-Msg-Id": "voice-photo04",
+                "X-Light-Photo": "c" * 32,
+            },
+        )
+        assert r.status_code == 404 and r.json()["error"] == "photo_expired"
+        assert voice_on["transcribed"] == 0
+
+    def test_an_unknown_photo_is_refused_before_the_clip_runs(self, voice_on):
+        from orchestrator import light_voice
+
+        status, body = light_voice.start_turn(DEVICE, "voice-photo02", _wav(1.0), photo_id="b" * 32)
+        assert status == 404 and body["error"] == "photo_expired"
+        assert voice_on["transcribed"] == 0
+
+
+class TestPhotoSizeLimits:
+    @pytest.fixture
+    def size_app(self, light_on, monkeypatch):
+        import orchestrator.orchestrator as orch
+
+        monkeypatch.setattr(settings, "light_photo_max_bytes", 600_000)
+        app = FastAPI()
+        app.add_middleware(orch.RequestSizeLimitMiddleware)
+
+        @app.post("/light/v1/photos")
+        async def photos():
+            return {"ok": True}
+
+        @app.get("/light/v1/photos")
+        async def photos_get():
+            return {"ok": True}
+
+        return TestClient(app)
+
+    def test_the_photo_path_gets_its_own_cap(self, size_app):
+        assert size_app.post("/light/v1/photos", content=b"x" * 500_000).status_code == 200
+        assert size_app.post("/light/v1/photos", content=b"x" * 600_001).status_code == 413
+
+    def test_only_post_on_the_exact_path(self, size_app):
+        r = size_app.request("GET", "/light/v1/photos", content=b"x" * 20_000)
+        assert r.status_code == 413
+        assert size_app.post("/light/v1/photos/", content=b"x" * 20_000).status_code == 413
+
+    def test_a_chunked_photo_is_refused(self, size_app):
+        def body():
+            yield b"\xff\xd8\xff" + b"x" * 1000
+
+        assert size_app.post("/light/v1/photos", content=body()).status_code == 411
+
+    def test_the_setting_is_held_under_the_edge_cap(self, monkeypatch):
+        monkeypatch.setenv("LIGHT_PHOTO_MAX_BYTES", "5000000")
+        assert Settings().light_photo_max_bytes == 1_000_000
+        monkeypatch.setenv("LIGHT_PHOTO_MAX_BYTES", "10")
+        assert Settings().light_photo_max_bytes == 64 * 1024

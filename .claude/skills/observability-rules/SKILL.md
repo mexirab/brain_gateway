@@ -64,7 +64,7 @@ Loki keeps 30 days and the nightly self-audit (F-014) feeds WARNING+ lines to th
 
 **Log instead:** `len()`, ids (`reminder_id`, Google event id, Gmail message id, `quest_id`, task id), categories, counts, dict keys. For unparseable model output, log the parser error + `log_config.content_shape(text)` (content-free: code-fence / think-block / tool-call-block / json-like / text).
 
-**Library loggers:** `log_config.quiet_url_logging_libs()` raises `httpx`/`httpcore` to WARNING globally (their INFO `HTTP Request: GET <url>` lines carry search text), and the payload-logging libraries too (`aioesphomeapi`, `zeroconf`, `anthropic` — which logs whole request bodies at DEBUG — `httpx2`, `httpcore2`); `DropPayloadArgsFilter` drops those libraries' record args. A new dependency that logs URLs or payloads goes on that list.
+**Library loggers:** `log_config.quiet_url_logging_libs()` raises `httpx`/`httpcore` to WARNING globally (their INFO `HTTP Request: GET <url>` lines carry search text), and the payload-logging libraries too (`aioesphomeapi`, `zeroconf`, `anthropic` — which logs whole request bodies at DEBUG — `httpx2`, `httpcore2`, and `PIL`, which logs every EXIF tag — a photo's GPS too — at DEBUG); `DropPayloadArgsFilter` drops those libraries' record args. A new dependency that logs URLs or payloads goes on that list.
 
 **Guard:** `orchestrator/tests/test_no_user_content_in_logs.py` AST-scans every logger call (positional + keyword args, `getLogger()` chains, `self.logger`) and fails on sensitive names/suffixes, sensitive dict keys / `.get()` keys, or any slice. Audited non-personal exceptions (upstream error bodies, config values, tool/instance names) need an inline `# log-safe: <reason>` comment on or directly above the call.
 

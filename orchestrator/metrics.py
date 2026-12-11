@@ -2475,6 +2475,7 @@ for _k in ("turn", "speak"):
         "rate_limited",
         "duplicate",
         "error",
+        "photo_expired",
     ):
         LIGHT_VOICE_TURNS_TOTAL.labels(kind=_k, result=_r)
 # stage: transcribe (incl. a Helios wake) | think (the chat turn) | speak (all TTS segments)
@@ -2625,3 +2626,27 @@ for _t, _results in (
 ):
     for _r in _results:
         LIGHT_MEDIA_SERVED_TOTAL.labels(type=_t, result=_r)
+# Photos sent from a Light Phone (POST /light/v1/photos, light_photo.py).
+# result: ok | duplicate (a retried X-Client-Msg-Id) | too_large (413) | bad_image (not a
+#         JPEG that decodes, or over light_photo.MAX_PIXELS) | bad_content_type | bad_request |
+#         rate_limited | busy (another upload in flight) | interrupted (the uplink dropped) |
+#         feature_off | expired (a chat or voice turn named a photo that is gone)
+LIGHT_PHOTO_UPLOADS_TOTAL = Counter(
+    "bgw_light_photo_uploads_total",
+    "Photos uploaded from a Light Phone, and turns that named one",
+    ["result"],
+)
+for _r in (
+    "ok",
+    "duplicate",
+    "too_large",
+    "bad_image",
+    "bad_content_type",
+    "bad_request",
+    "rate_limited",
+    "busy",
+    "interrupted",
+    "feature_off",
+    "expired",
+):
+    LIGHT_PHOTO_UPLOADS_TOTAL.labels(result=_r)

@@ -225,8 +225,10 @@ def quiet_url_logging_libs() -> None:
 # dumps raw bytes in some ERROR lines ("Invalid protobuf message … data=%s").
 # anthropic (self-investigator on Claude) logs the whole request body — repo
 # files, Loki lines, model output — as "Request options: …" at DEBUG; its
-# transport httpx2/httpcore2 log request URLs at INFO like httpx does.
-_PAYLOAD_LOGGING_LIBS = ("aioesphomeapi", "zeroconf", "anthropic", "httpx2", "httpcore2")
+# transport httpx2/httpcore2 log request URLs at INFO like httpx does. PIL
+# (Pillow) logs every EXIF/TIFF tag it reads at DEBUG — a shared photo's
+# camera, time and GPS (dashboard chat photos, Light Phone photos).
+_PAYLOAD_LOGGING_LIBS = ("aioesphomeapi", "zeroconf", "anthropic", "httpx2", "httpcore2", "PIL")
 
 
 class DropPayloadArgsFilter(logging.Filter):

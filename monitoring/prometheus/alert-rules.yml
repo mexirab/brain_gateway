@@ -636,7 +636,7 @@ groups:
           severity: warning
         annotations:
           summary: "Photo analysis failing on the brain"
-          description: "{{ $value | humanize }} photo analyses failed in the last hour (chat photos, the analyze_image tool, pantry / receipt scans, document name suggestions). Split by status in Grafana (Vision Requests by Status). http_error: `docker logs brain-orchestrator | grep 'VISION] HTTP error'` shows the status; a 500 right after a brain change is the chat template rejecting Jess's kwargs (check `llm_backend.thinking_off_kwargs()` is deployed, `journalctl -u llama-server-primary` on Helios). empty: the brain returned no text (reasoning ate max_tokens, or a broken mmproj)."
+          description: "{{ $value | humanize }} photo analyses failed in the last hour (chat photos from the dashboard and the Light Phone, the analyze_image tool, pantry / receipt scans, document name suggestions). Split by status in Grafana (Vision Requests by Status). http_error: `docker logs brain-orchestrator | grep 'VISION] HTTP error'` shows the status; a 500 right after a brain change is the chat template rejecting Jess's kwargs (check `llm_backend.thinking_off_kwargs()` is deployed, `journalctl -u llama-server-primary` on Helios). empty: the brain returned no text (reasoning ate max_tokens, or a broken mmproj)."
 
       # web_search failures come back to the model as text, so the tool-error
       # counters never see them; bgw_web_search_total{result} is the only

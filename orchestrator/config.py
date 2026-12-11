@@ -647,6 +647,12 @@ class Settings(BaseSettings):
     # (COMFYUI_ENABLED) and plays songs (MUSIC_ENABLED). Files stay on Jupiter;
     # the phone downloads one while it is open and deletes it after.
     light_media_enabled: bool = True
+    # Photos from the phone (light_photo.py): one JPEG from its album, held in RAM
+    # until the next chat or voice turn sends it to Jess (vision; needs
+    # VISION_ENABLED). The body cap is also the edge's exception for POST
+    # /light/v1/photos (deploy/light-edge/Caddyfile: 1 MB).
+    light_photos_enabled: bool = True
+    light_photo_max_bytes: int = 600_000  # 64 KB-1 MB; the phone sends ~150-400 KB
 
     # -- Messages on the Light Phone (Phase 2: messages_store.py, imessage_source.py,
     # jobs_messages.py, routes_light_messages.py; docs/MESSAGES.md) -------------
@@ -1110,6 +1116,8 @@ class Settings(BaseSettings):
             "light_chat_max_chars": (100, 4000),
             "light_voice_max_seconds": (3, 30),
             "light_voice_stt_wait_seconds": (10, 600),
+            # The edge lets at most 1 MB through for POST /light/v1/photos.
+            "light_photo_max_bytes": (64 * 1024, 1_000_000),
         }
         for field, (lo, hi) in clamps.items():
             value = getattr(self, field)
@@ -1309,12 +1317,12 @@ class Settings(BaseSettings):
         except ValueError:
             return -1.0
 
-    @field_validator("light_media_enabled", mode="before")
+    @field_validator("light_media_enabled", "light_photos_enabled", mode="before")
     @classmethod
-    def _light_media_enabled_parse(cls, v):
-        """It decides what goes out through Funnel: a typo
-        (`LIGHT_MEDIA_ENABLED=flase`) reads as off, with an ERROR line, and
-        never stops the orchestrator. Empty = unset = on (the default)."""
+    def _light_switch_parse(cls, v, info):
+        """They decide what crosses Funnel: a typo (`LIGHT_MEDIA_ENABLED=flase`)
+        reads as off, with an ERROR line, and never stops the orchestrator.
+        Empty = unset = on (the default)."""
         if isinstance(v, bool) or v is None:
             return True if v is None else v
         text = str(v).strip().lower()
@@ -1324,7 +1332,7 @@ class Settings(BaseSettings):
             import logging
 
             logging.getLogger(__name__).error(
-                "[CONFIG] LIGHT_MEDIA_ENABLED is not true/false; the phone can't open what Jess made."
+                "[CONFIG] %s is not true/false; that Light Phone feature stays off.", info.field_name.upper()
             )
         return False
 
