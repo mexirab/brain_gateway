@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: Workout tool routes (2026-12-11)
+
+Branch `feat/light-workout`. The phone side (a jess-light "Workout" tool) comes next.
+
+### Why
+Gym sessions live on Jupiter, but the only way to run one was the dashboard in a browser. The Light Phone gets a third single-purpose tool: pick where you are, get today's plan, log each set with a tap, rest, finish. The planner is plain Python, so it works while Helios sleeps.
+
+### Added
+- **`/light/v1/workout`** (`orchestrator/routes_light_workout.py`): `GET` (today's workout trimmed for the phone, or the program's next day and the locations), `POST /start` (plan today's once), `POST /sets/{id}/log` (fill in a planned set, resend-safe), `POST /{id}/end`, `GET /howto` (text steps). Approved device first, then `WORKOUTS_ENABLED`; log and end reach only a workout started in the last 36 h.
+- **`features.workout`** in `POST /light/v1/device`.
+- **`bgw_light_tool_actions_total{tool="workout"}`**, 26 series, pre-created.
+- **`orchestrator/workout_validation.py`**: the number checks the dashboard's set route used, now shared with the phone's.
+- **`workout_manager.generate_today()`**, **`default_location_id()`**, **`exercise_measure()`**.
+
+### Changed
+- **`POST /api/workouts/generate`** plans through `generate_today`, which locks the "today's plan exists?" check: two taps at once (two tabs, or the dashboard and the phone) planned twice before. `location_id` is parsed with `opt_id`, so `true`, `1.9` and ids SQLite can't bind answer 400 (before: location 1, or a 500).
+
+### Upgrade
+CI deploys the orchestrator. No `.env` change: the routes follow `WORKOUTS_ENABLED`.
+
+---
+
 ## [Unreleased] — Light Phone: Shopping works offline (2026-12-11)
 
 Docs only: the change is phone-side, Shopping 1.1.0 (jess-light 1ca8791, tested on the phone). No server change and no upgrade step on Jupiter.

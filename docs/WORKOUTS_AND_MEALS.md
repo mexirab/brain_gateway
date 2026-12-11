@@ -126,7 +126,9 @@ Logic unchanged. The pool now includes the new kettlebell/bodyweight exercises.
 
 Full-body is the floor; the split is a reward for consistency.
 
-Idempotent for both paths: calling `generate_workout` (or `POST /api/workouts/generate`) when today's plan exists returns it instead of creating a duplicate (`already_exists: true`; `location_mismatch: true` if the dashboard picked a different location than today's plan uses — delete today's workout to re-plan).
+`POST /api/workouts/generate` and the Light Phone's `POST /light/v1/workout/start` plan once a day: when today's plan exists they return it instead of creating a duplicate (`already_exists: true`; on the dashboard, `location_mismatch: true` if it picked a different location than today's plan uses — delete today's workout to re-plan). Both go through `workout_manager.generate_today`, which holds a lock around the check, so two taps at once can't both plan. The `generate_workout` chat tool calls the planner directly and always plans.
+
+On the Light Phone, the Workout tool runs today's session one set at a time (`docs/LIGHT_PHONE.md` → Tools).
 
 ### Workout locations
 
