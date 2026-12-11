@@ -15934,7 +15934,7 @@
       "description": "Seconds since the last successful Actual Budget sync (every ACTUAL_SYNC_INTERVAL, default 30 min). 'No data' means no success since the orchestrator last started, or the sync is not configured \u2014 check Budget Sync Outcomes and GET /api/finance/sync/status (last_error). Refused syncs (mass-delete guard) also make it climb.",
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 449
       },
@@ -16017,11 +16017,11 @@
           "sort": "desc"
         }
       },
-      "description": "ok | error | busy | refused per hour. 'busy' = a manual sync or the settings page overlapped a running one (harmless); sustained 'error' with no 'ok' triggers BudgetSyncFailing. 'refused' = the snapshot would have mass-deleted synced rows, so nothing was applied (see Degraded).",
+      "description": "ok | error | busy | refused per hour. 'busy' = a manual sync, the settings page or a Light Phone purchase being written overlapped a running Actual operation (harmless); sustained 'error' with no 'ok' triggers BudgetSyncFailing. 'refused' = the snapshot would have mass-deleted synced rows, so nothing was applied (see Degraded).",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 449
       },
       "id": 210
@@ -16106,11 +16106,97 @@
       "description": "Syncs that counted as ok but carried bad data, or were refused. month_stats_failed = this month's budget figures could not be evaluated (category figures 0, health bar not refreshed); fun_money_missing = ACTUAL_FUN_MONEY_CATEGORY matched nothing; mass_delete = refused, the Quest Board is frozen at the last good sync. Persisting 2h+ triggers BudgetSyncDegraded (on the bgw_budget_sync_degraded_state gauge).",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 449
       },
       "id": 211
+    },
+    {
+      "type": "timeseries",
+      "title": "Actual Writes (6h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_actual_writes_total[6h])) > 0",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Purchases the Light Phone's Budget tool wrote to Actual (actual_writer.py; off unless ACTUAL_WRITE_ENABLED). ok; duplicate = that purchase was already written (a resend: nothing sent); refused = Actual said no (closed/unknown account or category); busy / timeout / error = not written, the phone keeps it and tries again. Two failures and no ok in 6h = ActualWritesFailing. A duplicate with no failure before it = the app reused an id. No data = no writes in the window.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 449
+      },
+      "id": 212
     },
     {
       "type": "logs",
@@ -16126,7 +16212,7 @@
             "uid": "P8E80F9AEF21F6940"
           },
           "editorMode": "code",
-          "expr": "{container=\"brain-orchestrator\"} |= \"[ACTUAL]\"",
+          "expr": "{container=\"brain-orchestrator\"} |~ \"\\\\[ACTUAL\\\\]|\\\\[LIGHT\\\\] Budget\"",
           "queryType": "range",
           "refId": "A"
         }
@@ -16151,7 +16237,7 @@
         "x": 0,
         "y": 457
       },
-      "id": 212
+      "id": 213
     },
     {
       "type": "row",
@@ -16164,7 +16250,7 @@
         "x": 0,
         "y": 465
       },
-      "id": 213
+      "id": 214
     },
     {
       "type": "timeseries",
@@ -16250,7 +16336,7 @@
         "x": 0,
         "y": 466
       },
-      "id": 214
+      "id": 215
     },
     {
       "type": "timeseries",
@@ -16360,7 +16446,7 @@
         "x": 4,
         "y": 466
       },
-      "id": 215
+      "id": 216
     },
     {
       "type": "timeseries",
@@ -16458,7 +16544,7 @@
         "x": 8,
         "y": 466
       },
-      "id": 216
+      "id": 217
     },
     {
       "type": "logs",
@@ -16499,7 +16585,7 @@
         "x": 12,
         "y": 466
       },
-      "id": 217
+      "id": 218
     },
     {
       "type": "timeseries",
@@ -16585,7 +16671,7 @@
         "x": 16,
         "y": 466
       },
-      "id": 218
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -16671,7 +16757,7 @@
         "x": 20,
         "y": 466
       },
-      "id": 219
+      "id": 220
     },
     {
       "type": "timeseries",
@@ -16769,7 +16855,7 @@
         "x": 0,
         "y": 474
       },
-      "id": 220
+      "id": 221
     },
     {
       "type": "timeseries",
@@ -16879,7 +16965,7 @@
         "x": 8,
         "y": 474
       },
-      "id": 221
+      "id": 222
     },
     {
       "type": "stat",
@@ -16951,7 +17037,7 @@
         "x": 16,
         "y": 474
       },
-      "id": 222
+      "id": 223
     },
     {
       "type": "row",
@@ -16964,7 +17050,7 @@
         "x": 0,
         "y": 482
       },
-      "id": 223
+      "id": 224
     },
     {
       "type": "stat",
@@ -17027,7 +17113,7 @@
         "x": 0,
         "y": 483
       },
-      "id": 224
+      "id": 225
     },
     {
       "type": "timeseries",
@@ -17113,7 +17199,7 @@
         "x": 8,
         "y": 483
       },
-      "id": 225
+      "id": 226
     },
     {
       "type": "stat",
@@ -17176,7 +17262,7 @@
         "x": 16,
         "y": 483
       },
-      "id": 226
+      "id": 227
     },
     {
       "type": "timeseries",
@@ -17266,7 +17352,7 @@
         "x": 0,
         "y": 491
       },
-      "id": 227
+      "id": 228
     },
     {
       "type": "stat",
@@ -17334,7 +17420,7 @@
         "x": 6,
         "y": 491
       },
-      "id": 228
+      "id": 229
     },
     {
       "type": "stat",
@@ -17402,7 +17488,7 @@
         "x": 12,
         "y": 491
       },
-      "id": 229
+      "id": 230
     },
     {
       "type": "stat",
@@ -17470,7 +17556,7 @@
         "x": 18,
         "y": 491
       },
-      "id": 230
+      "id": 231
     },
     {
       "type": "stat",
@@ -17538,7 +17624,7 @@
         "x": 0,
         "y": 499
       },
-      "id": 231
+      "id": 232
     },
     {
       "type": "timeseries",
@@ -17624,7 +17710,7 @@
         "x": 8,
         "y": 499
       },
-      "id": 232
+      "id": 233
     },
     {
       "type": "timeseries",
@@ -17734,7 +17820,7 @@
         "x": 16,
         "y": 499
       },
-      "id": 233
+      "id": 234
     },
     {
       "type": "stat",
@@ -17798,7 +17884,7 @@
         "x": 0,
         "y": 507
       },
-      "id": 234
+      "id": 235
     },
     {
       "type": "stat",
@@ -17870,7 +17956,7 @@
         "x": 6,
         "y": 507
       },
-      "id": 235
+      "id": 236
     },
     {
       "type": "timeseries",
@@ -17956,7 +18042,7 @@
         "x": 12,
         "y": 507
       },
-      "id": 236
+      "id": 237
     },
     {
       "type": "timeseries",
@@ -18042,7 +18128,7 @@
         "x": 18,
         "y": 507
       },
-      "id": 237
+      "id": 238
     },
     {
       "type": "row",
@@ -18055,7 +18141,7 @@
         "x": 0,
         "y": 515
       },
-      "id": 238
+      "id": 239
     },
     {
       "type": "stat",
@@ -18119,7 +18205,7 @@
         "x": 0,
         "y": 516
       },
-      "id": 239
+      "id": 240
     },
     {
       "type": "stat",
@@ -18193,7 +18279,7 @@
         "x": 4,
         "y": 516
       },
-      "id": 240
+      "id": 241
     },
     {
       "type": "stat",
@@ -18271,7 +18357,7 @@
         "x": 8,
         "y": 516
       },
-      "id": 241
+      "id": 242
     },
     {
       "type": "stat",
@@ -18353,7 +18439,7 @@
         "x": 12,
         "y": 516
       },
-      "id": 242
+      "id": 243
     },
     {
       "type": "timeseries",
@@ -18439,7 +18525,7 @@
         "x": 16,
         "y": 516
       },
-      "id": 243
+      "id": 244
     },
     {
       "type": "row",
@@ -18452,7 +18538,7 @@
         "x": 0,
         "y": 522
       },
-      "id": 244
+      "id": 245
     },
     {
       "type": "logs",
@@ -18493,7 +18579,7 @@
         "x": 0,
         "y": 523
       },
-      "id": 245
+      "id": 246
     },
     {
       "type": "logs",
@@ -18534,7 +18620,7 @@
         "x": 12,
         "y": 523
       },
-      "id": 246
+      "id": 247
     }
   ]
 }

@@ -1081,6 +1081,22 @@ groups:
         annotations:
           summary: "Actual Budget sync has not succeeded in 6h"
           description: "Every budget_sync attempt in the last 6h failed. Check `docker logs brain-orchestrator | grep '\\[ACTUAL\\]'`, GET /api/finance/sync/status (last_error), that the actual-budget container (:5006) is up, and that its version is compatible with the pinned actualpy. A last_error saying \"cannot confine actualpy's SQLite connections\" means the installed actualpy changed how it opens SQLite: re-check the hook in orchestrator/actual_client.py (_confine_actualpy) against it and run tests/test_actual_sqlite_confinement.py — never bypass it."
+      - alert: ActualWritesFailing
+        # The Light Phone's Budget tool adds purchases through actual_writer.py, the
+        # one write path into Actual. Reads can work while writes fail (a commit the
+        # server rejects, an actualpy bump that changed the insert helper, the
+        # sandbox check, timeouts), so BudgetSyncFailing / ActualDown can't see it,
+        # while purchases pile up in the phone's outbox (it drops one after 31 days).
+        # Two failures and no success in 6h; a single blip doesn't notify. Silent
+        # while writes are off (no attempts). Quiet receiver.
+        # Only ok proves Actual took a write: a duplicate is answered from Jupiter's record.
+        expr: (sum(increase(bgw_actual_writes_total{result=~"error|busy|timeout"}[6h])) >= 2) unless (sum(increase(bgw_actual_writes_total{result="ok"}[6h])) > 0)
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Light Phone purchases can't be written to Actual"
+          description: "At least two Budget-tool writes failed in the last 6h and none worked. Purchases wait on the phone. Check `docker logs brain-orchestrator 2>&1 | grep '\\[LIGHT\\] Budget add'` for the exception type: ActualSandboxError = actualpy changed how it opens SQLite (re-check _confine_actualpy, run tests/test_actual_writer.py and tests/test_actual_sqlite_confinement.py, never bypass it); a connect/read error = see ActualDown; ActualNoSyncGroup = the budget file isn't server-synced; 'timed out' lines = Actual answers too slowly (each write downloads the budget); 'Actual busy' = a sync or another write held Actual. Switch writes off with ACTUAL_WRITE_ENABLED=false + force-recreate (purchases keep waiting). docs/BACKUP.md → Actual Budget → The one write path."
       - alert: BudgetHistoryRefreshFailing
         # The Actual sync itself succeeded but rewriting query_budget's
         # "actual" dataset failed every time for 6h, so Jess answers budget

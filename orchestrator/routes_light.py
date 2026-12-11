@@ -192,11 +192,15 @@ async def register_device(request: Request):
         body.get("name", ""),
         body.get("app_version", ""),
         body.get("push_endpoint"),
+        body.get("tool"),
     )
     if outcome["error"]:
-        status = {"not_registered": 409, "too_many_pending": 429, "pairing_rate_limited": 429}.get(
-            outcome["error"], 400
-        )
+        status = {
+            "not_registered": 409,
+            "tool_mismatch": 409,
+            "too_many_pending": 429,
+            "pairing_rate_limited": 429,
+        }.get(outcome["error"], 400)
         return _err(outcome["error"], status)
     device = outcome["device"]
     await _pairing_notice(device_id, outcome)
@@ -226,6 +230,8 @@ async def register_device(request: Request):
             "media": light_media.enabled(),
             # Send Jess a photo from the phone's album (light_photo; needs vision).
             "photos": light_photo.enabled(),
+            # The Budget app (routes_light_budget): view, and add a purchase.
+            **_budget_features(),
             # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
             "workout": bool(settings.workouts_enabled),
             # The Pantry tool's kitchen stock (routes_light_pantry), while Pantry is on.
@@ -235,6 +241,12 @@ async def register_device(request: Request):
     if outcome["push_error"]:
         answer["push_error"] = outcome["push_error"]
     return JSONResponse(answer)
+
+
+def _budget_features() -> Dict[str, bool]:
+    from orchestrator import routes_light_budget
+
+    return routes_light_budget.features()
 
 
 def _messaging_on() -> bool:
@@ -314,9 +326,10 @@ async def _pairing_notice(device_id: str, outcome: Dict[str, Any]) -> None:
     _last_pairing_card = time.monotonic()
     # log-safe: random device id prefix, not user content
     logger.warning("[LIGHT] New device %s is waiting for approval (no pairing window open)", device_id[:8])
+    tool = (outcome.get("device") or {}).get("tool") or "unknown"
     await inbox.post_message(
         "light_pairing",
-        f"A Light Phone (device {device_id[:8]}) asked to pair while no pairing window was open. "
+        f"A Light Phone app ({tool}, device {device_id[:8]}) asked to pair while no pairing window was open. "
         f"If it was you, run on the server: python3 scripts/light_pair.py --approve {device_id[:8]}. "
         "If it wasn't, rotate LIGHT_TOKEN (docs/LIGHT_PHONE.md).",
     )

@@ -65,6 +65,20 @@ REACHABLE_HOURS = 2
 _SEND_TIMEOUT_SECONDS = 10
 _NAME_RE = re.compile(r"^[\w .'-]{0,40}\Z")
 _VERSION_RE = re.compile(r"^[0-9A-Za-z.+_-]{0,20}\Z")
+# Which Light app a pairing is. Recorded on the device's first registration and
+# never changed afterwards, so a leaked pairing of one app can't re-register as
+# another; routes that only one app may call (budget) check it with device_tool().
+# '' = an app from before the field (Jess ≤ 1.4, Shopping ≤ 1.1).
+TOOLS = frozenset({"jess", "shopping", "pantry", "workout", "budget"})
+# Tools a pairing window never approves: such a device always waits for an explicit
+# approve (light_pair.py --approve), whether it registers inside a window or not. Anyone
+# with LIGHT_TOKEN (every pairing's QR holds it) could otherwise register one the moment
+# the owner opens a window to pair something else, or park one for it.
+LOCKED_TOOLS = frozenset({"budget"})
+# A tool_mismatch WARNING at most once per device per this many seconds (a leaked
+# pairing can re-register at the per-phone rate limit).
+_MISMATCH_LOG_EVERY_S = 600
+_mismatch_logged: Dict[str, float] = {}
 
 _last_sent: Dict[str, float] = {}
 _trailing: set[str] = set()
@@ -154,7 +168,9 @@ def _new_device_budget_ok(now: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: Any) -> Dict[str, Any]:
+def register_device(
+    device_id: str, name: Any, app_version: Any, push_endpoint: Any, tool: Any = None
+) -> Dict[str, Any]:
     """Create or update a paired phone.
 
     Returns ``{"device": row|None, "error": code|None, "push_error": code|None,
@@ -165,6 +181,12 @@ def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: 
     Limits (errors): ``too_many_devices`` (MAX_DEVICES rows),
     ``too_many_pending`` (MAX_PENDING unapproved rows),
     ``pairing_rate_limited`` (NEW_DEVICES_PER_HOUR new ids).
+
+    ``tool`` (one of TOOLS, or None / "" from an older app) is stored only
+    when the row is created. A known device that declares a different tool
+    than the one stored is refused (``tool_mismatch``); one stored as ""
+    stays "" whatever it declares later (re-pair to give it a tool), so an
+    old pairing can't take on a tool-locked role.
     """
     name = name if isinstance(name, str) else ""
     app_version = app_version if isinstance(app_version, str) else ""
@@ -172,6 +194,10 @@ def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: 
         return _refused("bad_name")
     if not _VERSION_RE.fullmatch(app_version):
         return _refused("bad_app_version")
+    if tool in (None, ""):
+        tool = ""
+    elif not isinstance(tool, str) or tool not in TOOLS:
+        return _refused("bad_tool")
     push_error = None
     if push_endpoint in (None, ""):
         endpoint, state = None, "none"
@@ -184,7 +210,15 @@ def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: 
     # One registration at a time: the pairing slot and the device caps are
     # check-then-write, and registrations run in worker threads.
     with _register_lock, get_db() as conn:
-        row = conn.execute("SELECT approved FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+        row = conn.execute("SELECT approved, tool FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+        if row is not None and row["tool"] and tool and tool != row["tool"]:
+            if mono - _mismatch_logged.get(device_id, -_MISMATCH_LOG_EVERY_S) >= _MISMATCH_LOG_EVERY_S:
+                _mismatch_logged[device_id] = mono
+                # log-safe: random device id prefix and two names from the TOOLS allow-list
+                logger.warning(
+                    "[LIGHT] Device %s refused: registered as %s, declared %s", device_id[:8], row["tool"], tool
+                )
+            return _refused("tool_mismatch")
         if row is None:
             count = conn.execute("SELECT COUNT(*) FROM light_devices").fetchone()[0]
             if count >= MAX_DEVICES:
@@ -196,26 +230,39 @@ def register_device(device_id: str, name: Any, app_version: Any, push_endpoint: 
             if not _new_device_budget_ok(mono):
                 return _refused("pairing_rate_limited")
         # A new id, or one still pending from an earlier try, is approved
-        # by an open window (and closes it).
-        took_slot = (row is None or not row["approved"]) and _take_pairing_slot()
+        # by an open window (and closes it); a LOCKED_TOOLS app never is.
+        if row is None:
+            can_take = tool not in LOCKED_TOOLS
+        else:
+            can_take = not row["approved"] and row["tool"] not in LOCKED_TOOLS
+        took_slot = can_take and _take_pairing_slot()
         approved = 1 if took_slot or (row is not None and row["approved"]) else 0
         new_pending = row is None and not approved
         suspicious = new_pending and mono < _window_used_until
         try:
-            # A new endpoint starts with no push history: the old one's
-            # 'gone' / 'timeout' doesn't count against it.
-            conn.execute(
-                "INSERT INTO light_devices (id, name, app_version, approved, push_endpoint, push_state,"
-                " created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET"
-                " name = excluded.name, app_version = excluded.app_version, approved = excluded.approved,"
-                " last_push_result = CASE WHEN light_devices.push_endpoint IS excluded.push_endpoint"
-                " THEN light_devices.last_push_result END,"
-                " last_push_at = CASE WHEN light_devices.push_endpoint IS excluded.push_endpoint"
-                " THEN light_devices.last_push_at END,"
-                " push_endpoint = excluded.push_endpoint, push_state = excluded.push_state,"
-                " last_seen_at = excluded.last_seen_at",
-                (device_id, name, app_version, approved, endpoint, state, now, now),
-            )
+            if row is None:
+                # The only place a row (and its tool) is created.
+                conn.execute(
+                    "INSERT INTO light_devices (id, name, app_version, approved, push_endpoint, push_state,"
+                    " created_at, last_seen_at, tool) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (device_id, name, app_version, approved, endpoint, state, now, now, tool),
+                )
+            else:
+                # An existing row is updated in place, never re-created: if it was removed
+                # meanwhile, nothing changes (and it can't come back approved with a new tool).
+                # A new endpoint starts with no push history: the old one's 'gone' / 'timeout'
+                # doesn't count against it. SET reads the row's old values.
+                changed = conn.execute(
+                    "UPDATE light_devices SET name = ?, app_version = ?, approved = ?,"
+                    " last_push_result = CASE WHEN push_endpoint IS ? THEN last_push_result END,"
+                    " last_push_at = CASE WHEN push_endpoint IS ? THEN last_push_at END,"
+                    " push_endpoint = ?, push_state = ?, last_seen_at = ? WHERE id = ?",
+                    (name, app_version, approved, endpoint, endpoint, endpoint, state, now, device_id),
+                ).rowcount
+                if not changed:
+                    if took_slot:
+                        open_pairing()
+                    return _refused("not_registered")
         except Exception:
             if took_slot:
                 open_pairing()  # the window wasn't used: give it back
@@ -250,6 +297,13 @@ def get_device(device_id: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def device_tool(device_id: str) -> str:
+    """The app this pairing was registered as ("" = unknown / older app / no such device)."""
+    with get_db() as conn:
+        row = conn.execute("SELECT tool FROM light_devices WHERE id = ?", (device_id,)).fetchone()
+    return (row["tool"] or "") if row else ""
+
+
 def touch(device_id: str) -> Optional[str]:
     """Stamp last_seen_at. Returns None (not paired), "pending" or "approved".
 
@@ -268,15 +322,19 @@ def touch(device_id: str) -> Optional[str]:
     return "pending"
 
 
+# approve / clear-push / delete take _register_lock too: a registration reads a row and
+# then updates it, and a removal in between must not be undone by it.
+
+
 def approve_device(device_id: str) -> bool:
-    with get_db() as conn:
+    with _register_lock, get_db() as conn:
         changed = conn.execute("UPDATE light_devices SET approved = 1 WHERE id = ?", (device_id,)).rowcount > 0
     _refresh_gauges()
     return changed
 
 
 def clear_push(device_id: str) -> bool:
-    with get_db() as conn:
+    with _register_lock, get_db() as conn:
         changed = (
             conn.execute(
                 "UPDATE light_devices SET push_endpoint = NULL, push_state = 'none' WHERE id = ?", (device_id,)
@@ -288,7 +346,7 @@ def clear_push(device_id: str) -> bool:
 
 
 def delete_device(device_id: str) -> bool:
-    with get_db() as conn:
+    with _register_lock, get_db() as conn:
         deleted = conn.execute("DELETE FROM light_devices WHERE id = ?", (device_id,)).rowcount > 0
     _refresh_gauges()
     return deleted
@@ -505,5 +563,6 @@ def reset_for_tests() -> None:
     _last_sent.clear()
     _trailing.clear()
     _new_device_times.clear()
+    _mismatch_logged.clear()
     _pairing_until = 0.0
     _window_used_until = 0.0

@@ -2512,10 +2512,11 @@ def build() -> dict:
     panels.extend(row)
 
     # -------------------------------------------------------- Budget Sync
-    # Actual Budget read-only sync (replaced YNAB 2026-10). The
+    # Actual Budget sync (read-only, replaced YNAB 2026-10) and the one write
+    # path (actual_writer.py, the Light Phone's Budget tool). The
     # BudgetSyncFailing alert (quiet Pushover) is counter-based so it also
-    # fires for a sync that has never succeeded since a restart; these panels
-    # are the forensic view.
+    # fires for a sync that has never succeeded since a restart;
+    # ActualWritesFailing watches the writes. These panels are the forensic view.
     r, y = row_divider("Budget Sync (Actual)", y)
     panels.append(r)
 
@@ -2535,8 +2536,9 @@ def build() -> dict:
             "Budget Sync Outcomes (/h)",
             [("sum by (result) (increase(bgw_budget_sync_total[1h]))", "{{result}}")],
             unit="none",
-            description="ok | error | busy | refused per hour. 'busy' = a manual sync or the "
-            "settings page overlapped a running one (harmless); sustained 'error' "
+            description="ok | error | busy | refused per hour. 'busy' = a manual sync, the "
+            "settings page or a Light Phone purchase being written overlapped a running "
+            "Actual operation (harmless); sustained 'error' "
             "with no 'ok' triggers BudgetSyncFailing. 'refused' = the snapshot would "
             "have mass-deleted synced rows, so nothing was applied (see Degraded).",
         ),
@@ -2551,11 +2553,24 @@ def build() -> dict:
             "Quest Board is frozen at the last good sync. Persisting 2h+ triggers "
             "BudgetSyncDegraded (on the bgw_budget_sync_degraded_state gauge).",
         ),
+        timeseries(
+            "Actual Writes (6h)",
+            [("sum by (result) (increase(bgw_actual_writes_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="Purchases the Light Phone's Budget tool wrote to Actual "
+            "(actual_writer.py; off unless ACTUAL_WRITE_ENABLED). ok; duplicate = that "
+            "purchase was already written (a resend: nothing sent); refused = Actual said no "
+            "(closed/unknown account or category); busy / timeout / error = not written, the "
+            "phone keeps it and tries again. Two failures and no ok in 6h = "
+            "ActualWritesFailing. A duplicate with no failure before it = the app reused an id. "
+            "No data = no writes in the window.",
+        ),
     ]
-    row, y = grid_row(budget_row, y, heights=[8, 8, 8])
+    row, y = grid_row(budget_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
     row, y = grid_row(
-        [logs("Budget Sync Logs", '{container="brain-orchestrator"} |= "[ACTUAL]"')],
+        [logs("Budget Sync Logs", '{container="brain-orchestrator"} |~ "\\\\[ACTUAL\\\\]|\\\\[LIGHT\\\\] Budget"')],
         y,
         heights=[8],
     )

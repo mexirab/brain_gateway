@@ -10,7 +10,11 @@ Financial Quest Board needs into plain dataclasses, and throws the local copy
 away. Callers run it via ``asyncio.to_thread`` (see ``fetch_snapshot_async``).
 
 Strictly READ-ONLY: this module never calls ``Actual.commit()`` or any
-``create_*`` helper, so nothing it does can change the user's budget.
+``create_*`` helper, so nothing it does can change the user's budget. The one
+write path is ``actual_writer.py`` (the Light Phone's Budget tool, off unless
+ACTUAL_WRITE_ENABLED); it reuses this module's ``_confine_actualpy``, temp-dir
+prefix and single worker (``run_exclusive``), so a write and a sync never run
+at once.
 (Verified against actualpy 0.22.4: ``download_budget`` only pulls; the
 context manager's ``__exit__`` only closes the session/engine.)
 
@@ -57,6 +61,7 @@ Configuration (all via ``orchestrator.config.settings``):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as _dt
 import dis
 import glob
@@ -84,6 +89,9 @@ logger = logging.getLogger(__name__)
 # Hard ceiling on one sync (login + budget download + queries). The budget file
 # is downloaded in full each time; a few MB on the LAN takes ~1-3 s.
 SNAPSHOT_TIMEOUT_SECONDS = 120
+# A sync that meets another Actual operation (a Light Phone write, ~1-4 s) waits this
+# long for it before giving up as busy.
+SYNC_WAIT_SECONDS = 10
 # Per-request httpx timeouts inside actualpy (several requests per sync).
 _HTTP_TIMEOUT = (5.0, 30.0)  # (connect, read/write/pool)
 
@@ -111,9 +119,10 @@ class ActualSandboxError(RuntimeError):
     """
 
 
-# The worker thread of the most recent fetch. asyncio.wait_for cannot stop a
-# thread, so after a timeout the download may still be running; refusing to
-# start another until it finishes keeps "one download at a time" true.
+# The worker thread of the most recent Actual operation (a sync download or a
+# write, see run_exclusive). asyncio.wait_for cannot stop a thread, so after a
+# timeout it may still be running; waiting for it (or refusing) keeps "one
+# Actual operation at a time" true.
 _inflight: asyncio.Future | None = None
 
 
@@ -128,6 +137,9 @@ class ActualTransaction:
     category: str
     category_group: str
     notes: str
+    account: str = ""  # the account's name (the Light Phone's recent list shows it)
+    category_id: str = ""  # ids too: the phone suggests a payee's last category by id
+    account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -140,6 +152,19 @@ class ActualCategory:
     budgeted: Decimal = Decimal(0)
     spent: Decimal = Decimal(0)  # positive = money spent
     balance: Decimal = Decimal(0)  # accumulated, incl. rollover
+    id: str = ""  # Actual's category id (what actual_writer takes, never a name)
+
+
+@dataclass(frozen=True)
+class ActualAccount:
+    """One account (not deleted), with its current balance: every non-deleted
+    transaction in it, as Actual's account list shows it."""
+
+    id: str
+    name: str
+    offbudget: bool
+    closed: bool
+    balance: Decimal = Decimal(0)
 
 
 @dataclass
@@ -152,6 +177,7 @@ class ActualSnapshot:
     history_start: str = ""
     transactions: list[ActualTransaction] = field(default_factory=list)
     categories: list[ActualCategory] = field(default_factory=list)
+    accounts: list[ActualAccount] = field(default_factory=list)
     # Balance of the fun-money category this month as the Actual UI shows it
     # (None when the category was not found, or this month's figures could
     # not be evaluated — see month_stats_error).
@@ -412,6 +438,7 @@ def fetch_snapshot(today: _dt.date | None = None) -> ActualSnapshot:
                     budgeted=budgeted,
                     spent=spent,
                     balance=balance,
+                    id=str(getattr(cat, "id", "") or ""),
                 )
             )
             # Substring, case-insensitive: Actual users often prefix
@@ -434,6 +461,16 @@ def fetch_snapshot(today: _dt.date | None = None) -> ActualSnapshot:
         elif fun_name and snap.fun_money_balance is None:
             snap.degraded.append("fun_money_missing")
 
+        # Accounts are display data for the Light Phone's Budget tool: a budget
+        # actualpy can't list them from must not fail the Quest Board sync.
+        try:
+            snap.accounts = _accounts(s)
+        except Exception as e:  # noqa: BLE001 — never fail the Quest Board sync over it
+            logger.warning("[ACTUAL] Could not list accounts: %s — the Budget tool keeps the last list", safe_error(e))
+            # The phone can't add a purchase without accounts: count it where the Budget tool is on.
+            if settings.light_budget_enabled:
+                snap.degraded.append("accounts_failed")
+
         # Spendable lines in the history window: on-budget accounts, no transfers.
         # get_transactions() returns split legs individually (each carries
         # its own category) and single transactions as-is; parents of
@@ -454,10 +491,38 @@ def fetch_snapshot(today: _dt.date | None = None) -> ActualSnapshot:
                     category=_name(cat),
                     category_group=_name(getattr(cat, "group", None)) if cat is not None else "",
                     notes=(getattr(t, "notes", None) or "").strip(),
+                    account=_name(getattr(t, "account", None)),
+                    category_id=str(getattr(t, "category_id", None) or ""),
+                    account_id=str(getattr(t, "acct", None) or ""),
                 )
             )
 
     return snap
+
+
+def _accounts(session: Any) -> list[ActualAccount]:
+    """Every account that isn't deleted, with its balance: one grouped sum rather
+    than get_accounts(), which eager-loads every transaction of every account."""
+    from actual.database import Accounts, Transactions
+    from sqlmodel import func, select
+
+    sums = dict(
+        session.exec(
+            select(Transactions.acct, func.sum(Transactions.amount))
+            .where(Transactions.is_parent == 0, Transactions.tombstone == 0)
+            .group_by(Transactions.acct)
+        ).all()
+    )
+    return [
+        ActualAccount(
+            id=str(acct.id),
+            name=_name(acct),
+            offbudget=bool(getattr(acct, "offbudget", 0)),
+            closed=bool(getattr(acct, "closed", 0)),
+            balance=Decimal(int(sums.get(acct.id) or 0)) / 100,
+        )
+        for acct in session.exec(select(Accounts).where(Accounts.tombstone == 0).order_by(Accounts.sort_order)).all()
+    ]
 
 
 def _month_category_stats(session: Any, today: _dt.date) -> dict[str, tuple[Decimal, Decimal, Decimal]]:
@@ -496,19 +561,46 @@ def _balance_of(bc: Any) -> Decimal:
     return Decimal(getattr(bc, "balance", None) or 0)
 
 
+async def run_exclusive(fn: Callable[[], Any], *, deadline: float, wait_until: float | None = None) -> Any:
+    """Run ``fn`` on the single Actual worker, one Actual operation at a time.
+
+    The read sync (``fetch_snapshot_async``) and the one writer
+    (``actual_writer``) both go through here. An operation still running (it
+    may have outlived its caller's timeout) is waited for until ``wait_until``
+    (loop time; None = don't wait), else ``ActualSyncBusy``. ``fn`` must then
+    finish by ``deadline`` (loop time), else ``asyncio.TimeoutError`` while
+    its thread keeps running (``_inflight`` tracks it, so the next caller waits
+    or is refused, never runs alongside).
+    """
+    global _inflight
+    loop = asyncio.get_running_loop()
+    while _inflight is not None and not _inflight.done():
+        remaining = (wait_until if wait_until is not None else 0) - loop.time()
+        if remaining <= 0:
+            raise ActualSyncBusy("an Actual Budget operation (download or write) is still running")
+        # Its own failure is its own caller's business; a timeout re-checks the clock.
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(_inflight), timeout=remaining)
+    fut = loop.run_in_executor(_EXECUTOR, fn)
+    _inflight = fut
+    return await asyncio.wait_for(asyncio.shield(fut), timeout=max(0.0, deadline - loop.time()))
+
+
 async def fetch_snapshot_async(today: _dt.date | None = None) -> ActualSnapshot:
     """``fetch_snapshot`` off the event loop, with a hard timeout.
 
-    Raises ``ActualSyncBusy`` if a previous download outlived its timeout and
-    is still running, and ``asyncio.TimeoutError`` after
-    SNAPSHOT_TIMEOUT_SECONDS (the thread keeps running; see ``_inflight``).
+    Raises ``ActualSyncBusy`` if another Actual operation (a download that
+    outlived its timeout, or a write) is still running, and
+    ``asyncio.TimeoutError`` after SNAPSHOT_TIMEOUT_SECONDS (the thread keeps
+    running; see ``_inflight``).
     """
-    global _inflight
-    if _inflight is not None and not _inflight.done():
-        raise ActualSyncBusy("previous Actual Budget download is still running")
-    fut = asyncio.get_running_loop().run_in_executor(_EXECUTOR, fetch_snapshot, today)
-    _inflight = fut
-    return await asyncio.wait_for(asyncio.shield(fut), timeout=SNAPSHOT_TIMEOUT_SECONDS)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    return await run_exclusive(
+        lambda: fetch_snapshot(today),
+        deadline=start + SYNC_WAIT_SECONDS + SNAPSHOT_TIMEOUT_SECONDS,
+        wait_until=start + SYNC_WAIT_SECONDS,
+    )
 
 
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
