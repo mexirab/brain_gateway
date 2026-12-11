@@ -232,6 +232,8 @@ async def register_device(request: Request):
             "photos": light_photo.enabled(),
             # The Budget app (routes_light_budget): view, and add a purchase.
             **_budget_features(),
+            # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
+            "workout": bool(settings.workouts_enabled),
         },
     }
     if outcome["push_error"]:

@@ -25,6 +25,41 @@ Nothing to do until you turn it on. Then: `LIGHT_BUDGET_ENABLED=true` and `ACTUA
 
 ---
 
+## [Unreleased] — Light Phone: Workout tool routes (2026-12-11)
+
+Branch `feat/light-workout`. The phone side (a jess-light "Workout" tool) comes next.
+
+### Why
+Gym sessions live on Jupiter, but the only way to run one was the dashboard in a browser. The Light Phone gets a third single-purpose tool: pick where you are, get today's plan, log each set with a tap, rest, finish. The planner is plain Python, so it works while Helios sleeps.
+
+### Added
+- **`/light/v1/workout`** (`orchestrator/routes_light_workout.py`): `GET` (today's workout trimmed for the phone, or the program's next day and the locations), `POST /start` (plan today's once), `POST /sets/{id}/log` (fill in a planned set, resend-safe), `POST /{id}/end`, `GET /howto` (text steps). Approved device first, then `WORKOUTS_ENABLED`; log and end reach only a workout started in the last 36 h.
+- **`features.workout`** in `POST /light/v1/device`.
+- **`bgw_light_tool_actions_total{tool="workout"}`**, 26 series, pre-created.
+- **`orchestrator/workout_validation.py`**: the number checks the dashboard's set route used, now shared with the phone's.
+- **`workout_manager.generate_today()`**, **`default_location_id()`**, **`exercise_measure()`**.
+
+### Changed
+- **`POST /api/workouts/generate`** plans through `generate_today`, which locks the "today's plan exists?" check: two taps at once (two tabs, or the dashboard and the phone) planned twice before. `location_id` is parsed with `opt_id`, so `true`, `1.9` and ids SQLite can't bind answer 400 (before: location 1, or a 500).
+
+### Upgrade
+CI deploys the orchestrator. No `.env` change: the routes follow `WORKOUTS_ENABLED`.
+
+---
+
+## [Unreleased] — Light Phone: Shopping works offline (2026-12-11)
+
+Docs only: the change is phone-side, Shopping 1.1.0 (jess-light 1ca8791, tested on the phone). No server change and no upgrade step on Jupiter.
+
+### Why
+Adding to the shopping list or ticking items in the shop shouldn't need Jupiter to answer: no signal in the store, or Jupiter down, used to mean an empty list and failed taps.
+
+### Changed
+- **`docs/LIGHT_PHONE.md` → Tools → Shopping**: the offline mode. Adds and ticks queue on the phone and send in order when Jupiter answers (on screen, or a background job every 15 min while changes wait); CLEAR stays online-only; a 404 is confirmed with a read before a change is dropped (the bridge 404s everything while off). It relies on the existing `client_msg_id` replay (1 h) and the "already on the list" name match for adds, and on idempotent ticks.
+- The Tools intro no longer says the tools never sync in the background.
+
+---
+
 ## [Unreleased] — Light Phone: send Jess a photo (2026-12-11)
 
 Branch `feat/light-photos`. The phone side is Jess 1.4.0 (jess-light). **Owner step after merge:** recreate light-edge (below).
