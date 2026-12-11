@@ -4,6 +4,19 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: Shopping works offline (2026-12-11)
+
+Docs only: the change is phone-side, Shopping 1.1.0 (jess-light 1ca8791, tested on the phone). No server change and no upgrade step on Jupiter.
+
+### Why
+Adding to the shopping list or ticking items in the shop shouldn't need Jupiter to answer: no signal in the store, or Jupiter down, used to mean an empty list and failed taps.
+
+### Changed
+- **`docs/LIGHT_PHONE.md` → Tools → Shopping**: the offline mode. Adds and ticks queue on the phone and send in order when Jupiter answers (on screen, or a background job every 15 min while changes wait); CLEAR stays online-only; a 404 is confirmed with a read before a change is dropped (the bridge 404s everything while off). It relies on the existing `client_msg_id` replay (1 h) and the "already on the list" name match for adds, and on idempotent ticks.
+- The Tools intro no longer says the tools never sync in the background.
+
+---
+
 ## [Unreleased] — Light Phone: send Jess a photo (2026-12-11)
 
 Branch `feat/light-photos`. The phone side is Jess 1.4.0 (jess-light). **Owner step after merge:** recreate light-edge (below).
