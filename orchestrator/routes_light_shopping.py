@@ -30,7 +30,7 @@ the whole table (ticked ones count, until cleared). Adds are serialized, so
 two retries arriving together can't both pass the checks.
 
 A database error answers 503 ``server_error`` (counted as ``result="error"``,
-logged by exception type only). Logs carry the device-id prefix, ids, lengths
+logged by exception type and code location only). Logs carry the device-id prefix, ids, lengths
 and result codes, never item or list text.
 """
 
@@ -48,6 +48,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from orchestrator import light_replay, state_store
+from orchestrator.log_config import exc_where
 from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL
 from orchestrator.routes_light import _device, _err, _json, _paired
 
@@ -84,7 +85,7 @@ async def _db(action: str, fn: Callable[..., Any], *args: Any) -> Any:
         return await asyncio.to_thread(fn, *args)
     except Exception as e:  # noqa: BLE001 — any DB failure is a 503 to the phone
         _count(action, "error")
-        logger.error("[LIGHT] Shopping %s failed: %s", action, type(e).__name__)
+        logger.error("[LIGHT] Shopping %s failed: %s at %s", action, type(e).__name__, exc_where(e))
         raise _DbError from e
 
 

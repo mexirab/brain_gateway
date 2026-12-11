@@ -367,7 +367,7 @@ See `docs/PANTRY.md`. Validated by `config.py` `validate_pantry_config` (logs, n
 
 ## Finance — Actual Budget sync
 
-Read-only sync of the Financial Quest Board from a self-hosted [Actual Budget](https://actualbudget.org) server via `actualpy` (`orchestrator/actual_client.py`). Replaced the YNAB integration 2026-10-02; `YNAB_*` vars are removed and ignored if still in `.env`. `validate_actual_config` (`config.py`) auto-disables the sync (logs, never raises) when the URL is not `http(s)://` or `ACTUAL_PASSWORD` / `ACTUAL_BUDGET_FILE` is missing. Disabled = manual-entry mode: finance tables, dashboard pages and manual entries still work; the `budget_sync` job and the weekly-summary / mid-month-warning jobs are not registered. After adding these to `.env`: `docker compose up -d --force-recreate orchestrator` (compose interpolates them — `restart` is not enough).
+Read-only sync of the Financial Quest Board from a self-hosted [Actual Budget](https://actualbudget.org) server via `actualpy` (`orchestrator/actual_client.py`); the only write is the opt-in `ACTUAL_WRITE_ENABLED` (below). Replaced the YNAB integration 2026-10-02; `YNAB_*` vars are removed and ignored if still in `.env`. `validate_actual_config` (`config.py`) auto-disables the sync (logs, never raises) when the URL is not `http(s)://` or `ACTUAL_PASSWORD` / `ACTUAL_BUDGET_FILE` is missing. Disabled = manual-entry mode: finance tables, dashboard pages and manual entries still work; the `budget_sync` job and the weekly-summary / mid-month-warning jobs are not registered. After adding these to `.env`: `docker compose up -d --force-recreate orchestrator` (compose interpolates them — `restart` is not enough).
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -378,6 +378,7 @@ Read-only sync of the Financial Quest Board from a self-hosted [Actual Budget](h
 | `ACTUAL_SYNC_INTERVAL` | `30` | Minutes between `budget_sync` runs (first run ~30 s after startup). Clamped to ≥5. |
 | `ACTUAL_SYNC_MONTHS` | `3` | Months mirrored into `finance.db`, including the current one. Clamped to 1–24. Inside the window Actual is the source of truth (rows deleted upstream are deleted locally; legacy `source='ynab'` rows are replaced) — except that a snapshot deleting ≥ 20 rows AND > 50 % of the window's synced rows is refused whole until accepted (`TECHNICAL_REFERENCE.md` → Finance → Mass-delete guard). |
 | `ACTUAL_HISTORY_MONTHS` | `24` | Months (incl. the current one) of Actual history fetched each sync for `query_budget`'s reserved dataset `actual` in `brain_state.db` (only when `JESS_ADVANCED`). Clamped to 1–120; never shorter than `ACTUAL_SYNC_MONTHS`. Does not change `finance.db`. |
+| `ACTUAL_WRITE_ENABLED` | `false` | The one write path into Actual (`actual_writer.py`): the Light Phone's Budget tool adds a single transaction (`POST /light/v1/budget/transactions`). Off = read-only, as before. Needs `LIGHT_BUDGET_ENABLED` for the phone to get there. `docs/BACKUP.md` → Actual Budget → The one write path. |
 | `ACTUAL_FUN_MONEY_CATEGORY` | `Fun Money` | Category whose balance drives the Quest Board health bar. Case-insensitive substring match, visible spending categories only. No match (or no budget figures for it this month) = degraded sync `fun_money_missing` → quiet `BudgetSyncDegraded` after 2h. Empty (after trimming) opts out of the health-bar sync and of that degradation (`docker-compose.yml` uses `${ACTUAL_FUN_MONEY_CATEGORY-Fun Money}` — no colon — so an empty `.env` value stays empty; only an unset one gets the default). |
 
 ## Training corpus drain
@@ -589,6 +590,8 @@ At startup the bridge also turns off if the container doesn't hold `LIGHT_EDGE_A
 | `LIGHT_MEDIA_ENABLED` | `true` | The phone opens the pictures, videos and songs Jess made (`GET /light/v1/media*`, `/light/v1/music/{id}`, the `media` field on cards). Pictures and videos also need `COMFYUI_ENABLED`, songs `MUSIC_ENABLED`. A value that isn't true/false reads as off (ERROR line), never stopping the orchestrator. `docs/LIGHT_PHONE.md` → What Jess made. |
 | `LIGHT_PHOTOS_ENABLED` | `true` | The phone sends Jess a photo from its album (`POST /light/v1/photos`, then `photo_id` on chat / `X-Light-Photo` on voice). Advertised only with `VISION_ENABLED`. A value that isn't true/false reads as off (ERROR line). `docs/LIGHT_PHONE.md` → Photos. |
 | `LIGHT_PHOTO_MAX_BYTES` | `600000` | Largest photo upload (64 KB–1 MB, clamped; the light-edge exception is 1 MB). The phone sends ~150-400 KB. |
+| `LIGHT_BUDGET_ENABLED` | `false` | The Budget tool's routes (`/light/v1/budget*`): this month's money left, accounts, recent transactions. Needs the Actual sync configured; only a pairing registered as the Budget app gets in. Adding also needs `ACTUAL_WRITE_ENABLED`. `docs/LIGHT_PHONE.md` → Tools. |
+| `LIGHT_BUDGET_MAX_CENTS` | `500000` | Largest amount (in cents, either sign) the phone may add: $5,000. Clamped to 100–10,000,000. |
 
 Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 

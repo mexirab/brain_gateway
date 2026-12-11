@@ -65,6 +65,11 @@ PRESEEDED = (
     ("bgw_light_photo_uploads_total", {"result": "bad_image"}),
     ("bgw_light_photo_uploads_total", {"result": "too_large"}),
     ("bgw_light_photo_uploads_total", {"result": "expired"}),
+    # LightPantryDailyLimit fires on the first daily_limit refusal after a restart.
+    *(
+        ("bgw_light_tool_actions_total", {"tool": "pantry", "action": a, "result": "daily_limit"})
+        for a in ("use", "out", "more", "still_have", "add")
+    ),
     # Gauges, set at startup (light_auth.start_bridge): both exist at 0 before it.
     ("bgw_light_enabled", {"state": "configured"}),
     ("bgw_light_enabled", {"state": "effective"}),

@@ -19,7 +19,8 @@ the first new phone that registers is approved; outside it a new phone waits
 for --approve. After showing the QR the script waits for that approval and
 prints the approved phone's id and name: check it matches the id the tool you
 scanned with shows. Each Light tool (Jess, Shopping, ...) pairs as its own
-device: run the script once per tool.
+device: run the script once per tool. The Budget app is never approved by a
+window: the script prints its id and the --approve command to run.
 The server refuses a window while LIGHT_PREVIOUS_TOKEN is set (use --no-window).
 The QR payload is ``{"url": ".../light/v1", "token": "<LIGHT_TOKEN>"}`` and IS
 the phone's key: it's only printed into a pipe (e.g. qrencode), never to a
@@ -131,7 +132,8 @@ def main() -> int:
         for d in out.get("devices") or []:
             print(
                 f"{d['id'][:8]}  {'approved' if d['approved'] else 'WAITING '}  push={d['push_state']}"
-                f" ({d.get('push_host') or '-'})  last_seen={d['last_seen_at']}  {d['name']!r}"
+                f" ({d.get('push_host') or '-'})  last_seen={d['last_seen_at']}"
+                f"  tool={d.get('tool') or '-'}  {d['name']!r}"
             )
         return 0
     for flag, method, suffix in (("approve", "POST", "/approve"), ("remove", "DELETE", "")):
@@ -163,7 +165,9 @@ def main() -> int:
         print(payload)
         print("No pairing window: this only re-pairs a phone that's already approved.", file=sys.stderr)
         return 0
-    before = {d["id"] for d in (_api(env, "GET", "/api/light/devices").get("devices") or []) if d["approved"]}
+    devices_before = _api(env, "GET", "/api/light/devices").get("devices") or []
+    before = {d["id"] for d in devices_before if d["approved"]}
+    known = {d["id"] for d in devices_before}
     opened = _api(env, "POST", "/api/light/pairing")
     if not opened.get("ok"):
         if opened.get("error") == "previous_token_set":
@@ -180,10 +184,29 @@ def main() -> int:
         time.sleep(3)
         listing = _api(env, "GET", "/api/light/devices")
         new = [d for d in (listing.get("devices") or []) if d["approved"] and d["id"] not in before]
+        # Budget (light_push.LOCKED_TOOLS) is never approved by a window: say how to approve it.
+        locked = [
+            d
+            for d in (listing.get("devices") or [])
+            if not d["approved"] and d["id"] not in known and d.get("tool") == "budget"
+        ]
+        if locked and not new:
+            d = locked[0]
+            print(
+                f"Budget device {d['id'][:8]} ({d['name']!r}) is waiting: a pairing window never approves the "
+                "Budget app.",
+                file=sys.stderr,
+            )
+            print(
+                f"If the Budget app shows the same id, approve it: python3 scripts/light_pair.py --approve {d['id'][:8]}",
+                file=sys.stderr,
+            )
+            return 0
         if new:
             d = new[0]
             print(
-                f"Approved device {d['id'][:8]} ({d['name']!r}). Check the tool you scanned with shows the same id;",
+                f"Approved device {d['id'][:8]} ({d['name']!r}, tool={d.get('tool') or '-'})."
+                " Check the tool you scanned with shows the same id;",
                 file=sys.stderr,
             )
             print("if it doesn't, remove it (--remove) and rotate LIGHT_TOKEN.", file=sys.stderr)

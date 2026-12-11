@@ -1099,9 +1099,11 @@ async def test_sync_refreshes_history_when_advanced(fdb, monkeypatch):
     assert res["history_rows"] == 3 and res["inserted"] == 1  # finance.db: in-window outflow only
     assert _refresh_count("ok") == before + 1
     assert len(_bt("actual")) == 3 and state_store.get_budget_import("actual")["date_min"] == old.isoformat()
-    # Category cache keeps categories/fun money but not the (large) transaction list.
+    # Category cache keeps categories/fun money and only the newest transactions (the Light
+    # Phone's Budget tool shows them), newest first, never the whole history.
     cached = finance_manager._category_cache[1]
-    assert cached.transactions == [] and cached.categories and cached.fun_money_balance is not None
+    assert cached.categories and cached.fun_money_balance is not None
+    assert len(cached.transactions) == 3 <= finance_manager.RECENT_KEPT and cached.transactions[-1].id == "b"
 
 
 async def test_sync_survives_history_refresh_failure(fdb, monkeypatch):

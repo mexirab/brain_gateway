@@ -1763,7 +1763,7 @@ for _r in ("ok", "error", "busy", "refused"):
 # category with figures this month; mass_delete: the snapshot would have
 # removed too many synced rows from the window, so it was refused
 # (bgw_budget_sync_total{result="refused"}). Alert: BudgetSyncDegraded (on the state gauge below).
-BUDGET_SYNC_DEGRADED_REASONS = ("month_stats_failed", "fun_money_missing", "mass_delete")
+BUDGET_SYNC_DEGRADED_REASONS = ("month_stats_failed", "fun_money_missing", "mass_delete", "accounts_failed")
 BUDGET_SYNC_DEGRADED = Counter(
     "bgw_budget_sync_degraded_total",
     "Actual Budget syncs that applied incomplete data or were refused, by reason.",
@@ -1875,11 +1875,12 @@ PANTRY_SCAN_LATENCY = Histogram(
 PANTRY_EVENTS = Counter(
     "bgw_pantry_events_total",
     "Pantry inventory ledger writes by kind and source.",
-    # kind: add | consume | adjust | remove ; source: manual | chat | scan | barcode
+    # kind: add | consume | adjust | remove
+    # source: manual | chat | scan | barcode | receipt | cook | decay | light (the Light Phone's Pantry tool)
     ["kind", "source"],
 )
 for _k in ("add", "consume", "adjust", "remove"):
-    for _s in ("manual", "chat", "scan", "barcode", "receipt", "cook", "decay"):
+    for _s in ("manual", "chat", "scan", "barcode", "receipt", "cook", "decay", "light"):
         PANTRY_EVENTS.labels(kind=_k, source=_s)
 
 BARCODE_LOOKUP = Counter(
@@ -2519,7 +2520,7 @@ for _e in (
 #         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
 LIGHT_TOOL_ACTIONS_TOTAL = Counter(
     "bgw_light_tool_actions_total",
-    "Actions from the Light Phone tools (Shopping, Workout, Pantry)",
+    "Actions from the Light Phone tools (Shopping, Budget, Workout, Pantry)",
     ["tool", "action", "result"],
 )
 for _a, _results in (
@@ -2532,6 +2533,29 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)
+# Budget (routes_light_budget.py): view | add. add results: ok | duplicate (that purchase
+# was already written) | replay | refused (unknown/closed
+# account, unknown category) | rate_limited | bad_request | unavailable (Actual
+# unreachable, busy or the write failed: 503) | not_allowed (not the Budget app's pairing).
+for _a, _results in (
+    ("view", ("ok", "stale", "not_allowed", "unavailable")),
+    ("add", ("ok", "duplicate", "replay", "refused", "rate_limited", "bad_request", "unavailable", "not_allowed")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="budget", action=_a, result=_r)
+
+# The one write path into Actual Budget (actual_writer.py). ok | duplicate (that purchase
+# was already written: nothing sent) | refused (the budget said no: unknown/closed account,
+# unknown category) | busy (another write or a sync held Actual past the wait) | timeout
+# (the write ran past its deadline: it may still have finished) | error (network,
+# actualpy, the sandbox check, no sync group).
+ACTUAL_WRITES_TOTAL = Counter(
+    "bgw_actual_writes_total",
+    "Transactions written to Actual Budget by outcome (the Light Phone's Budget tool)",
+    ["result"],
+)
+for _r in ("ok", "duplicate", "refused", "busy", "timeout", "error"):
+    ACTUAL_WRITES_TOTAL.labels(result=_r)
 # workout actions: today | start | log | end | howto. result: ok | already_exists (start: today's
 # plan was there) | already_ended | not_found | bad_location | no_plan (nothing fits that location's
 # gear) | bad_request | feature_off (WORKOUTS_ENABLED off) | error (a database or planner failure: 503)
@@ -2544,6 +2568,20 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="workout", action=_a, result=_r)
+# pantry (routes_light_pantry.py) actions: list | use | out | more | still_have | add.
+# result: ok | merged (add: restocked an item already there) | replay | not_found |
+#         pantry_full | daily_limit (the phone spent its DAILY_WRITE_LIMIT) | bad_request |
+#         feature_off (PANTRY_ENABLED off) | error (503)
+for _a, _results in (
+    ("list", ("ok", "feature_off", "error")),
+    ("use", ("ok", "replay", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("out", ("ok", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("more", ("ok", "replay", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("still_have", ("ok", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("add", ("ok", "merged", "replay", "pantry_full", "daily_limit", "bad_request", "feature_off", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="pantry", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
 #    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and

@@ -6,7 +6,7 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ## [Unreleased] — Light Phone: Workout app 1.0.0, `gear` on the Workout routes (2026-12-11)
 
-The jess-light Workout tool (1.0.0) is built on the routes from the entry below. One server change it needs.
+The jess-light Workout tool (1.0.0) is built on the routes in "Light Phone: Workout tool routes" further down. One server change it needs. The app sends `tool: "workout"` in `POST /device`, so Jupiter records its pairing as Workout's.
 
 ### Why
 The phone has to ask for a weight exactly when Jupiter's log route will refuse a set without one (`weight_required`). The phone was only told `bodyweight`, so it couldn't tell an exercise with catalog gear from a name not in the catalog, which needs no weight. It would have demanded a made-up weight, and that weight would go into progression.
@@ -17,6 +17,53 @@ The phone has to ask for a weight exactly when Jupiter's log route will refuse a
 
 ### Upgrade
 CI deploys the orchestrator. Nothing to set on Jupiter. Phone: sideload Workout 1.0.0, pair it as its own device (`scripts/light_pair.py`) and approve it, then allow notifications when it asks (the rest alert needs them).
+
+---
+
+## [Unreleased] — Light Phone: the Pantry tool (2026-12-11)
+
+Branch `feat/light-pantry`. The phone side is Pantry 1.0.0 (jess-light `pantry/`), a new tool that pairs as its own device.
+
+### Why
+Pantry was only reachable from the dashboard or by asking Jess, and Jess needs Helios awake. "We're out of milk" should be one tap on the Light Phone, with no brain in the path.
+
+### Added
+- **`routes_light_pantry.py`** (`/light/v1/pantry`): `GET` (every active and maybe-gone item, all places, ≤ 500), `POST /items/{id}/use` / `out` / `more` / `still-have`, `POST /items` (add or restock). No LLM; approved device, then `PANTRY_ENABLED` (off: 404 `feature_off`). `out` also puts the item on the grocery list (the chat tool's rule) within the Shopping tool's caps (`grocery: added|already|full`). `use` / `more` / add replay a retried `client_msg_id` (per action and item); phone writes run one at a time, so an overlapping retry replays instead of counting twice. A tap that would change no amount only stamps the item seen (no ledger row). Phone adds stop at 500 non-gone items (a restock still passes). Each paired device gets 1000 writes a day (`DAILY_WRITE_LIMIT`, Jupiter's local day, counted in RAM; a replayed retry is free), then 409 `daily_limit` until midnight: flood control for the pantry ledger, which a stolen token could otherwise grow by ~170k rows a day per device at the bridge's rate limit. Ledger and `bgw_pantry_events_total` source `light`.
+- **`features.pantry`** in `POST /light/v1/device`.
+- **`pantry_manager`**: `restock_item(id)` (the merge branch of `add_item`, now `_restock_in`), `count_live_items()`, `would_merge(name, location)`, and `add_to_grocery(name, max_open?, max_rows?)` (moved from `tool_handlers._pantry_add_to_grocery`; returns `added|already|full`).
+- **Metrics**: `bgw_light_tool_actions_total{tool="pantry",…}` pre-seeded (37 series, `daily_limit` included); `bgw_pantry_events_total` source `light`.
+- **Alerts** (quiet, own route, 24h repeat): `PantryWriteRateHigh`, more than 500 pantry ledger rows from one source in an hour (the busiest real hour in 30 days was ~47; a stock-take commit is at most 200); `LightPantryDailyLimit`, any `daily_limit` refusal (a flood under 500/h, or a loop of no-op taps that writes no ledger rows).
+- **Grafana**: "Light Tool Actions (1d)" in the Light Phone row (by tool / action / result); the Pantry row's logs panel also shows `[LIGHT] Pantry` lines.
+
+### Changed
+- **`pantry_manager._parse_qty`** returns None for an integer too big for a float (a 400-digit JSON number crashed it with OverflowError).
+- **`routes_light_shopping`**: its database-error log line adds `exc_where` (file:line, no message).
+
+### Upgrade
+CI deploys the orchestrator. Then install Pantry 1.0.0 on the phone (Tool Manager, same signing key) and pair it: `python3 scripts/light_pair.py --url …` in your own terminal, scan with Pantry, check `--list` shows `<model> - Pantry`.
+
+Files: `orchestrator/routes_light_pantry.py` (new), `orchestrator/pantry_manager.py`, `orchestrator/tool_handlers.py`, `orchestrator/routes_light.py`, `orchestrator/routes_light_shopping.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_routes_light_pantry.py` (new), `orchestrator/tests/test_pantry.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ rendered JSON), `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `docs/LIGHT_PHONE.md`, `docs/PANTRY.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`.
+
+---
+
+## [Unreleased] — Light Phone: the Budget tool, and the first write into Actual (2026-12-11)
+
+Branch `feat/light-budget`. The phone side is Budget 1.0.0 (jess-light `budget/`). Both flags are **off by default**: merging changes nothing live.
+
+### Why
+Check the budget and log a purchase from the Light Phone, against the Actual Budget server on Jupiter. Until now Jupiter only read Actual.
+
+### Added
+- **`orchestrator/actual_writer.py`**, the one write path into Actual (`ACTUAL_WRITE_ENABLED`, default off): inserts one transaction by account / category id into an open account, matches or creates a non-transfer payee, never edits, deletes, creates categories or accounts, or makes a transfer; same SQLite sandbox and single worker as the sync (`actual_client.run_exclusive`), 20 s deadline. Each purchase is recorded on Jupiter (`state_store.light_budget_writes`, key `<device>:<client_msg_id>`, 90 days), pending before Actual's commit and done after, so a resend is answered as a duplicate (a pending one is checked in Actual first). Deliberately not Actual's `financial_id`: a transaction with an imported id never merges with the bank's copy on a bank sync. Only `routes_light_budget.py` may import it (CI test): no LLM tool writes to Actual.
+- **`/light/v1/budget`** (`routes_light_budget.py`, `LIGHT_BUDGET_ENABLED`, default off): `GET` (this month's categories with money left, open accounts, newest 20 transactions, recent payees; from the sync's snapshot, which now also carries accounts, category ids and the 60 newest transactions without notes) and `POST /transactions` (validation, 30 adds an hour per device, `LIGHT_BUDGET_MAX_CENTS`, dates up to 31 days back). Features `budget` / `budget_write` in `POST /device`.
+- **Per-tool lock:** `light_devices.tool` (migration), sent by the app in `POST /device` (`tool`), stored on the device's first registration only (`tool_mismatch` 409 later, logged). Budget routes need `tool == "budget"` (403 `tool_not_allowed` for Jess / Shopping pairings). A pairing window never approves the Budget app (`light_push.LOCKED_TOOLS`): `light_pair.py` prints the waiting device's id and the `--approve` command. `light_pair.py --list` shows `tool=`.
+- **Monitoring:** `bgw_actual_writes_total{result}`, the budget series of `bgw_light_tool_actions_total`, alert `ActualWritesFailing` (quiet), panel "Actual Writes (6h)" in the Budget Sync row.
+
+### Fixed (found in review)
+- `light_push.register_device` could re-create an approved row (with a new tool) when the row was deleted between its read and its write; existing rows are now updated in place, and approve / clear-push / delete take the registration lock.
+
+### Upgrade
+Nothing to do until you turn it on. Then: `LIGHT_BUDGET_ENABLED=true` and `ACTUAL_WRITE_ENABLED=true` in Jupiter `.env`, `docker compose up -d --force-recreate orchestrator`; install Budget 1.0.0 and pair it (`light_pair.py`, scan, then the `--approve <id>` it prints; check `tool=budget`). Off again: the same flags false + recreate (purchases wait on the phone).
 
 ---
 

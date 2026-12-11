@@ -2360,8 +2360,31 @@ def build() -> dict:
             "length_required line right after a phone update = the app started sending chunked "
             "bodies. No data = nothing refused in the hour.",
         ),
+        timeseries(
+            "Light Tool Actions (1d)",
+            [
+                (
+                    "sum by (tool, action, result) (increase(bgw_light_tool_actions_total[1d])) > 0",
+                    "{{tool}} {{action}} / {{result}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="The single-purpose Light tools (Shopping, Workout, Pantry; "
+            "routes_light_<tool>.py), no LLM. ok / replay (a retried client_msg_id got the first "
+            "answer) / duplicate or merged (an add that matched an item already there) / "
+            "already_exists, already_ended (Workout: start or end a second time) / not_found (the "
+            "phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for "
+            "phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / "
+            "daily_limit (a paired device spent its 1000 pantry writes today: refused until "
+            "midnight; never normal: LightPantryDailyLimit, WARNING '[LIGHT] Pantry writes from "
+            "<id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the "
+            "poll rate while the tool is open) / "
+            "bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> "
+            "<action> … failed: <Class> at <file:line>'). No data = no tool used in a day.",
+        ),
     ]
-    row, y = grid_row(light_edge, y, heights=[8, 8, 8])
+    row, y = grid_row(light_edge, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
     # -------------------------------------------------------- Sleep Wind-Down
@@ -2489,10 +2512,11 @@ def build() -> dict:
     panels.extend(row)
 
     # -------------------------------------------------------- Budget Sync
-    # Actual Budget read-only sync (replaced YNAB 2026-10). The
+    # Actual Budget sync (read-only, replaced YNAB 2026-10) and the one write
+    # path (actual_writer.py, the Light Phone's Budget tool). The
     # BudgetSyncFailing alert (quiet Pushover) is counter-based so it also
-    # fires for a sync that has never succeeded since a restart; these panels
-    # are the forensic view.
+    # fires for a sync that has never succeeded since a restart;
+    # ActualWritesFailing watches the writes. These panels are the forensic view.
     r, y = row_divider("Budget Sync (Actual)", y)
     panels.append(r)
 
@@ -2512,8 +2536,9 @@ def build() -> dict:
             "Budget Sync Outcomes (/h)",
             [("sum by (result) (increase(bgw_budget_sync_total[1h]))", "{{result}}")],
             unit="none",
-            description="ok | error | busy | refused per hour. 'busy' = a manual sync or the "
-            "settings page overlapped a running one (harmless); sustained 'error' "
+            description="ok | error | busy | refused per hour. 'busy' = a manual sync, the "
+            "settings page or a Light Phone purchase being written overlapped a running "
+            "Actual operation (harmless); sustained 'error' "
             "with no 'ok' triggers BudgetSyncFailing. 'refused' = the snapshot would "
             "have mass-deleted synced rows, so nothing was applied (see Degraded).",
         ),
@@ -2528,11 +2553,24 @@ def build() -> dict:
             "Quest Board is frozen at the last good sync. Persisting 2h+ triggers "
             "BudgetSyncDegraded (on the bgw_budget_sync_degraded_state gauge).",
         ),
+        timeseries(
+            "Actual Writes (6h)",
+            [("sum by (result) (increase(bgw_actual_writes_total[6h])) > 0", "{{result}}")],
+            unit="none",
+            span_nulls=False,
+            description="Purchases the Light Phone's Budget tool wrote to Actual "
+            "(actual_writer.py; off unless ACTUAL_WRITE_ENABLED). ok; duplicate = that "
+            "purchase was already written (a resend: nothing sent); refused = Actual said no "
+            "(closed/unknown account or category); busy / timeout / error = not written, the "
+            "phone keeps it and tries again. Two failures and no ok in 6h = "
+            "ActualWritesFailing. A duplicate with no failure before it = the app reused an id. "
+            "No data = no writes in the window.",
+        ),
     ]
-    row, y = grid_row(budget_row, y, heights=[8, 8, 8])
+    row, y = grid_row(budget_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
     row, y = grid_row(
-        [logs("Budget Sync Logs", '{container="brain-orchestrator"} |= "[ACTUAL]"')],
+        [logs("Budget Sync Logs", '{container="brain-orchestrator"} |~ "\\\\[ACTUAL\\\\]|\\\\[LIGHT\\\\] Budget"')],
         y,
         heights=[8],
     )
@@ -2541,8 +2579,10 @@ def build() -> dict:
     # -------------------------------------------------------- Pantry & Meal Plan
     # F-015. Vision stock-take scans (phase 1) and the weekly meal planner
     # (phase 2). Both put long calls on the single llama.cpp slot, so the
-    # planner latency and llama's own queue are shown side by side. Volume is
-    # ~weekly, so no rate alerts — this row is the forensic view.
+    # planner latency and llama's own queue are shown side by side. Scans and
+    # plans are ~weekly, so no rate alerts on them; the ledger itself has
+    # PantryWriteRateHigh (and Light writes LightPantryDailyLimit) — this row is
+    # the forensic view.
     r, y = row_divider("Pantry & Meal Plan", y)
     panels.append(r)
 
@@ -2579,7 +2619,7 @@ def build() -> dict:
         ),
         logs(
             "Pantry & Meal Plan Logs",
-            '{container="brain-orchestrator"} |~ "\\\\[(PANTRY|MEALPLAN)\\\\]"',
+            '{container="brain-orchestrator"} |~ "\\\\[(PANTRY|MEALPLAN)\\\\]|\\\\[LIGHT\\\\] Pantry"',
         ),
     ]
     pantry_row += [

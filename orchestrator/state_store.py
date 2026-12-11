@@ -521,7 +521,25 @@ CREATE TABLE IF NOT EXISTS light_devices (
     created_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     last_push_at TEXT,
-    last_push_result TEXT
+    last_push_result TEXT,
+    -- Which Light app this pairing is (jess, shopping, budget, …): set on the first
+    -- registration and never changed (light_push.register_device). '' = an app from
+    -- before the column; tool-locked routes (budget) refuse those.
+    tool TEXT NOT NULL DEFAULT ''
+);
+
+-- Light Phone Budget tool (actual_writer.py): one row per purchase sent to Actual,
+-- keyed '<device id>:<client_msg_id>', so the same purchase sent again (a lost answer,
+-- the phone's offline outbox days later) is answered as a duplicate instead of being
+-- written twice. state 'pending' = recorded just before Actual's commit (txn_id is the
+-- id the transaction got), 'done' = Actual took it. Kept here, not in Actual's
+-- financial_id: a transaction with an imported id never merges with the bank's copy of
+-- the same purchase on a bank sync.
+CREATE TABLE IF NOT EXISTS light_budget_writes (
+    key TEXT PRIMARY KEY,
+    txn_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'done',
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS barcode_cache (
@@ -616,6 +634,8 @@ def init_db():
             ("workout_sets", "target_seconds", "INTEGER"),
             ("workout_sets", "seconds", "INTEGER"),
             ("workout_sets", "rest_seconds", "INTEGER"),
+            # Light Phone: which app a pairing is, for tool-locked routes (light_push).
+            ("light_devices", "tool", "TEXT NOT NULL DEFAULT ''"),
         ]
         for table, col_name, col_def in _workout_migrations:
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -1364,6 +1384,37 @@ def shopping_counts() -> Dict[str, Any]:
             "SELECT list_name, SUM(CASE WHEN checked = 0 THEN 1 ELSE 0 END) FROM shopping_list GROUP BY list_name"
         ).fetchall()
     return {"total": total, "open_by_list": {r[0]: r[1] or 0 for r in rows}}
+
+
+# ---------------------------------------------------------------------------
+# Light Phone Budget writes (actual_writer.py)
+# ---------------------------------------------------------------------------
+
+# Longer than the phone's outbox keeps a purchase (routes_light_budget.DAYS_BACK = 31).
+LIGHT_BUDGET_WRITES_KEEP_DAYS = 90
+
+
+def light_budget_write_get(key: str) -> Optional[Dict[str, str]]:
+    """``{"txn_id", "state"}`` recorded for this purchase key ('pending' or 'done'), or None."""
+    with get_db() as conn:
+        row = conn.execute("SELECT txn_id, state FROM light_budget_writes WHERE key = ?", (key,)).fetchone()
+    return {"txn_id": row["txn_id"], "state": row["state"]} if row else None
+
+
+def light_budget_write_put(key: str, txn_id: str, state: str = "done") -> None:
+    """Records a purchase sent to Actual ('pending' before the commit, 'done' after);
+    rows older than LIGHT_BUDGET_WRITES_KEEP_DAYS go."""
+    now = datetime.now()
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO light_budget_writes (key, txn_id, state, created_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET txn_id = excluded.txn_id, state = excluded.state",
+            (key, txn_id, state, now.isoformat()),
+        )
+        conn.execute(
+            "DELETE FROM light_budget_writes WHERE created_at < ?",
+            ((now - timedelta(days=LIGHT_BUDGET_WRITES_KEEP_DAYS)).isoformat(),),
+        )
 
 
 # ---------------------------------------------------------------------------
