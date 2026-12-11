@@ -189,8 +189,10 @@ def test_generate_with_location_id(client):
     assert body["location"] == {"id": home["id"], "name": "Home"}
 
 
-def test_generate_non_int_location_400(client):
-    r = client.post("/api/workouts/generate", json={"location_id": "abc"})
+@pytest.mark.parametrize("raw", ["abc", True, 1.9, 2**70], ids=["text", "bool", "fraction", "huge"])
+def test_generate_non_int_location_400(client, raw):
+    # true and 1.9 used to become location 1; 2**70 was a 500 from the SQLite bind.
+    r = client.post("/api/workouts/generate", json={"location_id": raw})
     assert r.status_code == 400
     assert r.json() == {"ok": False, "error": "location_id must be an integer"}
     assert state_store.get_todays_workout() is None

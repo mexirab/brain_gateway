@@ -226,6 +226,8 @@ async def register_device(request: Request):
             "media": light_media.enabled(),
             # Send Jess a photo from the phone's album (light_photo; needs vision).
             "photos": light_photo.enabled(),
+            # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
+            "workout": bool(settings.workouts_enabled),
         },
     }
     if outcome["push_error"]:

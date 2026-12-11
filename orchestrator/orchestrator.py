@@ -99,6 +99,7 @@ from orchestrator.routes_light_media import router as light_media_router
 from orchestrator.routes_light_messages import admin_router as messages_admin_router
 from orchestrator.routes_light_messages import router as messages_router
 from orchestrator.routes_light_shopping import router as light_shopping_router
+from orchestrator.routes_light_workout import router as light_workout_router
 
 # First-boot setup wizard (`/api/setup/*`)
 from orchestrator.routes_setup import router as setup_router
@@ -454,6 +455,7 @@ app.include_router(setup_router)
 # off, so the routes are always mounted. /api/light/* is API_TOKEN-gated.
 app.include_router(light_router)
 app.include_router(light_shopping_router)
+app.include_router(light_workout_router)
 app.include_router(light_media_router)
 app.include_router(light_admin_router)
 # Messages on the Light Phone (/light/v1/messages/*, same auth as the bridge;

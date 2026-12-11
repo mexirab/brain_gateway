@@ -12,6 +12,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
+- **Workout**: today's gym session, one set at a time (server routes ready; the app is next).
 
 Default off (`LIGHT_ENABLED=false`).
 
@@ -227,6 +228,11 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - An add that's already on the list (open, same name) answers the existing row.
   - A retried add with the same `client_msg_id` gets the first answer.
   - Caps for adds from the phone only: 150 open items a list, 20 lists, 2000 rows in the table (ticked rows count until cleared: Clear on the phone or the dashboard). `list_full` means one of those was hit.
+- **Workout** (`routes_light_workout.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same workouts as the dashboard's `/workouts` and the workout chat tools. Off while `WORKOUTS_ENABLED` is off (`features.workout`, 404 `feature_off`).
+  - Start plans today's workout once (`workout_manager.generate_today`, shared with the dashboard); a second start answers the plan there is. No location = the last-used (or only) one.
+  - Logging fills in a planned set by its id and overwrites it, so the phone can resend; the exercise comes from the row. Timed or not follows the rule the phone is shown (`exercise_measure`); a loaded lift needs a weight.
+  - Log and end reach only a workout started in the last 36 h: older history is the dashboard's.
+  - Swaps, setup, history and how-to photos stay on the dashboard; how-to steps come as plain text.
 
 ## Find my phone
 
@@ -261,7 +267,8 @@ Caddy logs only to `docker logs light-edge`.
 - **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat. That includes every tool device.
 - **Everything Jess made, from any channel.** Any approved device (the Shopping tool too) can fetch every picture, video and song of the last week, dashboard-made ones included. The picture model is uncensored, so a picture can be adult content; it shows only when opened, and nothing stays on the phone or in a cache.
-- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
+- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping or Workout hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
+- **Chat can plan a second workout.** The `generate_workout` chat tool always plans, so after "make me a workout" the phone's next read shows the newer plan; sets already logged stay on the first. Only the dashboard and the phone plan once.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a photo is ~150-400 KB. A failed upload at the edge leaves no metric (Caddy keeps no access log).
 - **A photo is "the last shared photo" for every channel.** The vision cache is process-wide (the last 5 photos, until replaced or a restart): `analyze_image` asked on the dashboard or by voice can look at a photo sent from the phone (and the other way round), and so can a picture "from my photo" within 30 minutes.

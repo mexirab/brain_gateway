@@ -32,8 +32,9 @@ from __future__ import annotations
 import logging
 import math
 import random
+import threading
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from orchestrator import state_store
 from orchestrator.exercises_seed import FALLBACK_VARIANTS
@@ -1112,6 +1113,40 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
     }
 
 
+# Planning is check-then-insert: two taps at once (the dashboard and the phone, or a phone
+# retrying) must not both plan today's workout.
+_generate_lock = threading.Lock()
+
+
+def default_location_id(locations: Optional[List[Dict[str, Any]]] = None) -> Optional[int]:
+    """Last-used location, or the only one; None when there's nothing to go on.
+
+    locations: state_store.list_workout_locations() when the caller has it already."""
+    if locations is None:
+        locations = state_store.list_workout_locations()
+    if len(locations) == 1:
+        return locations[0]["id"]
+    if locations and locations[0].get("last_used_at"):
+        return locations[0]["id"]
+    return None
+
+
+def generate_today(
+    location_id: Optional[int] = None, *, use_default: bool = False
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Plan today's workout at most once: (today's workout, None) when there is one already,
+    else (None, generate_workout's answer). use_default: no location was given, so take
+    default_location_id(). Used by the dashboard's and the phone's start routes; the chat
+    tool calls generate_workout directly."""
+    with _generate_lock:
+        existing = state_store.get_todays_workout()
+        if existing:
+            return existing, None
+        if use_default:
+            location_id = default_location_id()
+        return None, generate_workout(location_id)
+
+
 def log_set(
     exercise_name: str,
     weight_lbs: Optional[float],
@@ -1266,6 +1301,20 @@ def compact_status(status: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def exercise_measure(sets: List[Dict[str, Any]], catalog: Optional[Dict[str, Any]]) -> str:
+    """How an exercise in one workout is logged: "seconds" or "reps".
+
+    Its sets there decide first (a plan made before a catalog change still reads
+    the way it was planned), the catalog only when they say nothing. The phone's
+    log route uses the same rule, so the screen and the server never disagree.
+    """
+    if any(s.get("target_seconds") or s.get("seconds") for s in sets):
+        return "seconds"
+    if any(s.get("target_reps") or s.get("reps") for s in sets):
+        return "reps"
+    return (catalog or {}).get("measure") or "reps"
+
+
 def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Group a flat list of sets into one entry per exercise, in plan order.
 
@@ -1297,12 +1346,7 @@ def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         entry = grouped[name]
         ex = state_store.get_exercise(name)
         ex_sets = entry["sets"]
-        if any(s.get("target_seconds") or s.get("seconds") for s in ex_sets):
-            measure = "seconds"
-        elif any(s.get("target_reps") or s.get("reps") for s in ex_sets):
-            measure = "reps"
-        else:
-            measure = (ex or {}).get("measure") or "reps"
+        measure = exercise_measure(ex_sets, ex)
         entry["equipment"] = ex["equipment"] if ex else None
         entry["measure"] = measure
         entry["is_custom"] = bool(ex and ex.get("is_custom"))

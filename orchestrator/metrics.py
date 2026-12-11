@@ -2532,6 +2532,18 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="shopping", action=_a, result=_r)
+# workout actions: today | start | log | end | howto. result: ok | already_exists (start: today's
+# plan was there) | already_ended | not_found | bad_location | no_plan (nothing fits that location's
+# gear) | bad_request | feature_off (WORKOUTS_ENABLED off) | error (a database or planner failure: 503)
+for _a, _results in (
+    ("today", ("ok", "feature_off", "error")),
+    ("start", ("ok", "already_exists", "bad_location", "no_plan", "bad_request", "feature_off", "error")),
+    ("log", ("ok", "not_found", "bad_request", "feature_off", "error")),
+    ("end", ("ok", "already_ended", "not_found", "bad_request", "feature_off", "error")),
+    ("howto", ("ok", "not_found", "bad_request", "feature_off", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="workout", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
 #    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
