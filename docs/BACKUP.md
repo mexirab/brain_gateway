@@ -175,7 +175,10 @@ docker exec brain-orchestrator python -m orchestrator.embedding_pin fetch && doc
 ```
 
 To restore a single database without touching the rest, extract just that path:
-`tar xzf <archive> data/app/brain_state.db`.
+`tar xzf <archive> data/app/brain_state.db`. It holds the Light Phone Budget tool's
+record of purchases written to Actual (`light_budget_writes`): a purchase written
+after that backup and resent late by the phone would then be written again (very
+unlikely: the phone resends only what it never got an answer for).
 
 **Chroma:** `chroma/` extracts into the repo dir — copy its contents to the
 live `CHROMA_HOST_PATH` with the orchestrator stopped. The sqlite is a
@@ -203,6 +206,38 @@ orchestrator's `finance.db` mirror.
 
 Overrides: `JESS_ACTUAL_DATA`, `JESS_ACTUAL_BACKUP_REMOTE`,
 `JESS_ACTUAL_BACKUP_METRICS_PATH`.
+
+**The one write path.** Everything Jupiter does with Actual reads, except
+`orchestrator/actual_writer.py`, which the Light Phone's Budget tool uses to add
+a purchase (`POST /light/v1/budget/transactions`, `docs/LIGHT_PHONE.md` →
+Tools). Off unless `ACTUAL_WRITE_ENABLED=true`. What it can do, and nothing else:
+
+- insert **one transaction** into an account that exists and is open, with an
+  existing category or none (none for an off-budget account), by **id**, never
+  by name, so a typo can't create a category;
+- match the payee by name (ignoring case) among non-transfer payees, or create
+  a new payee, as typing one in Actual does. It never sets a transfer payee, so
+  it can't make a transfer;
+- record each purchase (`<device>:<client_msg_id>`) in `brain_state.db`'s
+  `light_budget_writes` (90 days): pending, with the new transaction's id, just
+  before Actual's commit, done right after. The same purchase sent again (a lost
+  answer, an offline outbox) is answered as a duplicate with nothing written; a
+  pending one is first looked up in Actual (deleted there counts as taken). The transaction itself carries no imported id: Actual's bank
+  sync never merges an incoming transaction with one that has an imported id, so
+  the bank's copy would land as a second row.
+
+It never updates or deletes a transaction, never runs Actual's rules, never
+creates an account or category. It downloads the budget into a temp copy under
+the same SQLite sandbox as the sync (`actual_client._confine_actualpy`), on the
+sync's single worker (one Actual operation at a time), and commits once. A wrong
+purchase is fixed in Actual's web app; this nightly backup is the safety net.
+A restore from this backup loses phone purchases made since it ran (the phone
+won't resend them: Jupiter's record says they were written); list them from Loki,
+`{container="brain-orchestrator"} |= "[LIGHT] Budget add" |= "added"` (dates and
+transaction ids, no amounts), and re-enter them. Switch it off: `ACTUAL_WRITE_ENABLED=false`, then
+`docker compose up -d --force-recreate orchestrator` (purchases waiting on the
+phone stay there until it's back on). Writes count in
+`bgw_actual_writes_total{result}` (`monitoring/README.md`).
 
 **Restore** (archive has `data/` at the top):
 

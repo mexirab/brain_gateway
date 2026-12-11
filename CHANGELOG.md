@@ -4,6 +4,27 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: the Budget tool, and the first write into Actual (2026-12-11)
+
+Branch `feat/light-budget`. The phone side is Budget 1.0.0 (jess-light `budget/`). Both flags are **off by default**: merging changes nothing live.
+
+### Why
+Check the budget and log a purchase from the Light Phone, against the Actual Budget server on Jupiter. Until now Jupiter only read Actual.
+
+### Added
+- **`orchestrator/actual_writer.py`**, the one write path into Actual (`ACTUAL_WRITE_ENABLED`, default off): inserts one transaction by account / category id into an open account, matches or creates a non-transfer payee, never edits, deletes, creates categories or accounts, or makes a transfer; same SQLite sandbox and single worker as the sync (`actual_client.run_exclusive`), 20 s deadline. Each purchase is recorded on Jupiter (`state_store.light_budget_writes`, key `<device>:<client_msg_id>`, 90 days), pending before Actual's commit and done after, so a resend is answered as a duplicate (a pending one is checked in Actual first). Deliberately not Actual's `financial_id`: a transaction with an imported id never merges with the bank's copy on a bank sync. Only `routes_light_budget.py` may import it (CI test): no LLM tool writes to Actual.
+- **`/light/v1/budget`** (`routes_light_budget.py`, `LIGHT_BUDGET_ENABLED`, default off): `GET` (this month's categories with money left, open accounts, newest 20 transactions, recent payees; from the sync's snapshot, which now also carries accounts, category ids and the 60 newest transactions without notes) and `POST /transactions` (validation, 30 adds an hour per device, `LIGHT_BUDGET_MAX_CENTS`, dates up to 31 days back). Features `budget` / `budget_write` in `POST /device`.
+- **Per-tool lock:** `light_devices.tool` (migration), sent by the app in `POST /device` (`tool`), stored on the device's first registration only (`tool_mismatch` 409 later, logged). Budget routes need `tool == "budget"` (403 `tool_not_allowed` for Jess / Shopping pairings). A pairing window never approves the Budget app (`light_push.LOCKED_TOOLS`): `light_pair.py` prints the waiting device's id and the `--approve` command. `light_pair.py --list` shows `tool=`.
+- **Monitoring:** `bgw_actual_writes_total{result}`, the budget series of `bgw_light_tool_actions_total`, alert `ActualWritesFailing` (quiet), panel "Actual Writes (6h)" in the Budget Sync row.
+
+### Fixed (found in review)
+- `light_push.register_device` could re-create an approved row (with a new tool) when the row was deleted between its read and its write; existing rows are now updated in place, and approve / clear-push / delete take the registration lock.
+
+### Upgrade
+Nothing to do until you turn it on. Then: `LIGHT_BUDGET_ENABLED=true` and `ACTUAL_WRITE_ENABLED=true` in Jupiter `.env`, `docker compose up -d --force-recreate orchestrator`; install Budget 1.0.0 and pair it (`light_pair.py`, scan, then the `--approve <id>` it prints; check `tool=budget`). Off again: the same flags false + recreate (purchases wait on the phone).
+
+---
+
 ## [Unreleased] — Light Phone: send Jess a photo (2026-12-11)
 
 Branch `feat/light-photos`. The phone side is Jess 1.4.0 (jess-light). **Owner step after merge:** recreate light-edge (below).

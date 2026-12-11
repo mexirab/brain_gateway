@@ -422,6 +422,9 @@ class Settings(BaseSettings):
     actual_history_months: int = 24
     # Case-insensitive substring match ("Fun Money" matches "🎮 Fun Money").
     actual_fun_money_category: str = "Fun Money"
+    # The one write path (actual_writer.py): the Light Phone's Budget tool adds a
+    # single transaction. Off by default; everything else stays read-only.
+    actual_write_enabled: bool = False
 
     # -- Auto-learn (F-007) ------------------------------------------------------
     auto_learn_enabled: bool = True
@@ -653,6 +656,11 @@ class Settings(BaseSettings):
     # /light/v1/photos (deploy/light-edge/Caddyfile: 1 MB).
     light_photos_enabled: bool = True
     light_photo_max_bytes: int = 600_000  # 64 KB-1 MB; the phone sends ~150-400 KB
+    # Budget tool (routes_light_budget.py): this month's categories, accounts and
+    # recent transactions from the Actual sync; adding a purchase also needs
+    # ACTUAL_WRITE_ENABLED. Only a pairing registered as the Budget app may call it.
+    light_budget_enabled: bool = False
+    light_budget_max_cents: int = 500_000  # largest amount the phone may add ($5,000)
 
     # -- Messages on the Light Phone (Phase 2: messages_store.py, imessage_source.py,
     # jobs_messages.py, routes_light_messages.py; docs/MESSAGES.md) -------------
@@ -1118,6 +1126,7 @@ class Settings(BaseSettings):
             "light_voice_stt_wait_seconds": (10, 600),
             # The edge lets at most 1 MB through for POST /light/v1/photos.
             "light_photo_max_bytes": (64 * 1024, 1_000_000),
+            "light_budget_max_cents": (100, 10_000_000),
         }
         for field, (lo, hi) in clamps.items():
             value = getattr(self, field)
