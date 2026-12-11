@@ -3123,17 +3123,6 @@ async def _reg_log_meal(arguments: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _pantry_add_to_grocery(name: str) -> bool:
-    """Add to the grocery list unless an unchecked entry already matches."""
-    from orchestrator import state_store
-
-    existing = state_store.get_shopping_list("grocery")
-    if any(str(i.get("item", "")).strip().casefold() == name.casefold() for i in existing):
-        return False
-    state_store.add_shopping_item(name, "grocery")
-    return True
-
-
 def _handle_pantry(arguments: dict) -> str:
     from orchestrator import pantry_manager as pm
 
@@ -3177,7 +3166,7 @@ def _handle_pantry(arguments: dict) -> str:
     if found.get("missing"):
         clean = pm._clean_name(item_name)
         if action == "out" and arguments.get("add_to_shopping", True) is not False:
-            added = _pantry_add_to_grocery(clean)
+            added = pm.add_to_grocery(clean) == "added"
             return f"'{clean}' isn't in the pantry inventory. " + (
                 "Added it to the grocery list." if added else "It's already on the grocery list."
             )
@@ -3200,7 +3189,7 @@ def _handle_pantry(arguments: dict) -> str:
             return res.get("error", "Couldn't update that.")
         msg = f"Marked {item['name']} as out."
         if arguments.get("add_to_shopping", True) is not False:
-            added = _pantry_add_to_grocery(item["name"])
+            added = pm.add_to_grocery(item["name"]) == "added"
             msg += " Added it to the grocery list." if added else " It's already on the grocery list."
         return msg
 

@@ -755,6 +755,18 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 | `POST /light/v1/workout/{id}/end` | — | `{ok, id, already_ended}`: already ended changes nothing. 404 `not_found` (unknown or older than 36 h), 400 `bad_id` |
 | `GET /light/v1/workout/howto?name=` | — | `{ok, found, steps}`: the how-to library's instructions as ≤ 8 one-line plain-text steps of ≤ 300 chars (control and format characters dropped); no photos or video link. 400 `bad_name` (`workout_setup.valid_exercise_name`) |
 
+**Pantry tool** (`routes_light_pantry.py`; the jess-light "Pantry" tool, its own device). Same auth, then an approved device, then `PANTRY_ENABLED` (off: 404 `feature_off`). No LLM. The same `pantry_items` as `/api/pantry` and the `pantry` tool; writes carry ledger source `light`. Item = `{id, name, location, track (count\|level\|staple), qty (count only), level (level/staple only), out, maybe_gone}`. Phone writes run one at a time (an asyncio lock across the replay check, the write and the replay store). An action that would change no amount answers the item, stamped seen (the decay clock), with no ledger row. A gone or deleted item is 404 `not_found`; a database error is 503 `server_error`. Each paired device gets 1000 writes a day (`DAILY_WRITE_LIMIT`; use, out, more, still-have and add; Jupiter's local day; every attempt that reaches the database counts, a replayed retry doesn't; the count is in RAM, so a restart starts it again): past it every write answers 409 `daily_limit` (+`max_writes`) until midnight, reads still work.
+
+| Method + path | Body | Answer |
+|---------------|------|--------|
+| `GET /light/v1/pantry` | — | `{ok, places: [fridge, freezer, pantry], counts: {place: {in, out}}, items: [item], truncated}`: every active and probably-gone item, by place then name, ≤ 500 (`truncated` when cut; `counts` cover all) |
+| `POST /light/v1/pantry/items/{id}/use` | `{client_msg_id?}` | `{ok, item}`: a count −1, a level one step down (low stays low), a staple unchanged. A retried `client_msg_id` gets the first answer (`light_replay`, per action and item, 1 h, RAM) |
+| `POST /light/v1/pantry/items/{id}/out` | — | `{ok, item, grocery: added\|already\|full}`: marked out, and put on the grocery list unless an unticked entry matches (ignoring case) or the list is at the Shopping tool's caps (150 open, 2000 rows) |
+| `POST /light/v1/pantry/items/{id}/more` | `{client_msg_id?}` | `{ok, item}`: a count +1, a level or staple back to full (a restock, ledger `add` / `restock`) |
+| `POST /light/v1/pantry/items/{id}/still-have` | — | `{ok, item}`: a "maybe gone" item active again |
+| `POST /light/v1/pantry/items` | `{name ≤ 200 (cleaned to ≤ 80), location, qty?, client_msg_id?}` | `{ok, item, merged}`: the same name in the same place restocks (`merged: true`, a count by `qty` or 1). 409 `pantry_full` (+`max_items`: 500 non-gone items; a restock still passes); 400 `bad_name` / `bad_location` / `bad_qty` (not a number > 0) / `bad_client_msg_id` / `bad_body` |
+| item routes | | 400 `bad_id` (not 1–12 digits), `bad_body` / `bad_client_msg_id` on use and more |
+
 **Owner routes** (`/api/light/*`, API_TOKEN, 404 from the edge; `scripts/light_pair.py` drives them):
 
 | Method + path | Body | Answer |

@@ -201,6 +201,14 @@ route:
         - alertname=~"LightPhoneSilent|LightBridgeOff"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # PantryWriteRateHigh: the pantry ledger grew far faster than real use (a
+    # stuck client, a tool loop, a stolen Light token). LightPantryDailyLimit: a
+    # Light device spent its daily pantry write limit. Both stay active up to an
+    # hour after the burst; once a day is enough.
+    - matchers:
+        - alertname=~"PantryWriteRateHigh|LightPantryDailyLimit"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
     # MovementSensorFailing: the phone's movement sensor can't be read — a
     # config fix (.env, the HA app) that stays until done. Once a day.
     - matchers:

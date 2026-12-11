@@ -15011,7 +15011,7 @@
       "description": "One per device per wake. Sent: ok; gone = the endpoint was dropped (404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: debounced; no_devices (no phone has push: the live phone today); stale = during the debounce the phone was removed, unapproved or lost its push endpoint. LightPushFailing fires on failures with no ok in 6h.",
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 422
       },
@@ -15121,8 +15121,8 @@
       "description": "Refused /light/v1 requests. missing / bad_token = no or wrong LIGHT_TOKEN: Funnel is public, so some of this is the internet; locked_out = a bad token during a lockout; lockouts = more than 20 bad tokens in a minute (LightAuthLockout). bad_device (a bad X-Light-Device header) and rate_limited (a phone over its per-minute budget) need the real token, so they are never internet noise. A steady bad_token at the poll rate (~4/h) while the age stat grows = the phone holds a rotated token: re-pair it. The edge line should never appear: light-edge forwarded a path outside /light/v1. No data = nothing refused in the hour.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 422
       },
       "id": 196
@@ -15207,11 +15207,97 @@
       "description": "RequestSizeLimitMiddleware refusals, before any auth. surface: light = any /light/ path (from Funnel, the LAN or the tailnet), api = every other route. reason: length_required (411: no length where one is needed, or any Transfer-Encoding on /light/), too_large (413), bad_length (400). No alert on purpose: anyone on the internet can drive surface=light. A steady light / length_required line right after a phone update = the app started sending chunked bodies. No data = nothing refused in the hour.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 422
       },
       "id": 197
+    },
+    {
+      "type": "timeseries",
+      "title": "Light Tool Actions (1d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tool, action, result) (increase(bgw_light_tool_actions_total[1d])) > 0",
+          "legendFormat": "{{tool}} {{action}} / {{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "The single-purpose Light tools (Shopping, Workout, Pantry; routes_light_<tool>.py), no LLM. ok / replay (a retried client_msg_id got the first answer) / duplicate or merged (an add that matched an item already there) / already_exists, already_ended (Workout: start or end a second time) / not_found (the phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / daily_limit (a paired device spent its 1000 pantry writes today: refused until midnight; never normal: LightPantryDailyLimit, WARNING '[LIGHT] Pantry writes from <id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the poll rate while the tool is open) / bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> <action> \u2026 failed: <Class> at <file:line>'). No data = no tool used in a day.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 422
+      },
+      "id": 198
     },
     {
       "type": "row",
@@ -15224,7 +15310,7 @@
         "x": 0,
         "y": 430
       },
-      "id": 198
+      "id": 199
     },
     {
       "type": "stat",
@@ -15292,7 +15378,7 @@
         "x": 0,
         "y": 431
       },
-      "id": 199
+      "id": 200
     },
     {
       "type": "stat",
@@ -15360,7 +15446,7 @@
         "x": 6,
         "y": 431
       },
-      "id": 200
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -15446,7 +15532,7 @@
         "x": 12,
         "y": 431
       },
-      "id": 201
+      "id": 202
     },
     {
       "type": "stat",
@@ -15514,7 +15600,7 @@
         "x": 18,
         "y": 431
       },
-      "id": 202
+      "id": 203
     },
     {
       "type": "row",
@@ -15527,7 +15613,7 @@
         "x": 0,
         "y": 439
       },
-      "id": 203
+      "id": 204
     },
     {
       "type": "stat",
@@ -15595,7 +15681,7 @@
         "x": 0,
         "y": 440
       },
-      "id": 204
+      "id": 205
     },
     {
       "type": "timeseries",
@@ -15681,7 +15767,7 @@
         "x": 8,
         "y": 440
       },
-      "id": 205
+      "id": 206
     },
     {
       "type": "timeseries",
@@ -15767,7 +15853,7 @@
         "x": 16,
         "y": 440
       },
-      "id": 206
+      "id": 207
     },
     {
       "type": "row",
@@ -15780,7 +15866,7 @@
         "x": 0,
         "y": 448
       },
-      "id": 207
+      "id": 208
     },
     {
       "type": "stat",
@@ -15852,7 +15938,7 @@
         "x": 0,
         "y": 449
       },
-      "id": 208
+      "id": 209
     },
     {
       "type": "timeseries",
@@ -15938,7 +16024,7 @@
         "x": 8,
         "y": 449
       },
-      "id": 209
+      "id": 210
     },
     {
       "type": "timeseries",
@@ -16024,7 +16110,7 @@
         "x": 16,
         "y": 449
       },
-      "id": 210
+      "id": 211
     },
     {
       "type": "logs",
@@ -16065,7 +16151,7 @@
         "x": 0,
         "y": 457
       },
-      "id": 211
+      "id": 212
     },
     {
       "type": "row",
@@ -16078,7 +16164,7 @@
         "x": 0,
         "y": 465
       },
-      "id": 212
+      "id": 213
     },
     {
       "type": "timeseries",
@@ -16164,7 +16250,7 @@
         "x": 0,
         "y": 466
       },
-      "id": 213
+      "id": 214
     },
     {
       "type": "timeseries",
@@ -16274,7 +16360,7 @@
         "x": 4,
         "y": 466
       },
-      "id": 214
+      "id": 215
     },
     {
       "type": "timeseries",
@@ -16372,7 +16458,7 @@
         "x": 8,
         "y": 466
       },
-      "id": 215
+      "id": 216
     },
     {
       "type": "logs",
@@ -16388,7 +16474,7 @@
             "uid": "P8E80F9AEF21F6940"
           },
           "editorMode": "code",
-          "expr": "{container=\"brain-orchestrator\"} |~ \"\\\\[(PANTRY|MEALPLAN)\\\\]\"",
+          "expr": "{container=\"brain-orchestrator\"} |~ \"\\\\[(PANTRY|MEALPLAN)\\\\]|\\\\[LIGHT\\\\] Pantry\"",
           "queryType": "range",
           "refId": "A"
         }
@@ -16413,7 +16499,7 @@
         "x": 12,
         "y": 466
       },
-      "id": 216
+      "id": 217
     },
     {
       "type": "timeseries",
@@ -16499,7 +16585,7 @@
         "x": 16,
         "y": 466
       },
-      "id": 217
+      "id": 218
     },
     {
       "type": "timeseries",
@@ -16585,7 +16671,7 @@
         "x": 20,
         "y": 466
       },
-      "id": 218
+      "id": 219
     },
     {
       "type": "timeseries",
@@ -16683,7 +16769,7 @@
         "x": 0,
         "y": 474
       },
-      "id": 219
+      "id": 220
     },
     {
       "type": "timeseries",
@@ -16793,7 +16879,7 @@
         "x": 8,
         "y": 474
       },
-      "id": 220
+      "id": 221
     },
     {
       "type": "stat",
@@ -16865,7 +16951,7 @@
         "x": 16,
         "y": 474
       },
-      "id": 221
+      "id": 222
     },
     {
       "type": "row",
@@ -16878,7 +16964,7 @@
         "x": 0,
         "y": 482
       },
-      "id": 222
+      "id": 223
     },
     {
       "type": "stat",
@@ -16941,7 +17027,7 @@
         "x": 0,
         "y": 483
       },
-      "id": 223
+      "id": 224
     },
     {
       "type": "timeseries",
@@ -17027,7 +17113,7 @@
         "x": 8,
         "y": 483
       },
-      "id": 224
+      "id": 225
     },
     {
       "type": "stat",
@@ -17090,7 +17176,7 @@
         "x": 16,
         "y": 483
       },
-      "id": 225
+      "id": 226
     },
     {
       "type": "timeseries",
@@ -17180,7 +17266,7 @@
         "x": 0,
         "y": 491
       },
-      "id": 226
+      "id": 227
     },
     {
       "type": "stat",
@@ -17248,7 +17334,7 @@
         "x": 6,
         "y": 491
       },
-      "id": 227
+      "id": 228
     },
     {
       "type": "stat",
@@ -17316,7 +17402,7 @@
         "x": 12,
         "y": 491
       },
-      "id": 228
+      "id": 229
     },
     {
       "type": "stat",
@@ -17384,7 +17470,7 @@
         "x": 18,
         "y": 491
       },
-      "id": 229
+      "id": 230
     },
     {
       "type": "stat",
@@ -17452,7 +17538,7 @@
         "x": 0,
         "y": 499
       },
-      "id": 230
+      "id": 231
     },
     {
       "type": "timeseries",
@@ -17538,7 +17624,7 @@
         "x": 8,
         "y": 499
       },
-      "id": 231
+      "id": 232
     },
     {
       "type": "timeseries",
@@ -17648,7 +17734,7 @@
         "x": 16,
         "y": 499
       },
-      "id": 232
+      "id": 233
     },
     {
       "type": "stat",
@@ -17712,7 +17798,7 @@
         "x": 0,
         "y": 507
       },
-      "id": 233
+      "id": 234
     },
     {
       "type": "stat",
@@ -17784,7 +17870,7 @@
         "x": 6,
         "y": 507
       },
-      "id": 234
+      "id": 235
     },
     {
       "type": "timeseries",
@@ -17870,7 +17956,7 @@
         "x": 12,
         "y": 507
       },
-      "id": 235
+      "id": 236
     },
     {
       "type": "timeseries",
@@ -17956,7 +18042,7 @@
         "x": 18,
         "y": 507
       },
-      "id": 236
+      "id": 237
     },
     {
       "type": "row",
@@ -17969,7 +18055,7 @@
         "x": 0,
         "y": 515
       },
-      "id": 237
+      "id": 238
     },
     {
       "type": "stat",
@@ -18033,7 +18119,7 @@
         "x": 0,
         "y": 516
       },
-      "id": 238
+      "id": 239
     },
     {
       "type": "stat",
@@ -18107,7 +18193,7 @@
         "x": 4,
         "y": 516
       },
-      "id": 239
+      "id": 240
     },
     {
       "type": "stat",
@@ -18185,7 +18271,7 @@
         "x": 8,
         "y": 516
       },
-      "id": 240
+      "id": 241
     },
     {
       "type": "stat",
@@ -18267,7 +18353,7 @@
         "x": 12,
         "y": 516
       },
-      "id": 241
+      "id": 242
     },
     {
       "type": "timeseries",
@@ -18353,7 +18439,7 @@
         "x": 16,
         "y": 516
       },
-      "id": 242
+      "id": 243
     },
     {
       "type": "row",
@@ -18366,7 +18452,7 @@
         "x": 0,
         "y": 522
       },
-      "id": 243
+      "id": 244
     },
     {
       "type": "logs",
@@ -18407,7 +18493,7 @@
         "x": 0,
         "y": 523
       },
-      "id": 244
+      "id": 245
     },
     {
       "type": "logs",
@@ -18448,7 +18534,7 @@
         "x": 12,
         "y": 523
       },
-      "id": 245
+      "id": 246
     }
   ]
 }

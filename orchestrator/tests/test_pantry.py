@@ -52,6 +52,10 @@ class TestParseQty:
         assert pm._parse_qty(20_000) == pm.MAX_QTY
         assert pm._parse_qty(float("inf")) == pm.MAX_QTY
 
+    def test_huge_integer_is_rejected_not_a_crash(self):
+        # json.loads turns a 400-digit literal into an int, which float() can't hold.
+        assert pm._parse_qty(10**400) is None
+
 
 class TestParseIntDays:
     @pytest.mark.parametrize(
@@ -280,6 +284,37 @@ class TestConsumeOutDelete:
         assert pm.get_item(item["id"]) is None
         ev = pm.get_events(item["id"])[0]
         assert ev["kind"] == "remove" and ev["after"] is None and ev["before"]["name"] == "Crackers"
+
+    def test_restock_item_by_id(self):
+        c = add("Bagels", qty=2)
+        lv = add("Jam", category="condiment")
+        pm.mark_out(lv["id"])
+        assert pm.restock_item(c["id"])["item"]["qty"] == 3
+        res = pm.restock_item(lv["id"])
+        assert res["merged"] is True and res["item"]["level"] == "full" and res["item"]["is_out"] is False
+        ev = pm.get_events(lv["id"])[0]
+        assert (ev["kind"], ev["note"]) == ("add", "restock")
+        assert pm.restock_item(12345)["ok"] is False
+
+    def test_count_live_items_and_would_merge(self):
+        add("Rice", qty=1, location="pantry")
+        gone = add("Salsa", location="fridge")
+        pm.update_item(gone["id"], {"status": "gone"})
+        assert pm.count_live_items() == 1
+        assert pm.would_merge("rice", "pantry") is True
+        assert pm.would_merge("Rice", "fridge") is False  # another place
+        assert pm.would_merge("salsa", "fridge") is False  # gone items never take a restock
+        assert pm.would_merge("<>", "pantry") is False
+
+    def test_add_to_grocery(self):
+        from orchestrator import state_store
+
+        assert pm.add_to_grocery("Milk") == "added"
+        assert pm.add_to_grocery("MILK") == "already"
+        assert pm.add_to_grocery("Eggs", max_open=1) == "full"
+        assert pm.add_to_grocery("Milk", max_open=1) == "already"  # already listed beats full
+        assert pm.add_to_grocery("Eggs", max_rows=1) == "full"
+        assert [i["item"] for i in state_store.get_shopping_list("grocery")] == ["Milk"]
 
     @pytest.mark.parametrize("fn", ["consume_item", "mark_out", "delete_item"])
     def test_missing(self, fn):
