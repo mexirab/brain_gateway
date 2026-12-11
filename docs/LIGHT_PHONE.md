@@ -12,7 +12,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
-- **Workout**: today's gym session, one set at a time (server routes ready; the app is next).
+- **Workout** (Workout 1.0.0): today's gym session, one set at a time, with a rest timer that buzzes, and logging that works with no signal.
 - **Pantry**: the kitchen stock (fridge, freezer, pantry): used one, it's out (onto the grocery list), got more, add by typing.
 
 Default off (`LIGHT_ENABLED=false`).
@@ -238,6 +238,8 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - Logging fills in a planned set by its id and overwrites it, so the phone can resend; the exercise comes from the row. Timed or not follows the rule the phone is shown (`exercise_measure`); a loaded lift needs a weight.
   - Log and end reach only a workout started in the last 36 h: older history is the dashboard's.
   - Swaps, setup, history and how-to photos stay on the dashboard; how-to steps come as plain text.
+  - The app (jess-light `workout/`, its README has the screens): DONE and END go through the same offline outbox as Shopping (`workout-outbox` job), so sets logged with no signal land once Jupiter answers; planning and how-to need Jupiter. The phone asks for a weight exactly when the log would refuse one (a rep set with `gear` or a planned weight). A saved workout from an earlier day isn't shown as today's, so it can't take today's sets offline.
+  - The rest timer is a LightOS alert, so it wakes and buzzes the phone with the screen off; that needs notifications allowed for Workout (it asks once after pairing).
 - **Budget** (`routes_light_budget.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): Actual Budget at a glance, and add a purchase. Off by default.
   - **Only the Budget app's own pairing** gets in (403 `tool_not_allowed` for any other, Jess and Shopping included). Each app sends `tool` in `POST /device`; Jupiter records it on the device's first registration and never changes it (a different one later is 409 `tool_mismatch`, logged as a WARNING), and a pairing from before the field stays without one. So a leaked Shopping pairing can't read or add to the budget as itself; it still holds LIGHT_TOKEN, so rotate the token (Rotating the token, above) before you next open a pairing window. The lock is one-way: the Budget pairing can still use every other `/light/v1` route, as any pairing can.
   - **Pairing:** a pairing window never approves the Budget app (`light_push.LOCKED_TOOLS`), so anyone with LIGHT_TOKEN can't slip a Budget device into a window you open for something else. Run `light_pair.py` and scan its code in the Budget app as usual; the script then prints the waiting Budget device's id and the command to approve it (`light_pair.py --approve <id>`): check the id matches what the app shows. A Budget device that asks outside a window posts an inbox card that names the app. `--list` shows `tool=budget`.

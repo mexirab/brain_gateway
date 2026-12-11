@@ -27,6 +27,22 @@ Files: `orchestrator/pantry_consumption.py`, `state_store.py`, `config.py`, `sha
 
 ---
 
+## [Unreleased] — Light Phone: Workout app 1.0.0, `gear` on the Workout routes (2026-12-11)
+
+The jess-light Workout tool (1.0.0) is built on the routes in "Light Phone: Workout tool routes" further down. One server change it needs. The app sends `tool: "workout"` in `POST /device`, so Jupiter records its pairing as Workout's.
+
+### Why
+The phone has to ask for a weight exactly when Jupiter's log route will refuse a set without one (`weight_required`). The phone was only told `bodyweight`, so it couldn't tell an exercise with catalog gear from a name not in the catalog, which needs no weight. It would have demanded a made-up weight, and that weight would go into progression.
+
+### Changed
+- **`GET /light/v1/workout`** (and `/start`): each exercise also has `gear`: catalog equipment that isn't bodyweight. The phone falls back to `!bodyweight` when it's missing.
+- **`docs/LIGHT_PHONE.md`**: the Workout app (rest alert, offline logging, the notification permission).
+
+### Upgrade
+CI deploys the orchestrator. Nothing to set on Jupiter. Phone: sideload Workout 1.0.0, pair it as its own device (`scripts/light_pair.py`) and approve it, then allow notifications when it asks (the rest alert needs them).
+
+---
+
 ## [Unreleased] — Light Phone: the Pantry tool (2026-12-11)
 
 Branch `feat/light-pantry`. The phone side is Pantry 1.0.0 (jess-light `pantry/`), a new tool that pairs as its own device.

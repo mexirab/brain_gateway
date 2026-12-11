@@ -194,6 +194,7 @@ class TestToday:
         assert [e["name"] for e in today["exercises"]] == ["Bench Press", "Plank", "Push-Up"]
         bench, plank, push = today["exercises"]
         assert (bench["measure"], bench["bodyweight"], bench["rest_seconds"]) == ("reps", False, 120)
+        assert (bench["gear"], plank["gear"], push["gear"]) == (True, False, False)
         assert bench["note"] == "+5 lb from last time"
         assert [s["id"] for s in bench["sets"]] == ids["Bench Press"]
         assert bench["sets"][0]["target_weight_lbs"] == 135.0 and bench["sets"][0]["target_reps"] == 8
@@ -350,6 +351,15 @@ class TestLog:
             f"{BASE}/sets/{ids['Push-Up'][0]}/log", headers=_headers(), json={"workout_id": wid, "reps": 12}
         )
         assert r.status_code == 200 and r.json()["set"]["weight_lbs"] is None
+
+    def test_a_name_not_in_the_catalog_has_no_gear_and_needs_no_weight(self, paired):
+        # The phone asks for a weight exactly when "gear" (or a planned weight) says the log will.
+        wid = state_store.create_workout("upper", True)
+        sid = state_store.add_planned_set(wid, "Sled Push Backward", [], 1, 10, None, None, None, 60)
+        ex = paired.get(BASE, headers=_headers()).json()["today"]["exercises"][0]
+        assert (ex["bodyweight"], ex["gear"]) == (False, False)
+        r = paired.post(f"{BASE}/sets/{sid}/log", headers=_headers(), json={"workout_id": wid, "reps": 10})
+        assert r.status_code == 200
 
     def test_rep_set_needs_reps(self, paired):
         wid, ids = _plan()
@@ -607,6 +617,7 @@ CONTRACT_TODAY = {
                 "name": "Bench Press",
                 "measure": "reps",
                 "bodyweight": False,
+                "gear": True,
                 "rest_seconds": 120,
                 "note": "+5 lb from last time",
                 "sets": [
@@ -627,6 +638,7 @@ CONTRACT_TODAY = {
                 "name": "Plank",
                 "measure": "seconds",
                 "bodyweight": True,
+                "gear": False,
                 "rest_seconds": 45,
                 "note": None,
                 "sets": [

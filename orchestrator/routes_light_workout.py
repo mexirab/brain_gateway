@@ -119,6 +119,12 @@ def _path_id(raw: str) -> Optional[int]:
 # --- the phone's view of a workout ---
 
 
+def _has_gear(equipment: Optional[str]) -> bool:
+    """Catalog equipment that isn't bodyweight (None: not in the catalog). The phone's ``gear``
+    and _log's ``weight_required`` both use this, so they can't drift apart."""
+    return equipment not in (None, "bodyweight")
+
+
 def _num(value: Any) -> Optional[float]:
     return float(value) if value not in (None, "") else None
 
@@ -152,6 +158,9 @@ def _phone_today(status: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "name": ex["name"],
                 "measure": ex.get("measure") or "reps",
                 "bodyweight": ex.get("equipment") == "bodyweight",
+                # Catalog gear: _log then refuses a rep set without a weight (weight_required).
+                # False for a name not in the catalog (equipment None), which takes one but needn't.
+                "gear": _has_gear(ex.get("equipment")),
                 "rest_seconds": _int(ex.get("rest_seconds")),
                 "note": ex.get("note") or None,
                 "sets": [_phone_set(s) for s in (ex.get("sets") or [])[:MAX_SETS]],
@@ -294,7 +303,7 @@ def _log(
         return "seconds_required", {}
     if not timed and reps is None:
         return "reps_required", {}
-    loaded = (bool(known) and known.get("equipment") != "bodyweight") or bool(row.get("target_weight_lbs"))
+    loaded = _has_gear(known.get("equipment")) or bool(row.get("target_weight_lbs"))
     if not timed and loaded and not weight:
         # Saved without a weight, a loaded set reads as a miss and can trigger a weight cut.
         return "weight_required", {}
