@@ -4,6 +4,29 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pantry ledger retention (2026-12-11)
+
+Branch `feat/pantry-events-retention`. No owner step: CI deploys it; set `PANTRY_EVENTS_RETENTION_DAYS` in `.env` only to change the 365-day default.
+
+### Why
+Nothing ever deleted from `pantry_events`. Every real stock change writes a row with two JSON snapshots into `brain_state.db`, which reminders, focus and chat share and which goes to Saturn nightly. The security review of the Light Phone Pantry tool found that an approved phone (or a stolen `LIGHT_TOKEN` + device id) tapping "used one" / "got more" at the rate limit could add ~170k rows (~60 MB) a day. Retention bounds normal history. It is not the flood control: that is the Light Pantry tool's per-device daily write limit and `PantryWriteRateHigh` (the entry below).
+
+### Added
+- **Daily prune** (`pantry_consumption.prune_events`, end of the 04:15 `pantry_decay` job, on its own error path): deletes ledger rows older than `PANTRY_EVENTS_RETENTION_DAYS`, oldest first by id, 1000 per short transaction, up to 2M a run.
+  - Undo never loses its rows: every undo reader is time-limited below the 30-day floor (`undo_cook` 14 days, `undo_other` 48 h, `recent_other` 14 days), so nothing is kept past the window and retention is a hard bound.
+  - A row stamped by a fast clock holds the walk back (fails safe) and is reported as `held_back`.
+- **`PANTRY_EVENTS_RETENTION_DAYS`** (default 365, 30–3650): below 30, 0 or not a number → 365; above 3650 → 3650. Logs, never raises.
+- **`bgw_pantry_events_pruned_total`**, **`bgw_pantry_events_prune_runs_total{result=ok|capped|held_back|error}`** (pre-seeded). Grafana: "Pantry Ledger Rows Pruned (/30d)" and "Pantry Ledger Prune Runs (/30d)", own row under the pantry consumption row.
+- **Alert `PantryLedgerPruneFailing`** (info, quiet `pushover-quiet`, once a day): the prune failed on two runs in a row (`[50h]`) with no `ok` / `capped` / `held_back` run. `held_back` alone never notifies (it fails safe and clears itself). Runbook: `monitoring/README.md` → Pantry ledger prune.
+
+### Changed
+- **"Undo cooked" works for 14 days** (`UNDO_COOK_DAYS`; dashboard, chat `meal_plan uncook`): after that it answers 409 "too long ago to undo — fix amounts by hand", like the off-plan undo after 48 h. It had no limit. New column `meal_plan_entries.cooked_at` (added by migration at startup, which also dates meals already marked cooked from their ledger rows, else their prep batch, else the planned day; cleared on undo). At undo time the newest of `cooked_at`, the cook's ledger rows and its batch counts. A refusal logs INFO `[PANTRY] Entry <id> undo refused: cooked ~N day(s) ago (limit 14, from …)`.
+- `recent_other`'s 14-day cap is now the constant `RECENT_OTHER_MAX_DAYS`. The `pantry_decay` job's name and startup line mention the prune.
+
+Files: `orchestrator/pantry_consumption.py`, `state_store.py`, `config.py`, `shared.py`, `metrics.py`, `orchestrator.py`, `tests/test_pantry_retention.py`, `tests/test_pantry_consumption.py`, `tests/fixtures_pantry.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated JSON), `docs/PANTRY.md`, `docs/ENV_VARS.md`, `TECHNICAL_REFERENCE.md`, `jess-features/F-015-pantry-meal-prep.md`, `monitoring/README.md`.
+
+---
+
 ## [Unreleased] — Light Phone: the Pantry tool (2026-12-11)
 
 Branch `feat/light-pantry`. The phone side is Pantry 1.0.0 (jess-light `pantry/`), a new tool that pairs as its own device.

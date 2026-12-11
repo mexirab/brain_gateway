@@ -17,6 +17,9 @@ The pantry stays roughly right without anyone logging every egg:
    batches past their good-until date.
 4. The weekly fridge check — a Saturday-evening nudge to photograph the
    shelves; the stock-take then also lists what Jess expected but didn't see.
+5. Ledger retention — the same daily job deletes ``pantry_events`` rows older
+   than PANTRY_EVENTS_RETENTION_DAYS (``prune_events``). Every undo reads only
+   rows younger than the 30-day floor, so nothing is kept past the window.
 
 Logs carry ids and counts only (docs/PRIVACY.md).
 """
@@ -38,6 +41,8 @@ from orchestrator.metrics import (
     PANTRY_COOK_EVENTS,
     PANTRY_DECAY,
     PANTRY_DECAY_LAST_RUN,
+    PANTRY_EVENTS_PRUNE_RUNS,
+    PANTRY_EVENTS_PRUNED,
     PANTRY_FRIDGE_CHECK,
     PANTRY_PORTIONS_EATEN,
     PANTRY_REMINDER_DONE,
@@ -61,6 +66,9 @@ _UNIT_AFTER_NUMBER = re.compile(
 # "Ate one" / a cooked dinner can be undone this long after (meal logs are
 # matched inside this window, so an old log is never removed by mistake).
 UNEAT_WINDOW_HOURS = 24
+# A planned prep/dinner marked cooked can be undone for two weeks. Must stay
+# below the ledger prune's RETENTION_MIN_DAYS: undo reads the cook's ledger rows.
+UNDO_COOK_DAYS = 14
 
 
 def _undo_window_start() -> str:
@@ -171,8 +179,9 @@ def cook_entry(entry_id: int, source: str = "dashboard") -> Dict[str, Any]:
         if not plan or plan["status"] != "active":
             return {"ok": False, "error": "accept the plan before marking meals cooked", "status_code": 409}
         cur = conn.execute(
-            "UPDATE meal_plan_entries SET status = 'cooked' WHERE id = ? AND status IN ('planned', 'skipped')",
-            (entry_id,),
+            "UPDATE meal_plan_entries SET status = 'cooked', cooked_at = ? "
+            "WHERE id = ? AND status IN ('planned', 'skipped')",
+            (_now(), entry_id),
         )
         if cur.rowcount != 1:
             return {"ok": False, "error": f"already marked {entry['status']}", "status_code": 409}
@@ -239,9 +248,37 @@ def cook_entry(entry_id: int, source: str = "dashboard") -> Dict[str, Any]:
     }
 
 
+def _cook_time(entry: Dict[str, Any], events: List[Any], batch: Optional[Any]) -> tuple[str, str]:
+    """When this cook happened, and from what: the newest of the entry's
+    ``cooked_at``, this cook's ledger rows and its prep batch (the newest, so
+    a ``cooked_at`` left stale by an older image after a rollback can't make
+    a fresh cook look old); a cook from before ``cooked_at`` with none of
+    those falls back to the planned day (date only: errs strict by < 1 day)."""
+    found = {
+        "cooked_at": entry.get("cooked_at"),
+        "ledger": max((e["at"] for e in events), default=None),
+        "batch": batch["cooked_at"] if batch else None,
+    }
+    present = {via: at for via, at in found.items() if at}
+    if not present:
+        return entry["day"], "planned_day"
+    via = max(present, key=present.get)
+    return present[via], via
+
+
+def _days_ago(at: str) -> int:
+    """Whole days since an ISO date / timestamp (-1: unparseable)."""
+    try:
+        return (datetime.now() - datetime.fromisoformat(at)).days
+    except (TypeError, ValueError):
+        return -1
+
+
 def undo_cook(entry_id: int) -> Dict[str, Any]:
     """A mis-tap: put every deducted item back exactly as it was and drop the
-    prep batch (only while none of its portions has been eaten)."""
+    prep batch (only while none of its portions has been eaten). Only within
+    UNDO_COOK_DAYS of the cook, which stays under the ledger prune's
+    RETENTION_MIN_DAYS floor, so the rows it reads are always there."""
     with state_store.get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         entry = _entry(conn, entry_id)
@@ -265,6 +302,17 @@ def undo_cook(entry_id: int) -> Dict[str, Any]:
             "ORDER BY id DESC",
             (entry_id, last_undo),
         ).fetchall()
+        cutoff = (datetime.now() - timedelta(days=UNDO_COOK_DAYS)).isoformat(timespec="seconds")
+        when, via = _cook_time(entry, events, batch)
+        if when < cutoff:
+            logger.info(
+                "[PANTRY] Entry %s undo refused: cooked ~%d day(s) ago (limit %d, from %s)",
+                entry_id,
+                _days_ago(when),
+                UNDO_COOK_DAYS,
+                via,
+            )
+            return {"ok": False, "error": "too long ago to undo — fix amounts by hand", "status_code": 409}
         restored = _restore(conn, events, "uncook", entry_id)
         conn.execute(
             "INSERT INTO pantry_events (item_id, kind, source, ref_type, ref_id, note, at) "
@@ -274,7 +322,7 @@ def undo_cook(entry_id: int) -> Dict[str, Any]:
         if batch:
             conn.execute("UPDATE prep_batches SET status = 'undone', portions_left = 0 WHERE id = ?", (batch["id"],))
             conn.execute("UPDATE meal_plan_entries SET prep_batch_id = NULL WHERE prep_batch_id = ?", (batch["id"],))
-        conn.execute("UPDATE meal_plan_entries SET status = 'planned' WHERE id = ?", (entry_id,))
+        conn.execute("UPDATE meal_plan_entries SET status = 'planned', cooked_at = NULL WHERE id = ?", (entry_id,))
         conn.execute("UPDATE recipes SET times_cooked = MAX(times_cooked - 1, 0) WHERE id = ?", (entry["recipe_id"],))
     if entry["slot"] == "dinner":
         # The cooked dinner also logged a meal; a mis-tap shouldn't calm the
@@ -323,6 +371,7 @@ def skip_entry(entry_id: int) -> Dict[str, Any]:
 
 MAX_OTHER_ITEMS = 30
 OTHER_UNDO_HOURS = 48  # an off-plan cook can be undone for two days
+RECENT_OTHER_MAX_DAYS = 14  # recent_other() never reads further back than this
 
 
 REPEAT_WINDOW_MINUTES = 10  # the same items again this soon is a double tap / repeated call
@@ -456,7 +505,7 @@ def undo_other(cook_id: Optional[int] = None) -> Dict[str, Any]:
 
 def recent_other(days: int = 2) -> List[Dict[str, Any]]:
     """Off-plan cooks of the last ``days`` days, newest first, with what each used."""
-    days = max(1, min(int(days), 14))
+    days = max(1, min(int(days), RECENT_OTHER_MAX_DAYS))
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     undo_cutoff = (datetime.now() - timedelta(hours=OTHER_UNDO_HOURS)).isoformat(timespec="seconds")
     with state_store.get_db() as conn:
@@ -723,12 +772,16 @@ def seed_decay_gauge() -> None:
 
 
 def run_decay() -> Dict[str, int]:
-    """Daily job wrapper — errors are logged, never raised into the scheduler."""
+    """Daily job wrapper — errors are logged, never raised into the scheduler.
+    The ledger prune runs after the expiry pass on its own error path, so a
+    failure in one never skips the other."""
     try:
-        return _run_decay()
+        result = _run_decay()
     except Exception as e:
         logger.error("[PANTRY] Decay failed: %s", type(e).__name__, exc_info=True)
-        return {"items": 0, "batches": 0}
+        result = {"items": 0, "batches": 0}
+    prune_events()
+    return result
 
 
 def _run_decay() -> Dict[str, int]:
@@ -770,6 +823,136 @@ def _run_decay() -> Dict[str, int]:
     state_store.set_app_state(DECAY_LAST_RUN_KEY, str(stamp))
     logger.info("[PANTRY] Decay: %d item(s) probably gone, %d batch(es) expired", items, batches)
     return {"items": items, "batches": batches}
+
+
+# ---------------------------------------------------------------------------
+# Ledger retention
+# ---------------------------------------------------------------------------
+
+# The floor config.py enforces on PANTRY_EVENTS_RETENTION_DAYS, re-checked
+# here. It must stay above every time-limited reader of the ledger:
+# undo_cook (UNDO_COOK_DAYS), undo_other (OTHER_UNDO_HOURS) and recent_other
+# (RECENT_OTHER_MAX_DAYS). test_pantry_retention pins it.
+RETENTION_MIN_DAYS = 30
+PRUNE_BATCH = 1000  # rows per transaction: the write lock is held for milliseconds
+# Up to 2M rows a run; the rest goes on the next run. Above the worst-case
+# write rate (4 paired Light tools x 120 taps a minute ≈ 690k rows a day), so
+# the prune can't fall behind for good.
+PRUNE_MAX_BATCHES = 2000
+# An out-of-order row holding the walk back for less than this (DST, a TZ
+# change) clears itself without a report.
+HOLD_SLACK_DAYS = 7
+
+
+def prune_events(now: Optional[datetime] = None) -> int:
+    """Delete ``pantry_events`` rows older than PANTRY_EVENTS_RETENTION_DAYS.
+    Returns rows deleted. Errors are logged and counted, never raised.
+
+    Without this the ledger only grows (every real stock change is a row with
+    two JSON snapshots) in brain_state.db, which reminders, focus and chat
+    share. Retention bounds normal history; it is not the flood control
+    (window x rate is still large): that is routes_light_pantry's
+    DAILY_WRITE_LIMIT plus the PantryWriteRateHigh alert.
+    Freed pages are reused, and the Sunday db_maintenance VACUUM shrinks the
+    file. Not a privacy erase: pruned rows stay in free pages until then, and
+    in the nightly state backups.
+
+    Undo safety — every ledger reader that undoes something is time-limited
+    below the RETENTION_MIN_DAYS floor (30), so nothing it reads is ever old
+    enough to go: ``undo_cook`` reads a cook's rows for UNDO_COOK_DAYS (14),
+    ``undo_other`` for OTHER_UNDO_HOURS (48 h), and ``recent_other`` looks
+    back RECENT_OTHER_MAX_DAYS (14). No row is kept past the window, so
+    retention is a hard bound on history, except while a ``held_back`` row
+    holds the walk (below) or the feature is off (the job only runs with
+    PANTRY_ENABLED).
+
+    Walk: oldest row first by id, one short transaction per batch, stopping
+    at the first row inside the window. Deleting a strict id prefix means an
+    ``uncook`` marker never goes before the older ``cook`` rows it closes,
+    even when the clock went back (DST), so a later undo can't give an old
+    cook back twice. The price: a row stamped by a fast clock holds the rows
+    behind it until it ages out itself. That fails safe (rows are kept) and
+    is reported as ``result="held_back"`` + a WARNING when the row is dated
+    in the future or rows more than HOLD_SLACK_DAYS past the window wait
+    behind it in the same batch. A row stamped years ahead holds it for
+    years: the runbook re-stamps it by hand. The prune trusts the clock: a
+    clock jumped forward deletes history early, and if it jumped 16+ days
+    across 04:15 and was then set back, an undo of a cook from before the
+    jump can restore nothing (its rows went) while still resetting the meal.
+    """
+    progress = {"deleted": 0}
+    try:
+        capped, held_back, days = _prune_events(now or datetime.now(), progress)
+    except Exception as e:
+        PANTRY_EVENTS_PRUNE_RUNS.labels(result="error").inc()
+        logger.error(
+            "[PANTRY] Ledger prune failed after %d row(s): %s", progress["deleted"], type(e).__name__, exc_info=True
+        )
+        return progress["deleted"]
+    deleted = progress["deleted"]
+    if capped:
+        PANTRY_EVENTS_PRUNE_RUNS.labels(result="capped").inc()
+        logger.warning("[PANTRY] Ledger prune: %d row(s) deleted, per-run cap hit; the rest goes next run", deleted)
+    elif held_back:
+        PANTRY_EVENTS_PRUNE_RUNS.labels(result="held_back").inc()
+        logger.warning(
+            "[PANTRY] Ledger prune: %d row(s) deleted, held back by out-of-order row %s; "
+            "rows behind it wait until it leaves the window in ~%d day(s)",
+            deleted,
+            *held_back,
+        )
+    else:
+        PANTRY_EVENTS_PRUNE_RUNS.labels(result="ok").inc()
+        logger.info("[PANTRY] Ledger prune: %d row(s) older than %d days deleted", deleted, days)
+    return deleted
+
+
+def _prune_events(now: datetime, progress: Dict[str, int]) -> tuple[bool, Optional[tuple[int, int]], int]:
+    """→ (per-run cap hit, (row id, days until it ages out) when an
+    out-of-order row holds the walk back, retention days used). Rows deleted
+    so far go in ``progress["deleted"]`` (kept up to date per committed
+    batch, so a failure can report them)."""
+    days = max(RETENTION_MIN_DAYS, int(shared.PANTRY_EVENTS_RETENTION_DAYS))
+    cutoff_dt = now - timedelta(days=days)
+    cutoff = cutoff_dt.isoformat(timespec="seconds")
+    hold_cutoff = (cutoff_dt - timedelta(days=HOLD_SLACK_DAYS)).isoformat(timespec="seconds")
+    now_iso = now.isoformat(timespec="seconds")
+    after_id = 0
+    for _ in range(PRUNE_MAX_BATCHES):
+        with state_store.get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT id, at FROM pantry_events WHERE id > ? ORDER BY id LIMIT ?",
+                (after_id, PRUNE_BATCH),
+            ).fetchall()
+            doomed: List[int] = []
+            young = None
+            stuck = False
+            for i, r in enumerate(rows):
+                if r["at"] >= cutoff:
+                    young = r
+                    stuck = r["at"] > now_iso or any(x["at"] < hold_cutoff for x in rows[i + 1 :])
+                    break
+                doomed.append(r["id"])
+            if doomed:
+                conn.execute(f"DELETE FROM pantry_events WHERE id IN ({','.join('?' * len(doomed))})", doomed)
+        if doomed:
+            progress["deleted"] += len(doomed)
+            PANTRY_EVENTS_PRUNED.inc(len(doomed))
+            after_id = doomed[-1]
+        if young is not None:
+            return False, ((young["id"], _days_until(young["at"], cutoff_dt)) if stuck else None), days
+        if len(rows) < PRUNE_BATCH:
+            return False, None, days
+    return True, None, days
+
+
+def _days_until(at: str, cutoff_dt: datetime) -> int:
+    """Days until a row dated ``at`` falls out of the window (-1: unparseable)."""
+    try:
+        return max(1, (datetime.fromisoformat(at) - cutoff_dt).days + 1)
+    except (TypeError, ValueError):
+        return -1
 
 
 def use_soon_line() -> Optional[str]:

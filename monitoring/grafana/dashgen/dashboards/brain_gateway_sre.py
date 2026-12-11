@@ -2645,7 +2645,8 @@ def build() -> dict:
     row, y = grid_row(pantry_row, y, heights=[8, 8, 8, 8, 8, 8])
     panels.extend(row)
 
-    # Phase 4: consumption tracking. Weekly volume — no alerts.
+    # Phase 4: consumption tracking. Weekly volume — no alerts (but the ledger
+    # prune row below has PantryLedgerPruneFailing).
     consumption_row = [
         timeseries(
             "Cooked & Portions Eaten (/7d)",
@@ -2675,10 +2676,36 @@ def build() -> dict:
             thresholds=[(None, "green"), (91800, "orange"), (176400, "red")],
             description="Seconds since the 04:15 expiry pass last completed (re-seeded from the DB at startup, "
             "so a restart doesn't hide a dead job). If it stops, the morning 'use today' line goes stale. "
+            "Stamped by the expiry pass only: stale while Prune Runs keeps growing = only the expiry pass "
+            "fails ('[PANTRY] Decay failed'); a job that stopped running stops both. "
             "No data = it hasn't completed since the feature was deployed.",
         ),
     ]
     row, y = grid_row(consumption_row, y, heights=[8, 8, 8])
+    panels.extend(row)
+
+    # Ledger retention (pantry_consumption.prune_events, same 04:15 job).
+    prune_row = [
+        stat(
+            "Pantry Ledger Rows Pruned (/30d)",
+            "sum(increase(bgw_pantry_events_pruned_total[30d]))",
+            unit="none",
+            description="pantry_events rows older than PANTRY_EVENTS_RETENTION_DAYS deleted by the 04:15 job. Nothing "
+            "is kept past the window: every undo works only on rows younger than the 30-day floor (Undo cooked 14 "
+            "days, off-plan undo 48 h), so a refused 'too long ago to undo' is the undo's own age limit, not the "
+            "prune. 0 is normal until the ledger is older than the window.",
+        ),
+        timeseries(
+            "Pantry Ledger Prune Runs (/30d)",
+            [("sum by (result) (increase(bgw_pantry_events_prune_runs_total[30d]))", "{{result}}")],
+            unit="none",
+            description="Daily prune outcomes: healthy = ok about 30. error = failed (logs: '[PANTRY] Ledger prune "
+            "failed'; alert PantryLedgerPruneFailing after two in a row); held_back = an out-of-order row stops "
+            "the walk, rows behind it wait (fails safe, no alert: check the clock); capped = over 2M rows in one "
+            "run, the rest goes the next day. Runbook: monitoring/README.md → Pantry ledger prune.",
+        ),
+    ]
+    row, y = grid_row(prune_row, y, heights=[6, 6])
     panels.extend(row)
 
     # -------------------------------------------------------- Background Jobs

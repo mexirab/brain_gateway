@@ -22,8 +22,8 @@ What lives here:
 - meal plans: ``recipe`` (the model's recipe JSON), ``fake_ask`` and
   ``SWAP_REPLY`` (meal_planner._ask stand-ins), ``store_plan`` / ``week_plan``
   (plans through the real ``_store_plan``), ``insert_plan`` / ``insert_batch``
-  / ``bare_recipe`` (rows inserted directly) and the row readers ``db``,
-  ``entry``, ``batches``, ``cooks``;
+  / ``bare_recipe`` (rows inserted directly), the row readers ``db``,
+  ``entry``, ``batches``, ``cooks`` and ``set_cooked_at``;
 - workouts: ``workout_session`` (a past planned session), ``workout_train_all``,
   ``workout_backdate``.
 """
@@ -88,6 +88,7 @@ def pantry_env(tmp_db, tmp_path, monkeypatch, pantry_meals):
         "PANTRY_BARCODE_LOOKUP_ENABLED": True,
         "PANTRY_OFF_URL": "https://off.example.test",
         "PANTRY_MAX_UPLOAD_MB": 15,
+        "PANTRY_EVENTS_RETENTION_DAYS": 365,
         "VISION_ENABLED": True,
         "VISION_MAX_IMAGE_SIZE": 20 * 1024 * 1024,
         "HELIOS_WAKE_ENABLED": False,
@@ -349,6 +350,13 @@ def insert_batch(recipe_id, good_until, portions=3, left=None, status="active"):
 def entry(entry_id):
     with db() as conn:
         return dict(conn.execute("SELECT * FROM meal_plan_entries WHERE id = ?", (entry_id,)).fetchone())
+
+
+def set_cooked_at(entry_id, days_ago):
+    """Move an entry's cook time into the past (undo_cook's 14-day limit)."""
+    ts = (datetime.now() - timedelta(days=days_ago)).isoformat(timespec="seconds")
+    with db() as conn:
+        conn.execute("UPDATE meal_plan_entries SET cooked_at = ? WHERE id = ?", (ts, entry_id))
 
 
 def batches():

@@ -404,7 +404,8 @@ CREATE TABLE IF NOT EXISTS meal_plan_entries (
     mode TEXT NOT NULL,
     portions INTEGER,
     status TEXT NOT NULL DEFAULT 'planned',
-    prep_batch_id INTEGER
+    prep_batch_id INTEGER,
+    cooked_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_meal_plan_entries_plan ON meal_plan_entries(plan_id);
@@ -626,6 +627,8 @@ def init_db():
             ("workout_programs", "deload_every_weeks", "INTEGER NOT NULL DEFAULT 6"),
             # F-015 phase 4: lunch entries point at the cooked batch they eat from.
             ("meal_plan_entries", "prep_batch_id", "INTEGER"),
+            # When a prep/dinner was marked cooked: undo_cook's 14-day limit.
+            ("meal_plan_entries", "cooked_at", "TEXT"),
             # How much to buy ("1.5 lb"), totalled from the meal plan's recipes.
             ("shopping_list", "amount", "TEXT"),
             # Timed sets (planks, cardio moves), rest between sets, own exercises.
@@ -642,6 +645,21 @@ def init_db():
             if col_name not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
                 logger.info(f"[STATE] Migrated {table}: added {col_name}")
+        # Meals marked cooked before cooked_at existed (or by an older image
+        # after a rollback): date them from this cook's ledger rows, else its
+        # prep batch, else the planned day. Runs at startup, so before the
+        # 04:15 ledger prune can take those rows; idempotent.
+        n = conn.execute(
+            "UPDATE meal_plan_entries SET cooked_at = COALESCE("
+            "(SELECT MAX(e.at) FROM pantry_events e WHERE e.ref_type = 'cook' AND e.kind = 'consume' "
+            "AND e.ref_id = meal_plan_entries.id AND e.id > (SELECT COALESCE(MAX(u.id), 0) FROM pantry_events u "
+            "WHERE u.ref_type = 'uncook' AND u.ref_id = meal_plan_entries.id)), "
+            "(SELECT MAX(b.cooked_at) FROM prep_batches b WHERE b.entry_id = meal_plan_entries.id "
+            "AND b.status != 'undone'), day) "
+            "WHERE status = 'cooked' AND cooked_at IS NULL"
+        ).rowcount
+        if n:
+            logger.info("[STATE] Dated %d cooked meal(s) from before cooked_at", n)
     # Seed exercises catalog (idempotent)
     try:
         from orchestrator.exercises_seed import EXERCISES

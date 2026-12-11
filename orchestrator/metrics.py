@@ -1958,6 +1958,22 @@ PANTRY_DECAY_LAST_RUN = Gauge(
     "Unix time the daily pantry expiry pass last completed (re-seeded at startup from app_state).",
 )
 
+PANTRY_EVENTS_PRUNED = Counter(
+    "bgw_pantry_events_pruned_total",
+    "pantry_events ledger rows deleted by the daily retention prune (older than PANTRY_EVENTS_RETENTION_DAYS).",
+)
+
+PANTRY_EVENTS_PRUNE_RUNS = Counter(
+    "bgw_pantry_events_prune_runs_total",
+    "Daily pantry ledger prune runs by outcome.",
+    # ok | capped (hit the per-run row cap; the rest goes on the next run) |
+    # held_back (an out-of-order row stopped the walk: dated in the future, or with rows
+    #   over a week past the window behind it; they're kept until it ages out) | error
+    ["result"],
+)
+for _r in ("ok", "capped", "held_back", "error"):
+    PANTRY_EVENTS_PRUNE_RUNS.labels(result=_r)
+
 PANTRY_FRIDGE_CHECK = Counter(
     "bgw_pantry_fridge_check_nudge_total",
     "Weekly fridge-check nudges.",

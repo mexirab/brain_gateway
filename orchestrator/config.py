@@ -179,6 +179,10 @@ class Settings(BaseSettings):
     # the network; results are cached in barcode_cache. Separate opt-in.
     pantry_barcode_lookup_enabled: bool = False
     pantry_off_url: str = "https://world.openfoodfacts.org"
+    # Days of pantry_events ledger kept; the daily pantry_decay job deletes
+    # older rows (pantry_consumption.prune_events). 30..3650; below 30 falls
+    # back to 365 (undo + "recent meals" read up to 14 days back).
+    pantry_events_retention_days: int = 365
     # Weekly meal planning (F-015 phase 2): diet profile + schedule YAML.
     diet_profile_path: str = "/app/data/diet_profile.yaml"
     # Exercise how-to library (photos + steps), filled by
@@ -1638,7 +1642,35 @@ class Settings(BaseSettings):
         if self.pantry_barcode_lookup_enabled and not self.pantry_off_url.startswith(("https://", "http://")):
             log.error("[CONFIG] PANTRY_OFF_URL must be an http(s) URL; disabling barcode lookup")
             object.__setattr__(self, "pantry_barcode_lookup_enabled", False)
+        # Too low falls back to the default, not the floor: 0 may mean "keep
+        # everything" and must never mean "delete almost everything".
+        if self.pantry_events_retention_days < 30:
+            log.error(
+                "[CONFIG] PANTRY_EVENTS_RETENTION_DAYS=%s is below the 30-day floor; using 365",
+                self.pantry_events_retention_days,
+            )
+            object.__setattr__(self, "pantry_events_retention_days", 365)
+        elif self.pantry_events_retention_days > 3650:
+            log.error(
+                "[CONFIG] PANTRY_EVENTS_RETENTION_DAYS=%s is above 3650; using 3650", self.pantry_events_retention_days
+            )
+            object.__setattr__(self, "pantry_events_retention_days", 3650)
         return self
+
+    @field_validator("pantry_events_retention_days", mode="before")
+    @classmethod
+    def _pantry_retention_parse(cls, v):
+        """A non-integer value falls back to 365 instead of failing startup
+        (optional-feature config logs, never raises)."""
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            import logging
+
+            logging.getLogger(__name__).error("[CONFIG] PANTRY_EVENTS_RETENTION_DAYS is not a whole number; using 365")
+            return 365
 
     @field_validator("movement_steps_threshold", mode="before")
     @classmethod

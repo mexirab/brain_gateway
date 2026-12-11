@@ -826,6 +826,22 @@ groups:
         annotations:
           summary: "Jess tried writes nobody asked for after reading outside content (blocked)"
           description: "Write calls refused in {{ $value | humanize }} chat turns in 6h by the write-tool gate. Nothing was saved, changed or fetched. Loki: {container=\"brain-orchestrator\"} | json | logger=\"orchestrator.tool_intent\" — each line names the tool, the action and trigger= (the tool, or photo, whose result made the turn strict; any tool outside the trusted list counts, not only mail and web; or announcement: a reply to a calendar / briefing / ambient / routine_event announcement (routine_event = a routine step that named a calendar event, and the rest of that routine), where a bare 'okay' is refused by design; trigger=announcement with only a plain routine step, reminder or selfcare nudge since the user's previous message is a misclassification: investigate (first look for the fail-closed 'Announcement history unreadable' / 'Announcement check failed' lines); earlier_announcement: such an announcement further back in the conversation; prior_reply: a reply to Jess's reply from a turn that read outside content — implicit requests ('the vet at 5', '5pm') cost a yes on those turns, and a vague offer answered with a yes is refused again, so two blocks in one conversation can be one exchange; an update_data meds or project change on such a turn needs words that state it, so one meds edit can be refused once or twice before the yes). bgw_tool_intent_decision_total by tool: via=untrusted_content = a write after outside text the user's words didn't ask for (possible injection); via=foreign_url = a look_it_up URL not in the user's message; allowed{via=~\"confirmed|confirmed_next_turn\"} rising alongside = real requests refused, the user had to say yes (tool_intent detector miss). Mode check: docker exec brain-orchestrator python -c 'from orchestrator import shared; print(shared.TOOL_INTENT_GATE)'. TOOL_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
+      - alert: PantryLedgerPruneFailing
+        # The daily pantry_events retention prune (pantry_decay job, 04:15, only
+        # with PANTRY_ENABLED) failed on 2 runs in a row with no good run: the
+        # ledger grows past PANTRY_EVENTS_RETENTION_DAYS. The pantry itself still
+        # works. held_back (an out-of-order row; fails safe, clears itself) counts
+        # as a good run: it shows on the panel + a WARNING, never a daily push.
+        # 50h = two daily runs + 2 h: with [2d] one run leaves the window ~a scrape
+        # before the next lands, and send_resolved turned that into RESOLVED +
+        # FIRING on ~1 day in 4. 1.5 absorbs increase() extrapolation.
+        expr: (sum(increase(bgw_pantry_events_prune_runs_total{result="error"}[50h])) >= 1.5) unless (sum(increase(bgw_pantry_events_prune_runs_total{result=~"ok|capped|held_back"}[50h])) > 0)
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "The pantry ledger prune has failed two days running"
+          description: "Old pantry_events rows are no longer being deleted (the pantry itself works). Loki: {container=\"brain-orchestrator\"} |= \"Ledger prune\" over the last 3 days (docker logs may have rotated). The ERROR line names the exception type; the traceback's last line the cause: database is locked = another writer held brain_state.db over 5 s at 04:15 (transient); disk I/O error / malformed = run the read-only quick_check in the runbook. Runbook: monitoring/README.md → Pantry ledger prune."
 
   # ===========================================================================
   # Self-Hosted App Server (Jupiter)
