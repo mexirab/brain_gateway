@@ -28,7 +28,7 @@ from orchestrator import (
 from orchestrator import pantry_consumption as pc
 from orchestrator import pantry_manager as pm
 from orchestrator.reminder_manager import get_reminder, selfcare_action_for_reminder
-from orchestrator.tests._helpers import metric_value
+from orchestrator.tests._helpers import capture_logs, metric_value
 from orchestrator.tests.fixtures_pantry import (
     SWAP_REPLY,
     add,
@@ -42,6 +42,7 @@ from orchestrator.tests.fixtures_pantry import (
     insert_plan,
     item,
     make_scan,
+    set_cooked_at,
     week_plan,
 )
 from orchestrator.tool_handlers import _reg_meal_plan as meal_plan_tool
@@ -286,6 +287,122 @@ class TestUndo:
         # Undone batches aren't listed or eaten from.
         assert pc.list_batches() == []
         assert pc.eat_portion()["status_code"] == 404
+
+    def test_cooked_at_set_and_cleared(self):
+        add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "1 can")])
+        pc.cook_entry(p["dinner_id"])
+        stamp = entry(p["dinner_id"])["cooked_at"]
+        assert stamp and abs((datetime.now() - datetime.fromisoformat(stamp)).total_seconds()) < 60
+        pc.undo_cook(p["dinner_id"])
+        assert entry(p["dinner_id"])["cooked_at"] is None
+
+    @pytest.mark.parametrize(
+        "age_days,ok",
+        [pytest.param(pc.UNDO_COOK_DAYS - 1, True, id="inside"), pytest.param(pc.UNDO_COOK_DAYS + 1, False, id="past")],
+    )
+    def test_undo_window(self, age_days, ok):
+        beans = add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "2 cans")])
+        pc.cook_entry(p["dinner_id"])  # 3
+        set_cooked_at(p["dinner_id"], age_days)
+        stamp = (datetime.now() - timedelta(days=age_days)).isoformat(timespec="seconds")
+        with db() as conn:  # the cook's ledger rows are as old as the cook
+            conn.execute("UPDATE pantry_events SET at = ? WHERE ref_type = 'cook'", (stamp,))
+        res = pc.undo_cook(p["dinner_id"])
+        assert res["ok"] is ok
+        if ok:
+            assert item(beans["id"])["qty"] == 5 and entry(p["dinner_id"])["status"] == "planned"
+        else:
+            assert res["status_code"] == 409 and "too long ago" in res["error"]
+            assert item(beans["id"])["qty"] == 3 and entry(p["dinner_id"])["status"] == "cooked"
+
+    def test_cook_from_before_cooked_at_uses_its_ledger_rows(self):
+        add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "1 can")])
+        pc.cook_entry(p["dinner_id"])
+        old = (datetime.now() - timedelta(days=pc.UNDO_COOK_DAYS + 1)).isoformat(timespec="seconds")
+        with db() as conn:
+            conn.execute("UPDATE meal_plan_entries SET cooked_at = NULL WHERE id = ?", (p["dinner_id"],))
+            conn.execute("UPDATE pantry_events SET at = ? WHERE ref_type = 'cook'", (old,))
+        assert pc.undo_cook(p["dinner_id"])["status_code"] == 409
+
+    @pytest.mark.parametrize("days_ago,ok", [pytest.param(0, True, id="recent"), pytest.param(20, False, id="old")])
+    def test_cook_from_before_cooked_at_without_rows_uses_the_planned_day(self, days_ago, ok):
+        p = insert_plan(dinner=[("saffron", "1 pinch")], start=date.today() - timedelta(days=days_ago))
+        assert pc.cook_entry(p["dinner_id"])["deducted"] == []  # nothing tracked: no ledger rows
+        with db() as conn:
+            conn.execute("UPDATE meal_plan_entries SET cooked_at = NULL WHERE id = ?", (p["dinner_id"],))
+        assert pc.undo_cook(p["dinner_id"])["ok"] is ok
+
+    def test_stale_cooked_at_doesnt_make_a_fresh_cook_look_old(self):
+        """After an image rollback the old undo leaves cooked_at behind; the
+        newest of cooked_at / the cook's ledger rows wins."""
+        beans = add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "1 can")])
+        pc.cook_entry(p["dinner_id"])
+        set_cooked_at(p["dinner_id"], 40)
+        assert pc.undo_cook(p["dinner_id"])["ok"]
+        assert item(beans["id"])["qty"] == 5
+
+    def test_prep_without_cooked_at_or_rows_uses_its_batch(self):
+        p = insert_plan(prep=[("saffron", "1 pinch")], start=date.today() - timedelta(days=20))
+        assert pc.cook_entry(p["prep_id"])["deducted"] == []
+        with db() as conn:
+            conn.execute("UPDATE meal_plan_entries SET cooked_at = NULL WHERE id = ?", (p["prep_id"],))
+        assert pc.undo_cook(p["prep_id"])["ok"]  # the batch was cooked now; the planned day is 20 days back
+
+    def test_refusal_logs_age_and_source_only(self):
+        add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "1 can")])
+        pc.cook_entry(p["dinner_id"])
+        set_cooked_at(p["dinner_id"], pc.UNDO_COOK_DAYS + 1)
+        with db() as conn:
+            conn.execute("UPDATE pantry_events SET at = '2000-01-01T00:00:00' WHERE ref_type = 'cook'")
+        with capture_logs("orchestrator.pantry_consumption") as logs:
+            assert pc.undo_cook(p["dinner_id"])["status_code"] == 409
+        expected = f"Entry {p['dinner_id']} undo refused: cooked ~{pc.UNDO_COOK_DAYS + 1} day(s) ago"
+        assert expected in logs.text and "from cooked_at" in logs.text
+        assert "Bean skillet" not in logs.text and "beans" not in logs.text.lower()
+
+    def test_migration_adds_cooked_at_to_an_old_table(self, tmp_path, monkeypatch):
+        path = str(tmp_path / "old.db")
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE meal_plan_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGER NOT NULL, "
+            "day TEXT NOT NULL, slot TEXT NOT NULL, recipe_id INTEGER, mode TEXT NOT NULL, portions INTEGER, "
+            "status TEXT NOT NULL DEFAULT 'planned')"
+        )
+        for day in ("2026-01-01", date.today().isoformat()):
+            conn.execute(
+                "INSERT INTO meal_plan_entries (plan_id, day, slot, mode, status) VALUES (1, ?, 'dinner', 'fresh', 'cooked')",
+                (day,),
+            )
+        conn.commit()
+        conn.close()
+        monkeypatch.setattr(state_store, "DB_PATH", path)
+        state_store.init_db()
+        with state_store.get_db() as c:
+            cols = {r[1] for r in c.execute("PRAGMA table_info(meal_plan_entries)")}
+            rows = [dict(r) for r in c.execute("SELECT * FROM meal_plan_entries ORDER BY id")]
+        assert {"prep_batch_id", "cooked_at"} <= cols
+        # No ledger rows or batch: init_db dates them from the planned day.
+        assert [r["cooked_at"] for r in rows] == ["2026-01-01", date.today().isoformat()]
+        state_store.init_db()  # idempotent
+        assert pc.undo_cook(rows[0]["id"])["status_code"] == 409
+        assert pc.undo_cook(rows[1]["id"]) == {"ok": True, "restored": 0}
+
+    def test_startup_dates_a_legacy_cook_from_its_ledger_rows(self):
+        add("Black beans", qty=5)
+        p = insert_plan(dinner=[("black beans", "1 can")], start=date.today() - timedelta(days=30))
+        pc.cook_entry(p["dinner_id"])
+        cook_at = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
+        with db() as conn:
+            conn.execute("UPDATE meal_plan_entries SET cooked_at = NULL WHERE id = ?", (p["dinner_id"],))
+            conn.execute("UPDATE pantry_events SET at = ? WHERE ref_type = 'cook'", (cook_at,))
+        state_store.init_db()
+        assert entry(p["dinner_id"])["cooked_at"] == cook_at  # the ledger, not the planned day 30 days back
+        assert pc.undo_cook(p["dinner_id"])["ok"]
 
     def test_refused_after_portion_eaten(self):
         add("Pearl barley", qty=2)

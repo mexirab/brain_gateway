@@ -1663,7 +1663,7 @@ async def _startup_logic():
             hour=4,
             minute=15,
             id="pantry_decay",
-            name="Pantry perishable / prep-batch expiry",
+            name="Pantry perishable / prep-batch expiry + ledger prune",
             replace_existing=True,
         )
         scheduler.add_job(
@@ -1675,7 +1675,7 @@ async def _startup_logic():
             replace_existing=True,
         )
         seed_decay_gauge()  # real last run from app_state, not now()
-        logger.info("[SCHEDULER] Pantry decay daily at 04:15; fridge-check tick every 15m")
+        logger.info("[SCHEDULER] Pantry decay + ledger prune daily at 04:15; fridge-check tick every 15m")
 
     # Helios wake-on-demand (PT-C): keep bgw_helios_plug_watts / bgw_helios_running
     # fresh so dashboards + alerts can trust them. Without this the gauges only
