@@ -1875,11 +1875,12 @@ PANTRY_SCAN_LATENCY = Histogram(
 PANTRY_EVENTS = Counter(
     "bgw_pantry_events_total",
     "Pantry inventory ledger writes by kind and source.",
-    # kind: add | consume | adjust | remove ; source: manual | chat | scan | barcode
+    # kind: add | consume | adjust | remove
+    # source: manual | chat | scan | barcode | receipt | cook | decay | light (the Light Phone's Pantry tool)
     ["kind", "source"],
 )
 for _k in ("add", "consume", "adjust", "remove"):
-    for _s in ("manual", "chat", "scan", "barcode", "receipt", "cook", "decay"):
+    for _s in ("manual", "chat", "scan", "barcode", "receipt", "cook", "decay", "light"):
         PANTRY_EVENTS.labels(kind=_k, source=_s)
 
 BARCODE_LOOKUP = Counter(
@@ -2567,6 +2568,20 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="workout", action=_a, result=_r)
+# pantry (routes_light_pantry.py) actions: list | use | out | more | still_have | add.
+# result: ok | merged (add: restocked an item already there) | replay | not_found |
+#         pantry_full | daily_limit (the phone spent its DAILY_WRITE_LIMIT) | bad_request |
+#         feature_off (PANTRY_ENABLED off) | error (503)
+for _a, _results in (
+    ("list", ("ok", "feature_off", "error")),
+    ("use", ("ok", "replay", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("out", ("ok", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("more", ("ok", "replay", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("still_have", ("ok", "not_found", "daily_limit", "bad_request", "feature_off", "error")),
+    ("add", ("ok", "merged", "replay", "pantry_full", "daily_limit", "bad_request", "feature_off", "error")),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="pantry", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
 #    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and

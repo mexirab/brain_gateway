@@ -2360,8 +2360,31 @@ def build() -> dict:
             "length_required line right after a phone update = the app started sending chunked "
             "bodies. No data = nothing refused in the hour.",
         ),
+        timeseries(
+            "Light Tool Actions (1d)",
+            [
+                (
+                    "sum by (tool, action, result) (increase(bgw_light_tool_actions_total[1d])) > 0",
+                    "{{tool}} {{action}} / {{result}}",
+                )
+            ],
+            unit="none",
+            span_nulls=False,
+            description="The single-purpose Light tools (Shopping, Workout, Pantry; "
+            "routes_light_<tool>.py), no LLM. ok / replay (a retried client_msg_id got the first "
+            "answer) / duplicate or merged (an add that matched an item already there) / "
+            "already_exists, already_ended (Workout: start or end a second time) / not_found (the "
+            "phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for "
+            "phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / "
+            "daily_limit (a paired device spent its 1000 pantry writes today: refused until "
+            "midnight; never normal: LightPantryDailyLimit, WARNING '[LIGHT] Pantry writes from "
+            "<id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the "
+            "poll rate while the tool is open) / "
+            "bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> "
+            "<action> … failed: <Class> at <file:line>'). No data = no tool used in a day.",
+        ),
     ]
-    row, y = grid_row(light_edge, y, heights=[8, 8, 8])
+    row, y = grid_row(light_edge, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
     # -------------------------------------------------------- Sleep Wind-Down
@@ -2556,8 +2579,10 @@ def build() -> dict:
     # -------------------------------------------------------- Pantry & Meal Plan
     # F-015. Vision stock-take scans (phase 1) and the weekly meal planner
     # (phase 2). Both put long calls on the single llama.cpp slot, so the
-    # planner latency and llama's own queue are shown side by side. Volume is
-    # ~weekly, so no rate alerts — this row is the forensic view.
+    # planner latency and llama's own queue are shown side by side. Scans and
+    # plans are ~weekly, so no rate alerts on them; the ledger itself has
+    # PantryWriteRateHigh (and Light writes LightPantryDailyLimit) — this row is
+    # the forensic view.
     r, y = row_divider("Pantry & Meal Plan", y)
     panels.append(r)
 
@@ -2594,7 +2619,7 @@ def build() -> dict:
         ),
         logs(
             "Pantry & Meal Plan Logs",
-            '{container="brain-orchestrator"} |~ "\\\\[(PANTRY|MEALPLAN)\\\\]"',
+            '{container="brain-orchestrator"} |~ "\\\\[(PANTRY|MEALPLAN)\\\\]|\\\\[LIGHT\\\\] Pantry"',
         ),
     ]
     pantry_row += [

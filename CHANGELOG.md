@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: the Pantry tool (2026-12-11)
+
+Branch `feat/light-pantry`. The phone side is Pantry 1.0.0 (jess-light `pantry/`), a new tool that pairs as its own device.
+
+### Why
+Pantry was only reachable from the dashboard or by asking Jess, and Jess needs Helios awake. "We're out of milk" should be one tap on the Light Phone, with no brain in the path.
+
+### Added
+- **`routes_light_pantry.py`** (`/light/v1/pantry`): `GET` (every active and maybe-gone item, all places, ≤ 500), `POST /items/{id}/use` / `out` / `more` / `still-have`, `POST /items` (add or restock). No LLM; approved device, then `PANTRY_ENABLED` (off: 404 `feature_off`). `out` also puts the item on the grocery list (the chat tool's rule) within the Shopping tool's caps (`grocery: added|already|full`). `use` / `more` / add replay a retried `client_msg_id` (per action and item); phone writes run one at a time, so an overlapping retry replays instead of counting twice. A tap that would change no amount only stamps the item seen (no ledger row). Phone adds stop at 500 non-gone items (a restock still passes). Each paired device gets 1000 writes a day (`DAILY_WRITE_LIMIT`, Jupiter's local day, counted in RAM; a replayed retry is free), then 409 `daily_limit` until midnight: flood control for the pantry ledger, which a stolen token could otherwise grow by ~170k rows a day per device at the bridge's rate limit. Ledger and `bgw_pantry_events_total` source `light`.
+- **`features.pantry`** in `POST /light/v1/device`.
+- **`pantry_manager`**: `restock_item(id)` (the merge branch of `add_item`, now `_restock_in`), `count_live_items()`, `would_merge(name, location)`, and `add_to_grocery(name, max_open?, max_rows?)` (moved from `tool_handlers._pantry_add_to_grocery`; returns `added|already|full`).
+- **Metrics**: `bgw_light_tool_actions_total{tool="pantry",…}` pre-seeded (37 series, `daily_limit` included); `bgw_pantry_events_total` source `light`.
+- **Alerts** (quiet, own route, 24h repeat): `PantryWriteRateHigh`, more than 500 pantry ledger rows from one source in an hour (the busiest real hour in 30 days was ~47; a stock-take commit is at most 200); `LightPantryDailyLimit`, any `daily_limit` refusal (a flood under 500/h, or a loop of no-op taps that writes no ledger rows).
+- **Grafana**: "Light Tool Actions (1d)" in the Light Phone row (by tool / action / result); the Pantry row's logs panel also shows `[LIGHT] Pantry` lines.
+
+### Changed
+- **`pantry_manager._parse_qty`** returns None for an integer too big for a float (a 400-digit JSON number crashed it with OverflowError).
+- **`routes_light_shopping`**: its database-error log line adds `exc_where` (file:line, no message).
+
+### Upgrade
+CI deploys the orchestrator. Then install Pantry 1.0.0 on the phone (Tool Manager, same signing key) and pair it: `python3 scripts/light_pair.py --url …` in your own terminal, scan with Pantry, check `--list` shows `<model> - Pantry`.
+
+Files: `orchestrator/routes_light_pantry.py` (new), `orchestrator/pantry_manager.py`, `orchestrator/tool_handlers.py`, `orchestrator/routes_light.py`, `orchestrator/routes_light_shopping.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_routes_light_pantry.py` (new), `orchestrator/tests/test_pantry.py`, `orchestrator/tests/test_metric_preseed.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ rendered JSON), `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `docs/LIGHT_PHONE.md`, `docs/PANTRY.md`, `TECHNICAL_REFERENCE.md`, `monitoring/README.md`.
+
+---
+
 ## [Unreleased] — Light Phone: the Budget tool, and the first write into Actual (2026-12-11)
 
 Branch `feat/light-budget`. The phone side is Budget 1.0.0 (jess-light `budget/`). Both flags are **off by default**: merging changes nothing live.

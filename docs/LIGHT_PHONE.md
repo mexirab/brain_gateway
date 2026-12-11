@@ -13,6 +13,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
 - **Workout**: today's gym session, one set at a time (server routes ready; the app is next).
+- **Pantry**: the kitchen stock (fridge, freezer, pantry): used one, it's out (onto the grocery list), got more, add by typing.
 
 Default off (`LIGHT_ENABLED=false`).
 
@@ -56,7 +57,7 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
 What an approved phone can do:
 - **Chat** goes through `/v1/chat/completions` (`light_chat.py`), the same relay as Telegram. So the phone has **full Jess**, behind the same `ha_intent` / `tool_intent` / `ha_guard` gates as every other channel.
 - **Shortcuts** can only run entries from `LIGHT_SHORTCUTS_PATH`, each checked by `ha_guard`.
-- **Tool devices** (Shopping, …) get the same whole `/light/v1` surface as Jess. Nothing confines a device to its own tool's routes yet.
+- **Tool devices** (Shopping, Pantry, …) get the same whole `/light/v1` surface as Jess, except Budget's routes, which only the Budget app's own pairing may call (`light_devices.tool`). So any approved device can also change the pantry and the grocery list.
 - **Inbox cards** resolve through `reminder_actions` (`via="light"`).
 - The self-audit digest (an ops report built from logs) stays off the phone.
 
@@ -244,6 +245,12 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - **Add** (also `ACTUAL_WRITE_ENABLED`): one transaction through `actual_writer.py`, the only write into Actual (`docs/BACKUP.md` → Actual Budget → The one write path). Jupiter records each purchase as `<device>:<client_msg_id>` (pending just before Actual's commit, done right after), so a resend (a lost answer, the phone's offline outbox days later) comes back `duplicate: true` instead of a second transaction. The transaction carries no imported id, so a bank sync or import merges with it like any entry typed in Actual. Limits: ≤ `LIGHT_BUDGET_MAX_CENTS` ($5,000), dated today (Jupiter's zone, +1 day for a phone ahead) back to 31 days, payee ≤ 50 and note ≤ 200 characters, an existing visible spending category or none, 30 adds an hour per device. An add answers within ~20 s (503 `actual_unavailable` past that: the phone retries; a pending record makes the retry look the transaction up in Actual first, so it's never written twice).
   - **Switch adding off:** `ACTUAL_WRITE_ENABLED=false` + recreate the orchestrator; purchases already on the phone wait (a 404 never drops one) and go out once it's back on.
   - **Known limits:** Actual's rules aren't run on a phone purchase; one added to an off-budget account doesn't appear in the phone's recent list (the sync mirrors on-budget spending only); restoring Actual from a backup loses phone purchases since that backup (they're in the logs by transaction id: `[LIGHT] Budget add from <dev8>: transaction <id> added`).
+- **Pantry** (`routes_light_pantry.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same inventory as the dashboard's `/pantry` and the `pantry` tool, while `PANTRY_ENABLED` is on (`features.pantry`). Photo stock-takes, receipts and the meal plan stay on the dashboard.
+  - One answer holds every place (≤ 500 items); the phone filters by place and FIND searches them all.
+  - "It's out" also puts the item on the grocery list, like the chat tool, unless it's already there or the list is at Shopping's caps (`grocery: full`).
+  - "Used one", "Got more" and Add take a `client_msg_id`, so a retry never counts twice; the phone's writes run one at a time. A tap that would change no amount only stamps the item seen (no ledger row).
+  - Add with the same name in the same place restocks it. Phone adds stop at 500 items that aren't gone (`pantry_full`).
+  - Each paired device gets 1000 changes a day (`daily_limit`, then only reading until midnight). Each Light tool pairs as its own device and any approved one may call these routes, so a leaked token reaches 1000 a day per device. Real use is tens a day: the limit stops a stuck app or a stolen token from flooding the pantry history. The count is in RAM: an orchestrator restart (or re-pairing) unlocks a device today. Pantry changes made by talking to Jess don't count toward it. Alerts `LightPantryDailyLimit` and `PantryWriteRateHigh` (`monitoring/README.md` → Pantry writes).
 
 ## Find my phone
 
@@ -261,13 +268,14 @@ LightOS gives tools no push and no location, so "find" means "ring" (`light_ring
 
 ## Monitoring
 
-Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}`. Find my phone: `bgw_light_ring_events_total{event}`. What Jess made: `bgw_light_media_served_total{type,result}`. Photos: `bgw_light_photo_uploads_total{result}`.
+Voice: `bgw_light_voice_turns_total{kind,result}` and `bgw_light_voice_stage_seconds{stage}` (`monitoring/README.md`). Tools: `bgw_light_tool_actions_total{tool,action,result}` (`tool` shopping / workout / pantry; Grafana "Light Tool Actions"). Find my phone: `bgw_light_ring_events_total{event}`. What Jess made: `bgw_light_media_served_total{type,result}`. Photos: `bgw_light_photo_uploads_total{result}`.
 
 Alerts:
 - `LightPushFailing`: no successful wake in 6 h while wakes fail.
 - `LightAuthLockout`: bad tokens hammering `/light/v1`.
 - `LightPhoneSilent`: no approved phone (push or not) has called in 12 h+, so Funnel or the edge may be down, or the token was rotated without re-pairing. 12 h leaves room for a phone switched off overnight; once a day while it lasts.
 - `LightBridgeOff`: `.env` has `LIGHT_ENABLED=true` but the orchestrator turned the bridge off at startup (a refused Light setting, not on light-edge-net, or an init failure), so the phone gets 404 everywhere and `LightPhoneSilent` can't fire. `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1` names the cause (Loki keeps it longer: `{container="brain-orchestrator"} |= "bridge OFF"`); fix it, then recreate the orchestrator. Once a day while it lasts.
+- `LightPantryDailyLimit`: a paired device hit its daily Pantry write limit (a stuck tool or a leaked token); `PantryWriteRateHigh` watches the pantry history's rate from every source. Runbook: `monitoring/README.md` → Pantry writes.
 
 Metrics, runbook and panels: `monitoring/README.md` → Light Phone bridge; Grafana: the "Light Phone" row of the "Brain Gateway" dashboard. Logs are tagged `[LIGHT]` and carry ids (first 8 chars), lengths, results and the matched push allow-list entry: never message or reply text, tokens or endpoint URLs.
 
@@ -277,8 +285,8 @@ Caddy logs only to `docker logs light-edge`.
 
 - **No push yet.** On the real phone (2026-12-09) LightOS gave the sideloaded tool no push endpoint (`push` stays `none`), so the phone polls every 15 minutes and a chat reply or card can wait that long. Scheduled alerts (meeting heads-ups) fire and dismiss on the phone; the sync banner (a posted notification, light-sdk #343) is still unchecked.
 - **Full Jess.** An approved phone gets full Jess, not a reduced tool set: the same trust as Telegram's allow-listed chat. That includes every tool device.
-- **Everything Jess made, from any channel.** Any approved device (the Shopping tool too) can fetch every picture, video and song of the last week, dashboard-made ones included. The picture model is uncensored, so a picture can be adult content; it shows only when opened, and nothing stays on the phone or in a cache.
-- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping or Workout hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. A per-device kind (Jess vs tool) would fix this and let routes confine tool devices.
+- **Everything Jess made, from any channel.** Any approved device (the Shopping, Workout and Pantry tools too) can fetch every picture, video and song of the last week, dashboard-made ones included. The picture model is uncensored, so a picture can be adult content; it shows only when opened, and nothing stays on the phone or in a cache.
+- **Tool devices mask `LightPhoneSilent`.** The last-seen gauge is the newest call from any approved device, so using Shopping, Workout, Budget or Pantry hides a Jess tool whose background sync has died, for 12 h after each use. Funnel, edge and token failures hit every tool and are still caught. The tool each pairing now records (`light_devices.tool`, apps from Budget 1.0.0 and Pantry 1.0.0 on) could fix this and confine the other tools' routes too.
 - **Chat can plan a second workout.** The `generate_workout` chat tool always plans, so after "make me a workout" the phone's next read shows the newer plan; sets already logged stay on the first. Only the dashboard and the phone plan once.
 - **Caddy's egress is open.** `light-ingress` is an ordinary bridge, so Caddy can reach the LAN and the internet. Its bridge name is fixed (`br-jesslightin`), so an owner `DOCKER-USER` rule can pin it to established traffic.
 - **Slow uplinks.** A ~1 MB clip must arrive within Caddy's 30 s body timeout (~33 KB/s); a photo is ~150-400 KB. A failed upload at the edge leaves no metric (Caddy keeps no access log).

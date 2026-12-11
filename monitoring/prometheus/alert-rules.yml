@@ -1215,6 +1215,48 @@ groups:
         annotations:
           summary: "The Light Phone bridge is OFF although LIGHT_ENABLED=true"
           description: "The orchestrator turned the Light Phone bridge off at startup, so every phone call to /light/v1 gets 404: no chat, voice, Today screen or reminders on the phone, and LightPhoneSilent can't warn about it. The cause is the newest line with \"bridge OFF\" in it: `docker logs brain-orchestrator 2>&1 | grep 'bridge OFF' | tail -1`, or Grafana Explore → Loki `{container=\"brain-orchestrator\"} |= \"bridge OFF\"` (30 days). `LIGHT_ENABLED=true but <reason>` = fix that setting in Jupiter .env (LIGHT_TOKEN ≥ 32 chars and not equal to another secret, LIGHT_SELF_URL http://127.0.0.1:<port>, LIGHT_EDGE_SUBNET / LIGHT_EDGE_ADDRESS). `LIGHT_EDGE_ADDRESS … is not an address of this container` = the orchestrator isn't on light-edge-net: compare the light-edge-net block in docker-compose.yml with LIGHT_EDGE_* in .env. `Startup init failed` = an unexpected exception: its traceback is in the same line (`exception` field). Then `docker compose up -d --force-recreate orchestrator` (.env is read once at start). Meant to turn the bridge off? Set LIGHT_ENABLED=false and recreate. monitoring/README.md → Light Phone bridge."
+      - alert: PantryWriteRateHigh
+        # The pantry ledger (pantry_events) gets one row per real stock change
+        # from every path: dashboard, chat, photo scans, receipts, cooks, decay
+        # and the Light Phone's Pantry tool. Normal use is tens a day; the
+        # busiest hour in the 30 days to 2026-12-11 was ~47 rows (one photo
+        # stock-take). Far above that is a stuck client, a tool loop, or a
+        # stolen Light token alternating "used one" / "got more". The ledger
+        # keeps its rows unless a retention prune runs, and retention bounds
+        # age, not rate: the rate is what to watch. Per source, so a stock-take
+        # and a receipt in one hour don't add up, and the push names where to
+        # look. 500/h: one stock-take commit is at most 200 rows
+        # (pantry_manager.MAX_COMMIT_ITEMS) and a receipt 150, so only several
+        # big ones in an hour come close; a Light device spending its whole
+        # daily limit (1000) in one go crosses it. No keep_firing_for: a range
+        # increase() keeps its samples across a restart's missed scrape, unlike
+        # the instant gauges LightPhoneSilent reads. Active up to an hour
+        # after a burst; own route, 24h repeat.
+        expr: sum by (source) (increase(bgw_pantry_events_total[1h])) > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanize }} pantry changes from {{ $labels.source }} in the last hour"
+          description: "The pantry ledger grew by {{ $value | humanize }} rows from source {{ $labels.source }} in an hour (normal: tens a day). Just committed several big photo stock-takes or receipts (source scan / receipt)? Then ignore it; it clears an hour later. light = a Light device: Grafana → Light Phone row → Light Tool Actions (1d) shows the actions; Loki `{container=\"brain-orchestrator\"} |= \"[LIGHT] Pantry\"` gives the device id prefix (8 chars), then `python3 scripts/light_pair.py --list` on Jupiter. Weren't using it? `python3 scripts/light_pair.py --remove <id8>`, then rotate LIGHT_TOKEN (docs/LIGHT_PHONE.md → Rotating the token). chat = a tool loop: `bgw_tool_calls_total{tool=\"pantry\"}` and Loki `|= \"[TOOL] Executing: pantry\"`. manual / barcode = the dashboard (`/api/pantry` in the access log). monitoring/README.md → Pantry writes."
+      - alert: LightPantryDailyLimit
+        # A paired Light device spent its DAILY_WRITE_LIMIT (1000) pantry
+        # writes today (routes_light_pantry._spend) and is refused (409
+        # daily_limit) until midnight. Real use is tens a day, so any refusal
+        # means a stuck client or a leaked token. Catches what
+        # PantryWriteRateHigh can't: a flood spread under 500/h, and a loop of
+        # no-op / 404 taps that spends the budget without writing ledger rows.
+        # The series is pre-seeded (metrics.py; pinned by test_metric_preseed),
+        # so the first refusal after a restart counts. Active an hour after the
+        # last refusal; a fast burst fires both alerts (two quiet pushes for one
+        # incident). Same route as PantryWriteRateHigh.
+        expr: sum(increase(bgw_light_tool_actions_total{tool="pantry",result="daily_limit"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Light device hit its daily pantry write limit"
+          description: "A paired Light device made 1000 pantry writes today and is refused (409 daily_limit) until midnight; reading still works. Which device: Loki `{container=\"brain-orchestrator\"} |= \"hit the daily limit\"` (8-char id and the action), then `python3 scripts/light_pair.py --list` on Jupiter. You were using it: a stuck tool, so close and reopen it; to unlock it today, `docker compose restart orchestrator` (the count is in RAM) or re-pair it. You weren't: LIGHT_TOKEN and that device id leaked: `python3 scripts/light_pair.py --remove <id8>`, then rotate LIGHT_TOKEN (docs/LIGHT_PHONE.md → Rotating the token). monitoring/README.md → Pantry writes."
       - alert: AnnouncementSpeakerUnavailable
         # HA 200s play_media on an `unavailable` Cast entity, so before
         # 2026-10-02 a dead speaker logged as a delivered announcement and the

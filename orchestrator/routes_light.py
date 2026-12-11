@@ -234,6 +234,8 @@ async def register_device(request: Request):
             **_budget_features(),
             # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
             "workout": bool(settings.workouts_enabled),
+            # The Pantry tool's kitchen stock (routes_light_pantry), while Pantry is on.
+            "pantry": _pantry_on(),
         },
     }
     if outcome["push_error"]:
@@ -289,6 +291,12 @@ def _calendar_configured() -> bool:
     from orchestrator import calendar_sources
 
     return calendar_sources.is_configured()
+
+
+def _pantry_on() -> bool:
+    from orchestrator import shared
+
+    return bool(shared.PANTRY_ENABLED)
 
 
 def _voice_configured() -> bool:

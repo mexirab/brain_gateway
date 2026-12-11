@@ -170,7 +170,7 @@ def _parse_qty(value: Any) -> Optional[float]:
         return None
     try:
         q = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a 400-digit JSON integer
         return None
     if q != q or q < 0:  # NaN / negative
         return None
@@ -337,26 +337,7 @@ def _add_item_in(
 
     existing = _find_merge_target(conn, clean, loc, code)
     if existing:
-        before = dict(existing)
-        if existing["track_mode"] == "count":
-            new_qty = min((existing["qty"] or 0) + (q if q is not None else 1), MAX_QTY)
-            conn.execute(
-                "UPDATE pantry_items SET qty = ?, status = 'active', last_confirmed_at = ?, acquired_at = ?, "
-                "updated_at = ? WHERE id = ?",
-                (new_qty, now, now, now, existing["id"]),
-            )
-        else:
-            new_level = lvl if lvl and lvl != "out" else "full"
-            conn.execute(
-                "UPDATE pantry_items SET level = ?, status = 'active', last_confirmed_at = ?, acquired_at = ?, "
-                "updated_at = ? WHERE id = ?",
-                (new_level, now, now, now, existing["id"]),
-            )
-        if code and not existing.get("barcode"):
-            conn.execute("UPDATE pantry_items SET barcode = ? WHERE id = ?", (code, existing["id"]))
-        after = _row(conn, existing["id"])
-        _log_event(conn, existing["id"], "add", source, before, after, ref_type, ref_id, "restock")
-        return {"ok": True, "item": after, "merged": True}
+        return _restock_in(conn, existing, q, lvl, code, source, ref_type, ref_id)
 
     if mode == "count":
         q = q if q is not None else 1
@@ -378,6 +359,107 @@ def _add_item_in(
     item = _row(conn, cur.lastrowid)
     _log_event(conn, item["id"], "add", source, None, item, ref_type, ref_id)
     return {"ok": True, "item": item, "merged": False}
+
+
+def _restock_in(
+    conn,
+    existing: Dict[str, Any],
+    q: Optional[float],
+    lvl: Optional[str],
+    code: Optional[str],
+    source: str,
+    ref_type: Optional[str],
+    ref_id: Optional[int],
+) -> Dict[str, Any]:
+    """Restock ``existing``: a count goes up by ``q`` (default 1), a level or
+    staple back to ``lvl`` or full; the item is active and confirmed again."""
+    before = dict(existing)
+    now = _now()
+    if existing["track_mode"] == "count":
+        new_qty = min((existing["qty"] or 0) + (q if q is not None else 1), MAX_QTY)
+        conn.execute(
+            "UPDATE pantry_items SET qty = ?, status = 'active', last_confirmed_at = ?, acquired_at = ?, "
+            "updated_at = ? WHERE id = ?",
+            (new_qty, now, now, now, existing["id"]),
+        )
+    else:
+        new_level = lvl if lvl and lvl != "out" else "full"
+        conn.execute(
+            "UPDATE pantry_items SET level = ?, status = 'active', last_confirmed_at = ?, acquired_at = ?, "
+            "updated_at = ? WHERE id = ?",
+            (new_level, now, now, now, existing["id"]),
+        )
+    if code and not existing.get("barcode"):
+        conn.execute("UPDATE pantry_items SET barcode = ? WHERE id = ?", (code, existing["id"]))
+    after = _row(conn, existing["id"])
+    _log_event(conn, existing["id"], "add", source, before, after, ref_type, ref_id, "restock")
+    return {"ok": True, "item": after, "merged": True}
+
+
+def restock_item(item_id: int, source: str = "manual") -> Dict[str, Any]:
+    """'Got more' on one item, by id: a count +1, a level or staple back to full.
+    Same rule and ledger row (``add``, note ``restock``) as an add that merges."""
+    with state_store.get_db() as conn:
+        existing = _row(conn, item_id)
+        if not existing:
+            return {"ok": False, "error": "item not found"}
+        res = _restock_in(conn, existing, None, None, None, source, None, None)
+    res["item"]["is_out"] = is_out(res["item"])
+    return res
+
+
+def confirm_item(item_id: int) -> Optional[Dict[str, Any]]:
+    """Seen just now: stamp ``last_confirmed_at`` (the decay clock) and nothing
+    else, with no ledger row. For a tap that changes no amount (the Light Phone's
+    "used one" on an item already low). None when missing or gone."""
+    now = _now()
+    with state_store.get_db() as conn:
+        conn.execute(
+            "UPDATE pantry_items SET last_confirmed_at = ?, updated_at = ? WHERE id = ? AND status != 'gone'",
+            (now, now, item_id),
+        )
+        item = _row(conn, item_id)
+    if not item or item.get("status") == "gone":
+        return None
+    item["is_out"] = is_out(item)
+    return item
+
+
+def count_live_items() -> int:
+    """Items that aren't gone (active + probably gone): what a growth cap counts."""
+    with state_store.get_db() as conn:
+        return conn.execute("SELECT COUNT(*) FROM pantry_items WHERE status != 'gone'").fetchone()[0]
+
+
+def would_merge(name: Any, location: Any) -> bool:
+    """True when ``add_item(name, location=location)`` (no barcode) would restock
+    an existing item rather than add a row: the same rule, ``_find_merge_target``."""
+    clean = _clean_name(name)
+    if not clean:
+        return False
+    with state_store.get_db() as conn:
+        return _find_merge_target(conn, clean, _pick(location, LOCATIONS, "pantry"), None) is not None
+
+
+def add_to_grocery(name: str, max_open: Optional[int] = None, max_rows: Optional[int] = None) -> str:
+    """Put ``name`` on the grocery list unless an unticked entry already matches
+    (case-insensitive): ``added`` or ``already``. The rule behind "it's out" from
+    chat (the ``pantry`` tool) and from the Light Phone's Pantry tool.
+
+    With ``max_open`` / ``max_rows`` (the Light Phone path: the Shopping tool's
+    growth caps), ``full`` when the grocery list already has that many open
+    items or the shopping table that many rows; nothing is added."""
+    existing = state_store.get_shopping_list("grocery")
+    if any(str(i.get("item", "")).strip().casefold() == name.casefold() for i in existing):
+        return "already"
+    if max_open is not None or max_rows is not None:
+        counts = state_store.shopping_counts()
+        if (max_open is not None and counts["open_by_list"].get("grocery", 0) >= max_open) or (
+            max_rows is not None and counts["total"] >= max_rows
+        ):
+            return "full"
+    state_store.add_shopping_item(name, "grocery")
+    return "added"
 
 
 _EDITABLE = ("name", "category", "location", "track_mode", "qty", "level", "status", "shelf_life_days")
