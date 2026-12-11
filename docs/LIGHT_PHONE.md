@@ -220,13 +220,17 @@ Tap to talk on the phone; the phone detects silence, uploads the clip, and plays
 
 ## Tools
 
-Each single-purpose tool is its own app in jess-light (its README has the build and sideload steps), with its own `routes_light_<tool>.py`. They answer instantly with no LLM, so they work while Helios sleeps. They have no push and no background sync: they call Jupiter only while on screen, and re-register when opened (after an update, every 6 h, and until approved), so `features` reach them.
+Each single-purpose tool is its own app in jess-light (its README has the build and sideload steps), with its own `routes_light_<tool>.py`. They answer instantly with no LLM, so they work while Helios sleeps. They have no push: they call Jupiter while on screen (Shopping also sends changes made offline from a background job, below), and re-register when opened (after an update, every 6 h, and until approved), so `features` reach them.
 
 - **Shopping** (`routes_light_shopping.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same lists as the dashboard's `/shopping` and the `shopping_list` tool.
   - Ticked items stay visible for 12 h, so a mis-tap in the shop can be undone.
   - An add that's already on the list (open, same name) answers the existing row.
   - A retried add with the same `client_msg_id` gets the first answer.
   - Caps for adds from the phone only: 150 open items a list, 20 lists, 2000 rows in the table (ticked rows count until cleared: Clear on the phone or the dashboard). `list_full` means one of those was hit.
+  - **Offline mode (Shopping 1.1.0).** Adds and ticks work while Jupiter can't be reached. Every change goes into an outbox on the phone first and the list shows the last copy Jupiter gave ("List as of 14:14", rows "not sent yet"). The outbox sends in order when Jupiter answers: on screen, and from a background job every 15 min while changes wait, so an item typed offline lands about 15 min after the connection comes back (later while the phone dozes), Shopping open or not. It relies on the two rules above (a resent add gets the first answer for 1 h, then the name match), and on ticks being idempotent.
+    - **CLEAR is online-only**: it wipes every ticked row of the list, ticks made elsewhere since included, so it never runs hours late.
+    - Only Jupiter's refusals of that one change (`list_full`, `too_many_lists`, `bad_item`, …, and a ticked row that's gone) drop it, said on the phone. Anything about the phone (401, 403, `not_approved`, `not_registered`, `bad_device`) or Jupiter being down waits; an unexpected error is retried and dropped after 5. A 404 is double-checked with a read first, because the bridge answers 404 for every path while it's off: switching the bridge off never makes the phone drop its changes. While the pairing is expired or refused, the background job stops (no dead-token calls every 15 min) until it's re-paired.
+    - Up to 100 changes wait on the phone (app-private storage, not encrypted, like the rest but the token; the saved list copies are capped to what Jupiter can send). They belong to the Jupiter they were made with and are never sent to, shown for or ticked by id on another: Forget Jupiter wipes them, pairing with a different Jupiter wipes them once it answers, and a rejected pairing code puts the old pairing back and keeps them. The mechanism (`Outbox`, `SnapshotCache` in jess-light's light-common) is meant for Workout and Pantry too.
 
 ## Find my phone
 
