@@ -1,4 +1,4 @@
-"""The message store behind the Light Phone's Messages screen (Phase 2).
+"""The message store behind the Light Phone's Comms app (Phase 2).
 
 One local SQLite file, separate from brain_state.db: ``MESSAGES_DB_PATH``
 (default ``/app/data/messages/messages.db``). It holds the recent part of

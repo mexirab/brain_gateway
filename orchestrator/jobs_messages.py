@@ -13,7 +13,7 @@ stamps ``bgw_messages_last_prune_timestamp_seconds`` (alert
 
 Source health feeds ``bgw_messages_source_up{source}`` and
 ``bgw_messages_last_ok_timestamp_seconds`` (alert ``MessagesSourceDown``), the
-owner's ``GET /api/messages/status`` and the phone's Messages screen. A source
+owner's ``GET /api/messages/status`` and the phone's Comms app. A source
 going down is logged once (WARNING, with its reason), and once again when it
 comes back: polls every 30 s would otherwise repeat the same line all day.
 

@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: the Comms app reads and answers messages (2026-12-11)
+
+Branch `feat/light-comms-tool`, with Comms 1.0.0 (a new jess-light app, `comms/`) and Jess 1.5.1 in jess-light. Deploy this before pairing Comms: an older Jupiter refuses the app name with 400 `bad_tool`.
+
+### Why
+The message store (slice 1) had no phone screen. The owner chose a separate app, Comms, next to Jess in the Toolbox (LightOS already has an SMS tool called Messages), with a quiet unread line on Jess's Home.
+
+### Changed
+- **`light_push.TOOLS`** accepts `comms`, a locked tool like `budget` (`LOCKED_TOOLS`): a pairing window never approves it (`light_pair.py --approve`, whose hint now names Comms too and lists every waiting locked app, refusing to suggest one when several wait).
+- **A new locked app ends the pairing window** it registers in (Budget too): left open, the window would quietly approve the next device of anyone holding the token. A locked device already waiting doesn't end it.
+- **The Budget and Comms gates read approval and app in one query** (`light_push.approved_tool`), closing a remove-and-re-register race between two reads.
+- **`/light/v1/messages/*` answer only the Comms pairing** (owner's choice, 2026-12-11): any other pairing gets 403 `tool_not_allowed` (WARNING `[MESSAGES] <action> refused for <dev8>`, once per device per 10 min). `messages_unread` in `/status` and `/sync` stays open to every pairing.
+- **Reply 429s carry `Retry-After`** (`busy` 2 s, `rate_limited` until the minute window frees): the phone holds every call until then (30 s without the header), and Comms sends replies typed offline one after another.
+- **`[LIGHT] Device <id8> refused: bad_tool`** (INFO, at most once a minute): an app newer than the deploy was the silent failure before.
+- Docs: `docs/MESSAGES.md` (step 6: pairing Comms and the first reply; what the phone keeps; mutes live in the store), `docs/LIGHT_PHONE.md` (Comms under Tools; `LightPhoneSilent` masking), `docs/PRIVACY.md` (the message store was missing), `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `monitoring/README.md`, alert descriptions ("Messages screen" → "Comms app").
+
+### Upgrade actions
+After the deploy: sideload Comms 1.0.0 and Jess 1.5.1, run `light_pair.py` once for Comms and then the `--approve <id>` it prints, send a first reply to a conversation you control (`docs/MESSAGES.md` → Turn it on, step 6).
+
+### Files
+`orchestrator/light_push.py`, `orchestrator/routes_light.py`, `orchestrator/routes_light_messages.py`, `scripts/light_pair.py`, `orchestrator/tests/test_routes_light_budget.py`, `orchestrator/tests/test_routes_light_messages.py`, docstrings in `orchestrator/messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `orchestrator.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py`, and the docs above.
+
+---
+
 ## [Unreleased] — Light Phone: room lights with a brightness slider (2026-12-11)
 
 Branch `feat/light-room-dimmer`, with Jess 1.5.0 in jess-light. Owner step after the deploy: add a `rooms:` list to `data/app/light_shortcuts.yaml` (format: the `light_shortcuts.py` docstring), then install Jess 1.5.0.

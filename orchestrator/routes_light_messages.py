@@ -1,11 +1,13 @@
-"""Light Phone bridge: the Messages screen (``/light/v1/messages/*``).
+"""Light Phone bridge: the Comms app's routes (``/light/v1/messages/*``).
 
 Auth is the bridge's own and runs first (``BearerAuthMiddleware`` →
 ``light_auth.check``: LIGHT_TOKEN only, a valid ``X-Light-Device``, the
 per-device limit, 16 KB bodies, 404 for everything while ``LIGHT_ENABLED`` is
 off). Every route here also needs the device approved
-(``routes_light._paired``) and the message store on (404 ``feature_off``
-otherwise, which the phone shows as "Off on Jupiter.").
+(``routes_light._paired``), registered as the Comms app (``_gate``: 403
+``tool_not_allowed`` for any other pairing; ``messages_unread`` in
+``/status`` and ``/sync`` stays a count for every device), and the message
+store on (404 ``feature_off`` otherwise).
 
 - ``GET /threads``: every thread by recent activity (``before`` pages), muted
   ones included and flagged (muting never hides a chat), and each source's
@@ -44,7 +46,7 @@ from typing import Any, Deque, Dict, Optional, Set, Tuple
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from orchestrator import imessage_source, jobs_messages, messages_store
+from orchestrator import imessage_source, jobs_messages, light_push, messages_store
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import MESSAGES_SENT_TOTAL
@@ -57,16 +59,40 @@ admin_router = APIRouter(prefix="/api/messages")
 
 _THREAD_ID_RE = re.compile(r"^[0-9a-f]{20}\Z")
 _CLIENT_MSG_RE = re.compile(r"^[A-Za-z0-9-]{8,64}\Z")
+TOOL = "comms"  # the only pairing these routes answer (light_push.TOOLS / LOCKED_TOOLS)
+NOT_ALLOWED_LOG_EVERY_S = 600  # one tool_not_allowed WARNING per device per 10 min
 REPLIES_PER_MINUTE = 10  # per phone
 MAX_IN_FLIGHT = 2  # replies being sent at once, per phone
+# Retry-After for a busy refusal: a send takes a few seconds. Without the header the phone holds
+# every call for 30 s, and the Comms app sends a burst of replies typed offline one after another.
+BUSY_RETRY_AFTER_S = 2
 
 _reply_times: Dict[str, Deque[float]] = {}
 _in_flight: Dict[str, Set[str]] = {}
 _bg_tasks: Set[asyncio.Task] = set()
+_not_allowed_logged: Dict[str, float] = {}
 
 
 def _off() -> Optional[JSONResponse]:
     return None if jobs_messages.available() else _err("feature_off", 404)
+
+
+async def _gate(request: Request, action: str) -> Optional[JSONResponse]:
+    """An approved device, and only the Comms app's own pairing (``light_push.approved_tool``,
+    recorded on its first registration; a pairing window never approves it: LOCKED_TOOLS). Every
+    other app's pairing (Jess, Shopping, …) gets 403 ``tool_not_allowed``, so a leaked token
+    or a lost phone with only Shopping paired can't read or send messages. Then messages on."""
+    if err := await _paired(request):
+        return err
+    device_id = _device(request)
+    if await asyncio.to_thread(light_push.approved_tool, device_id) != TOOL:
+        now = time.monotonic()
+        if now - _not_allowed_logged.get(device_id, -NOT_ALLOWED_LOG_EVERY_S) >= NOT_ALLOWED_LOG_EVERY_S:
+            _not_allowed_logged[device_id] = now
+            # log-safe: random device id prefix and a fixed action name
+            logger.warning("[MESSAGES] %s refused for %s: not the Comms app's pairing", action, device_id[:8])
+        return _err("tool_not_allowed", 403)
+    return _off()
 
 
 def _page_args(limit: str, before: str) -> Optional[tuple]:
@@ -97,9 +123,7 @@ def _public(thread: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.get("/threads")
 async def list_threads(request: Request, limit: str = "30", before: str = ""):
-    if err := await _paired(request):
-        return err
-    if err := _off():
+    if err := await _gate(request, "list"):
         return err
     args = _page_args(limit, before)
     if args is None:
@@ -110,9 +134,7 @@ async def list_threads(request: Request, limit: str = "30", before: str = ""):
 
 @router.get("/threads/{tid}")
 async def read_thread(tid: str, request: Request, limit: str = "30", before: str = ""):
-    if err := await _paired(request):
-        return err
-    if err := _off():
+    if err := await _gate(request, "thread"):
         return err
     args = _page_args(limit, before)
     if args is None:
@@ -131,9 +153,7 @@ async def read_thread(tid: str, request: Request, limit: str = "30", before: str
 
 @router.post("/threads/{tid}/read")
 async def mark_read(tid: str, request: Request):
-    if err := await _paired(request):
-        return err
-    if err := _off():
+    if err := await _gate(request, "read"):
         return err
     if not _THREAD_ID_RE.fullmatch(tid) or not await asyncio.to_thread(messages_store.mark_read, tid):
         return _err("not_found", 404)
@@ -142,9 +162,7 @@ async def mark_read(tid: str, request: Request):
 
 @router.post("/threads/{tid}/mute")
 async def mute(tid: str, request: Request):
-    if err := await _paired(request):
-        return err
-    if err := _off():
+    if err := await _gate(request, "mute"):
         return err
     body = await _json(request)
     if body is None or not isinstance(body.get("muted"), bool):
@@ -175,6 +193,17 @@ def _claim(device_id: str) -> Tuple[Optional[str], str]:
     return None, slot
 
 
+def _retry_after(device_id: str, refused: str) -> int:
+    """Seconds until the phone's next reply can get through: a busy slot frees in a few seconds,
+    the per-minute window when its oldest send turns a minute old."""
+    if refused == "busy":
+        return BUSY_RETRY_AFTER_S
+    window = _reply_times.get(device_id)
+    if not window:
+        return 1
+    return max(1, min(60, int(60 - (time.monotonic() - window[0])) + 1))
+
+
 def _release(device_id: str, slot: str) -> None:
     _in_flight.get(device_id, set()).discard(slot)
 
@@ -192,9 +221,7 @@ SEND_DEADLINE_SECONDS = 60
 
 @router.post("/threads/{tid}/reply")
 async def reply(tid: str, request: Request):
-    if err := await _paired(request):
-        return err
-    if err := _off():
+    if err := await _gate(request, "reply"):
         return err
     body = await _json(request)
     if body is None:
@@ -225,7 +252,9 @@ async def reply(tid: str, request: Request):
     refused, slot = _claim(device_id)
     if refused:
         MESSAGES_SENT_TOTAL.labels(source=thread["source"], result=refused).inc()
-        return _err(refused, 429)
+        answer = _err(refused, 429)
+        answer.headers["Retry-After"] = str(_retry_after(device_id, refused))
+        return answer
     try:
         if existing is None:
             row, created = await asyncio.to_thread(messages_store.add_outgoing, tid, client_msg_id, outgoing)
@@ -329,3 +358,4 @@ async def status():
 def reset_for_tests() -> None:
     _reply_times.clear()
     _in_flight.clear()
+    _not_allowed_logged.clear()

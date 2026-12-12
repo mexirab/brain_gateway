@@ -92,6 +92,11 @@ _reminder_answers: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _REMINDER_ANSWER_TTL = 3600
 
 
+# The bad_tool INFO line: at most one a minute.
+BAD_TOOL_LOG_EVERY_S = 60
+_bad_tool_logged = [-BAD_TOOL_LOG_EVERY_S * 1.0]
+
+
 def _err(code: str, status: int, **extra: Any) -> JSONResponse:
     return JSONResponse({"ok": False, "error": code, **extra}, status_code=status)
 
@@ -201,6 +206,13 @@ async def register_device(request: Request):
             "too_many_pending": 429,
             "pairing_rate_limited": 429,
         }.get(outcome["error"], 400)
+        if outcome["error"] == "bad_tool" and time.monotonic() - _bad_tool_logged[0] >= BAD_TOOL_LOG_EVERY_S:
+            # An app name this Jupiter doesn't know (an app newer than this deploy). The declared
+            # value comes from the internet: logged by code only, at most once a minute (fresh
+            # device ids would get past a per-id limit).
+            _bad_tool_logged[0] = time.monotonic()
+            # log-safe: device id prefix (a random id, validated by light_auth) and a fixed code
+            logger.info("[LIGHT] Device %s refused: bad_tool", device_id[:8])
         return _err(outcome["error"], status)
     device = outcome["device"]
     await _pairing_notice(device_id, outcome)

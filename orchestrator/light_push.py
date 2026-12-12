@@ -53,7 +53,7 @@ from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
 
-# Each Light tool pairs as its own device (Jess, Shopping, Workout, Pantry = 4),
+# Each Light tool pairs as its own device (Jess, Shopping, Workout, Pantry, Budget, Comms = 6),
 # leaving room to re-pair one before removing the old row.
 MAX_DEVICES = 8
 MAX_PENDING = 2  # unapproved rows; the owner clears them with --remove / --approve
@@ -67,14 +67,15 @@ _NAME_RE = re.compile(r"^[\w .'-]{0,40}\Z")
 _VERSION_RE = re.compile(r"^[0-9A-Za-z.+_-]{0,20}\Z")
 # Which Light app a pairing is. Recorded on the device's first registration and
 # never changed afterwards, so a leaked pairing of one app can't re-register as
-# another; routes that only one app may call (budget) check it with device_tool().
+# another; routes that only one app may call (budget, comms) check it with approved_tool().
 # '' = an app from before the field (Jess ≤ 1.4, Shopping ≤ 1.1).
-TOOLS = frozenset({"jess", "shopping", "pantry", "workout", "budget"})
+# comms = the Comms app (routes_light_messages.py: reads and sends messages as the owner).
+TOOLS = frozenset({"jess", "shopping", "pantry", "workout", "budget", "comms"})
 # Tools a pairing window never approves: such a device always waits for an explicit
 # approve (light_pair.py --approve), whether it registers inside a window or not. Anyone
 # with LIGHT_TOKEN (every pairing's QR holds it) could otherwise register one the moment
 # the owner opens a window to pair something else, or park one for it.
-LOCKED_TOOLS = frozenset({"budget"})
+LOCKED_TOOLS = frozenset({"budget", "comms"})
 # A tool_mismatch WARNING at most once per device per this many seconds (a leaked
 # pairing can re-register at the per-phone rate limit).
 _MISMATCH_LOG_EVERY_S = 600
@@ -235,10 +236,19 @@ def register_device(
             can_take = tool not in LOCKED_TOOLS
         else:
             can_take = not row["approved"] and row["tool"] not in LOCKED_TOOLS
+        # A new locked app: the owner's own scan of the code this window's QR carries.
+        new_locked = row is None and tool in LOCKED_TOOLS
         took_slot = can_take and _take_pairing_slot()
         approved = 1 if took_slot or (row is not None and row["approved"]) else 0
         new_pending = row is None and not approved
         suspicious = new_pending and mono < _window_used_until
+        if new_locked:
+            # A new locked app doesn't take the window, but ends it: the owner opened it for this
+            # app, and left open it would quietly approve whoever registered next (anyone with the
+            # token). A second new device right after gets the "two phones" card. A locked device
+            # already waiting doesn't end it (one parked by a token holder could otherwise close
+            # every window the owner opens); any new device could already take a window anyway.
+            _take_pairing_slot()
         try:
             if row is None:
                 # The only place a row (and its tool) is created.
@@ -295,6 +305,15 @@ def get_device(device_id: str) -> Optional[Dict[str, Any]]:
     with get_db() as conn:
         row = conn.execute("SELECT * FROM light_devices WHERE id = ?", (device_id,)).fetchone()
     return dict(row) if row else None
+
+
+def approved_tool(device_id: str) -> str:
+    """The app an approved pairing was registered as, in one read ("" = not approved, unknown,
+    an older app or no such device). For routes only one app may call: checking approval and the
+    tool in two reads would let a pairing removed and re-registered in between slip through."""
+    with get_db() as conn:
+        row = conn.execute("SELECT tool FROM light_devices WHERE id = ? AND approved = 1", (device_id,)).fetchone()
+    return (row["tool"] or "") if row else ""
 
 
 def device_tool(device_id: str) -> str:

@@ -598,7 +598,7 @@ Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
 ## Messages on the Light Phone
 
-The store and sources behind the phone's Messages screen (`messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `routes_light_messages.py`). Setup, what is stored and limits: `docs/MESSAGES.md`. Read once at start: change them, then `docker compose up -d --force-recreate orchestrator`.
+The store and sources behind the phone's Comms app (`messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `routes_light_messages.py`). Setup, what is stored and limits: `docs/MESSAGES.md`. Read once at start: change them, then `docker compose up -d --force-recreate orchestrator`.
 
 `validate_messages_config` in `config.py` (logs an ERROR, never raises; each refusal counts in `bgw_messages_config_problems`, alert `MessagesConfigInvalid`):
 - turns the store off when `MESSAGES_DB_PATH` isn't absolute or its directory isn't named `messages` (backups skip that directory by name, and the store makes it 0700);
@@ -610,7 +610,7 @@ The store and sources behind the phone's Messages screen (`messages_store.py`, `
 | `MESSAGES_DB_PATH` | `/app/data/messages/messages.db` | The store (own SQLite; its directory, which must be named `messages`, also holds `messages.key`). `backup_state.py` skips that directory on purpose. |
 | `MESSAGES_POLL_SECONDS` | `30` | How often each source is polled (15–300). All sources share one run budget of 80 % of it. |
 | `MESSAGES_KEEP_DAYS` | `14` | Message text older than this is deleted at start and nightly at 03:30 (1–30). Threads idle for 90 days go too. |
-| `MESSAGES_REPLY_MAX_CHARS` | `1000` | Longest reply the phone may send (100–2000). |
+| `MESSAGES_REPLY_MAX_CHARS` | `1000` | Longest reply the phone may send (100–2000). Comms 1.0.0 stops at 1000 itself, so raising it does nothing for that app. |
 | `IMESSAGE_ENABLED` | `false` | Poll and send iMessage through BlueBubbles Server. Needs `MESSAGES_ENABLED`. |
 | `BLUEBUBBLES_URL` | — | BlueBubbles on the Mac, e.g. `http://10.0.0.50:1234`, or its tailnet address (encrypted on the wire). IP only, see above. |
 | `BLUEBUBBLES_PASSWORD` | — | BlueBubbles' server password (≥ 16 of `A-Z a-z 0-9 . _ ~ -`: it travels as a URL parameter, the only way BlueBubbles takes it, and is never logged). |

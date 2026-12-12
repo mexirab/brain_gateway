@@ -845,7 +845,7 @@ async def _startup_logic():
     # Light Phone bridge: edge-net check + push init, fails closed (bridge off)
     # and records configured vs effective for LightBridgeOff. Never raises.
     light_auth.start_bridge()
-    # The message store behind the phone's Messages screen (never backed up).
+    # The message store behind the phone's Comms app (never backed up).
     # Opened when messages are on, and also when they're off but a store is
     # still on disk: other people's messages must keep being pruned
     # (MESSAGES_KEEP_DAYS) until the owner removes data/app/messages/.
