@@ -4,6 +4,27 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Comms: remove a conversation from the Light (2026-12-12)
+
+Branch `claude/sweet-bun-2d3fce`, on top of PR #252 (the entry below), with Comms 1.1.0 in jess-light (`feat/comms-remove`).
+
+### Why
+Nadim asked to delete messages, "at least from only the light app". The store is a cache (the full history stays on the iPhone and the Mac), so removing Jupiter's copy is what hides a conversation from the Light. Owner's choices: whole conversations only; when that person writes again the conversation comes back with only the new message.
+
+### Changed
+- **`POST /light/v1/messages/threads/{id}/remove`** (Comms pairing only, like every message route): deletes Jupiter's copy of the thread and its messages (`messages_store.remove_thread`: one `BEGIN IMMEDIATE` transaction, `secure_delete` overwrites, then a WAL checkpoint). BlueBubbles is never asked to delete anything. 409 `reply_sending` while a reply made in the last minute is still on its way (deletes nothing); 404 `not_found` when it's gone already.
+- **Removed stays removed until there's something new**: a new table `msg_removed` (thread id, two times and the mute, no content, kept `MESSAGES_KEEP_DAYS` + 1 day) makes the poll skip copies of what was removed (a re-backfill after the Mac is replaced, late history, the echo of a reply sent just before). A newer message re-creates the conversation with only that message, muted if it was (INFO `… removed conversations came back`). Skips count as `bgw_messages_skipped_total{reason="removed"}`; every skip reason is now pre-created at 0.
+- **A reply removed with its conversation is never sent again**: `msg_removed_replies` keeps the phone's ids (no text); a late replay answers 404 `not_found`, even once the conversation is back.
+- **`ingest`, `add_outgoing` and `remove_thread` take the write lock first** (`BEGIN IMMEDIATE`), so a removal never lands halfway through a poll or a reply. The WAL checkpoint's result is checked (WARNING when busy), and the nightly prune now checkpoints every night.
+- **`bgw_light_tool_actions_total{tool="comms",action="remove"}`**: 6 more pre-created series (ok, reply_sending, not_found, tool_not_allowed, feature_off, error).
+- Docs: `docs/MESSAGES.md` (the "never hide a chat" bullet, Remove from Light, known limit: a new store key's 48 h backfill can bring a removed conversation back), `TECHNICAL_REFERENCE.md`, `docs/LIGHT_PHONE.md`, `monitoring/README.md`.
+
+### Upgrade actions
+None for the store: `msg_removed` is created at startup. After the deploy, `count(bgw_light_tool_actions_total)` should be 142 (136 + 6). Install Comms 1.1.0 for the "Remove from Light" row; an older Jupiter answers it "This Jupiter can't remove conversations yet."
+
+### Files
+`orchestrator/messages_store.py`, `orchestrator/routes_light_messages.py`, `orchestrator/metrics.py`, `orchestrator/imessage_source.py`, `orchestrator/jobs_messages.py`, `orchestrator/tests/test_messages_store.py`, `orchestrator/tests/test_routes_light_messages.py`, `orchestrator/tests/test_imessage_source.py`, `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ generated JSON), `.claude/agents/prod-support.md`, and the docs above.
+
 ## [Unreleased] — Comms: a metric, masked thread ids, safe resends (2026-12-12)
 
 Branch `feat/comms-server-followups`: the server-side follow-ups from the Comms reviews.

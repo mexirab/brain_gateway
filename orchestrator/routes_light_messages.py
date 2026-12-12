@@ -24,6 +24,12 @@ store on (404 ``feature_off`` otherwise).
 - ``POST /threads/{id}/read``: read in Jess's store (not on the Mac: that needs
   BlueBubbles' Private API).
 - ``POST /threads/{id}/mute`` ``{muted}``: the owner's exclusion list.
+- ``POST /threads/{id}/remove``: "Remove from Light": Jupiter's copy of the
+  conversation goes (``messages_store.remove_thread``); the iPhone and the Mac
+  keep everything, BlueBubbles is never asked to delete. A newer message brings
+  it back with only that message (the owner's own one only from 2 min after the
+  removal: ``messages_store._removal_covers``). 409 ``reply_sending`` while a
+  reply made in the last minute is still on its way.
 
 ``admin_router``: ``GET /api/messages/status`` (API_TOKEN, tailnet only; the
 edge guard 404s /api for light-edge traffic): sources and counts, no content.
@@ -90,6 +96,7 @@ _RESULTS: Dict[str, Tuple[str, ...]] = {
     "thread": ("ok", "bad_page", "not_found", *_GATE_RESULTS),
     "read": ("ok", "not_found", *_GATE_RESULTS),
     "mute": ("ok", "bad_body", "not_found", *_GATE_RESULTS),
+    "remove": ("ok", "reply_sending", "not_found", *_GATE_RESULTS),
     "reply": (
         "ok",
         "resent",
@@ -236,6 +243,31 @@ async def mute(tid: str, request: Request):
     # log-safe: opaque thread id prefix and a flag, not user content
     logger.info("[MESSAGES] Thread %s %s from the phone", tid[:8], "muted" if muted else "unmuted")
     return JSONResponse({"ok": True, "muted": muted})
+
+
+@router.post("/threads/{tid}/remove")
+async def remove(tid: str, request: Request):
+    """The owner's "Remove from Light": only this store's copy goes, never the iPhone's or the Mac's."""
+    with _counting_errors("remove"):
+        if err := await _gate(request, "remove"):
+            return err
+        if not _THREAD_ID_RE.fullmatch(tid):
+            return _refuse("remove", "not_found", 404)
+        outcome, deleted = await asyncio.to_thread(messages_store.remove_thread, tid)
+        if outcome == "not_found":
+            return _refuse("remove", "not_found", 404)
+        if outcome == "sending":
+            return _refuse("remove", "reply_sending", 409)
+        _count("remove", "ok")
+    # No thread id prefix: it is stable per contact, and a removal is the owner choosing not to
+    # keep that conversation here.
+    # log-safe: a random device id prefix and a count, not user content
+    logger.info("[MESSAGES] A conversation was removed from %s (%d messages deleted)", _device(request)[:8], deleted)
+    try:
+        await jobs_messages.refresh_gauges()  # bgw_messages_stored, else stale until the nightly prune
+    except Exception as e:  # noqa: BLE001 — the removal is done; the counts catch up at the prune
+        logger.warning("[MESSAGES] Store counts unavailable: %s", exc_brief(e))
+    return JSONResponse({"ok": True})
 
 
 def _claim(device_id: str) -> Tuple[Optional[str], str]:

@@ -3,6 +3,7 @@ matching, unread / mute, paging, retention, and the config gate."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import stat
@@ -94,7 +95,7 @@ class TestAtRest:
         store.init()
         assert store.list_threads()["items"] == [] and store.get_cursor("imessage") is None
         assert store.thread_id("imessage", "iMessage;-;+15551230000") != old_tid
-        assert any("wiped 1 threads" in r.getMessage() for r in caplog.records)
+        assert any("wiped 1 threads and 0 removal records" in r.getMessage() for r in caplog.records)
 
     def test_damaged_key_is_replaced(self, msg_store):
         msg_store.ingest("imessage", [_item(1)])
@@ -111,9 +112,9 @@ class TestAtRest:
 class TestIngest:
     def test_dedupe_and_counts(self, msg_store):
         first = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert first == {"new": 3, "incoming": 2, "matched": 0, "confirmed": 0, "old": 0}
+        assert first == {"new": 3, "incoming": 2, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
         again = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert again == {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0}
+        assert again == {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
 
     def test_body_capped_and_names_updated(self, msg_store):
         msg_store.ingest("imessage", [_item(1, text="x" * 9000)])
@@ -247,7 +248,8 @@ class TestReplies:
         tid = self._thread(msg_store)
         row, _ = store.add_outgoing(tid, "client-0001", "on my way")
         out = msg_store.ingest("imessage", [_item(9, from_me=True, text="on my way", at=time.time())])
-        assert out == {"new": 0, "incoming": 0, "matched": 1, "confirmed": 0, "old": 0}  # still in flight
+        # Still in flight: matched, not confirmed.
+        assert out == dict.fromkeys(("new", "incoming", "confirmed", "old", "removed", "revived"), 0) | {"matched": 1}
         assert store.get_outgoing(tid, "client-0001")["status"] == "sent"
         store.set_sent(row["id"], "imessage", "guid-9")  # same key: nothing changes
         assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]
@@ -351,19 +353,239 @@ class TestReplies:
         assert out["matched"] == 1 and [m["text"] for m in store.thread_messages(tid)["items"]].count("on my way") == 1
 
     def test_key_taken_meanwhile_is_not_an_error(self, msg_store, monkeypatch):
-        """The send's set_sent commits (another thread) between ingest's dedupe
-        SELECT and its INSERT: the echo is dropped, not a UNIQUE error."""
+        """The echo's key is taken between ingest's dedupe SELECT and its INSERT:
+        the echo is dropped, not a UNIQUE error. (A set_sent from another
+        connection can't land there any more: ingest holds the write lock from
+        its start. The INSERT OR IGNORE stays as the backstop.)"""
         tid = self._thread(msg_store)
         row, _ = store.add_outgoing(tid, "client-0001", "a different text")
 
-        def set_sent_meanwhile(*args):
-            store.set_sent(row["id"], "imessage", "guid-77")
+        def set_sent_meanwhile(conn, *args):
+            key = store.msg_key("imessage", "guid-77")
+            conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, row["id"]))
             return False
 
         monkeypatch.setattr(store, "_match_reply", set_sent_meanwhile)
         echo = _item(77, from_me=True, text="x", at=time.time()) | {"msg_id": "guid-77"}
         assert msg_store.ingest("imessage", [echo])["new"] == 0
         assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]
+
+
+class TestRemove:
+    """The owner's "Remove from Light": Jupiter's copy goes, copies of it stay out, a newer
+    message brings the conversation back with only that message."""
+
+    REF = "iMessage;-;+15551230000"
+
+    def _thread(self, msg_store, n: int = 3) -> str:
+        self.base = time.time() - 1000
+        msg_store.ingest("imessage", [_item(i, text=f"{SECRET_WORDS} {i}", at=self.base + i) for i in range(1, n + 1)])
+        return store.thread_id("imessage", self.REF)
+
+    def _raw(self) -> bytes:
+        out = b""
+        for path in (settings.messages_db_path, settings.messages_db_path + "-wal"):
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    out += f.read()
+        return out
+
+    def test_deletes_the_thread_and_leaves_no_ciphertext(self, msg_store):
+        tid = self._thread(msg_store)
+        other = store.thread_id("imessage", "iMessage;-;+15550000002")
+        msg_store.ingest("imessage", [_item(9, ref="iMessage;-;+15550000002", name="Dana")])
+        with store._db() as conn:
+            tokens = [r[0] for r in conn.execute("SELECT body_enc FROM msg_messages WHERE thread_id = ?", (tid,))]
+            name = conn.execute("SELECT name_enc FROM msg_threads WHERE id = ?", (tid,)).fetchone()[0]
+        assert len(tokens) == 3 and all(t.encode() in self._raw() for t in tokens)
+
+        assert store.remove_thread(tid) == ("removed", 3)
+        assert store.get_thread(tid) is None and store.thread_messages(tid)["items"] == []
+        assert [t["id"] for t in store.list_threads()["items"]] == [other]
+        assert store.counts()["imessage"] == {"threads": 1, "messages": 1}
+        raw = self._raw()  # secure_delete + the WAL checkpoint: not even the ciphertext stays
+        assert not any(t.encode() in raw for t in tokens) and name.encode() not in raw
+        with store._db() as conn:
+            row = dict(conn.execute("SELECT * FROM msg_removed").fetchone())
+        assert set(row) == {"thread_id", "seen_until", "removed_at", "muted"} and row["thread_id"] == tid
+
+    def test_unknown_thread(self, msg_store):
+        assert store.remove_thread("0" * 20) == ("not_found", 0)
+        tid = self._thread(msg_store)
+        assert store.remove_thread(tid) == ("removed", 3)
+        assert store.remove_thread(tid) == ("not_found", 0)  # a retry after a lost answer
+
+    def test_copies_of_what_was_removed_stay_out(self, msg_store):
+        """A re-backfill (a replaced Mac) or history arriving late: the same messages, or older
+        ones the store never had, don't bring the conversation back."""
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        again = [_item(i, at=self.base + i) for i in range(1, 4)]  # what a re-backfill hands back
+        again.append(_item(0, at=self.base - 4000) | {"msg_id": "late-history"})
+        out = msg_store.ingest("imessage", again)
+        assert out["removed"] == 4 and out["new"] == 0 and store.get_thread(tid) is None
+
+    def test_a_newer_message_brings_it_back_with_only_that_one(self, msg_store):
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        out = msg_store.ingest("imessage", [_item(10, text="are you there?", at=time.time())])
+        assert out["new"] == 1 and out["removed"] == 0
+        assert [m["text"] for m in store.thread_messages(tid)["items"]] == ["are you there?"]
+        assert store.get_thread(tid)["unread"] == 1 and store.unread_total() == 1
+
+    def test_an_unseen_message_older_than_the_removal_still_comes_in(self, msg_store):
+        """Sent before the owner removed the conversation but polled after: the phone never
+        showed it, so it isn't part of what was removed."""
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        out = msg_store.ingest("imessage", [_item(11, text="unseen", at=time.time() - 30)])
+        assert out["new"] == 1 and [m["text"] for m in store.thread_messages(tid)["items"]] == ["unseen"]
+
+    def test_the_echo_of_a_reply_sent_just_before_stays_out(self, msg_store):
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "on my way")
+        store.set_sent(row["id"], "imessage", "guid-sent")
+        assert store.remove_thread(tid) == ("removed", 4)
+        # The Mac's clock a little ahead: still the echo.
+        echo = _item(0, from_me=True, text="on my way", at=time.time() + 30) | {"msg_id": "guid-sent"}
+        assert msg_store.ingest("imessage", [echo])["removed"] == 1 and store.get_thread(tid) is None
+        # The owner writing again later from the iPhone: the conversation is back, read.
+        later = _item(0, from_me=True, text="later", at=time.time() + store.ECHO_SKEW_SECONDS + 60)
+        assert msg_store.ingest("imessage", [later | {"msg_id": "guid-later"}])["new"] == 1
+        assert store.get_thread(tid)["unread"] == 0
+
+    def test_waits_for_a_reply_still_on_its_way(self, msg_store):
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "on my way")
+        assert store.remove_thread(tid) == ("sending", 0)
+        assert len(store.thread_messages(tid)["items"]) == 4  # nothing deleted
+        # Past the send's own deadline (outcome unclear for up to 15 min): it no longer holds it up.
+        with store._db() as conn:
+            conn.execute(
+                "UPDATE msg_messages SET at = at - ? WHERE id = ?", (store.SEND_DEADLINE_SECONDS + 1, row["id"])
+            )
+        assert store.remove_thread(tid) == ("removed", 4)
+        store.set_sent(row["id"], "imessage", "guid-late")  # the send finishing afterwards: no error
+        store.set_failed(row["id"])
+        assert store.get_thread(tid) is None
+
+    def test_a_failed_or_sent_reply_does_not_hold_it_up(self, msg_store):
+        tid = self._thread(msg_store)
+        failed, _ = store.add_outgoing(tid, "client-0001", "a")
+        store.set_failed(failed["id"])
+        sent, _ = store.add_outgoing(tid, "client-0002", "b")
+        store.set_sent(sent["id"], "imessage", None)
+        assert store.remove_thread(tid) == ("removed", 5)
+
+    def test_a_reply_to_a_removed_thread_finds_it_gone(self, msg_store):
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        assert store.add_outgoing(tid, "client-0001", "hi") == (None, False)
+        assert store.get_outgoing(tid, "client-0001") is None
+
+    def test_removed_again_keeps_the_newest_cut_offs(self, msg_store):
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        at = time.time()
+        msg_store.ingest("imessage", [_item(20, text="new", at=at)])
+        assert store.remove_thread(tid) == ("removed", 1)
+        out = msg_store.ingest("imessage", [_item(20, text="new", at=at), _item(1, at=self.base + 1)])
+        assert out["removed"] == 2 and store.get_thread(tid) is None
+        with store._db() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM msg_removed").fetchone()[0] == 1
+
+    def test_prune_forgets_old_removals(self, msg_store):
+        tid = self._thread(msg_store)
+        store.add_outgoing(tid, "client-0001", "hi")
+        store.set_sent(store.get_outgoing(tid, "client-0001")["id"], "imessage", None)
+        store.remove_thread(tid)
+        # Older than MESSAGES_KEEP_DAYS + 1 day: whatever it would drop is "old" anyway.
+        old = time.time() - 15 * 86400 - 60
+        with store._db() as conn:
+            conn.execute("INSERT INTO msg_removed VALUES (?, ?, ?, 0)", ("a" * 20, 0, old))
+            conn.execute("INSERT INTO msg_removed_replies VALUES (?, ?, ?)", ("a" * 20, "client-old1", old))
+        store.prune()
+        with store._db() as conn:
+            assert [r[0] for r in conn.execute("SELECT thread_id FROM msg_removed")] == [tid]
+            assert [tuple(r) for r in conn.execute("SELECT thread_id, client_msg_id FROM msg_removed_replies")] == [
+                (tid, "client-0001")
+            ]
+
+    def test_the_echo_of_a_reply_made_after_it_came_back_is_matched(self, msg_store):
+        """Removed, back within 2 min, the owner answers and the send ends unclear: its echo
+        (dated inside the removal's window) still confirms the reply row, so "send again"
+        never sends a second copy."""
+        tid = self._thread(msg_store)
+        store.remove_thread(tid)
+        msg_store.ingest("imessage", [_item(30, text="you there?", at=time.time())])
+        row, _ = store.add_outgoing(tid, "client-0009", "yes")
+        echo = _item(31, from_me=True, text="yes", at=time.time()) | {"msg_id": "guid-yes"}
+        out = msg_store.ingest("imessage", [echo])
+        assert out["matched"] == 1 and out["removed"] == 0
+        assert store.get_outgoing(tid, "client-0009") == {"id": row["id"], "status": "sent"}
+        assert [m["text"] for m in store.thread_messages(tid)["items"]] == ["you there?", "yes"]
+
+    def test_with_no_message_from_them_any_message_of_theirs_brings_it_back(self, msg_store):
+        tid = store.thread_id("imessage", self.REF)
+        msg_store.ingest("imessage", [_item(1, from_me=True, text="mine")])
+        assert store.remove_thread(tid) == ("removed", 1)
+        out = msg_store.ingest("imessage", [_item(2, at=time.time() - 500)])  # older than the removal
+        assert out["new"] == 1 and out["revived"] == 1 and store.get_thread(tid)["unread"] == 1
+
+    def test_a_muted_thread_comes_back_muted(self, msg_store):
+        tid = self._thread(msg_store)
+        store.set_muted(tid, True)
+        store.remove_thread(tid)
+        out = msg_store.ingest("imessage", [_item(40, text="hello again", at=time.time())])
+        assert out["revived"] == 1
+        assert store.get_thread(tid)["muted"] is True and store.unread_total() == 0
+
+    def test_a_removed_reply_is_never_stored_again(self, msg_store):
+        """A late replay of a reply removed with its conversation, after it came back: refused
+        (Jupiter may already have sent it). A new reply goes through."""
+        tid = self._thread(msg_store)
+        row, _ = store.add_outgoing(tid, "client-0001", "on my way")
+        store.set_sent(row["id"], "imessage", "guid-sent")
+        store.remove_thread(tid)
+        msg_store.ingest("imessage", [_item(50, text="new", at=time.time())])
+        assert store.add_outgoing(tid, "client-0001", "on my way") == (None, False)
+        assert store.add_outgoing(tid, "client-0002", "a new one")[1] is True
+        with store._db() as conn:
+            assert [tuple(r) for r in conn.execute("SELECT thread_id, client_msg_id FROM msg_removed_replies")] == [
+                (tid, "client-0001")
+            ]
+
+    def test_a_busy_wal_is_left_for_the_prune(self, msg_store, monkeypatch, caplog):
+        class Busy:
+            def execute(self, sql):
+                assert sql == "PRAGMA wal_checkpoint(TRUNCATE)"
+                return self
+
+            def fetchone(self):
+                return (1, 12, 4)  # busy: 4 of 12 pages copied back
+
+        @contextlib.contextmanager
+        def busy_db():
+            yield Busy()
+
+        monkeypatch.setattr(store, "_db", busy_db)
+        assert store._truncate_wal("a removal") is False
+        assert any("WAL not truncated after a removal (4 of 12 pages" in r.getMessage() for r in caplog.records)
+
+    def test_a_new_key_wipes_removals_too(self, msg_store, caplog):
+        tid = self._thread(msg_store)
+        store.add_outgoing(tid, "client-0001", "hi")
+        store.set_failed(store.get_outgoing(tid, "client-0001")["id"])
+        store.remove_thread(tid)  # every thread removed: the wipe still runs
+        with store._db() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM msg_removed_replies").fetchone()[0] == 1
+        os.remove(os.path.join(os.path.dirname(settings.messages_db_path), "messages.key"))
+        store.reset_for_tests()
+        store.init()
+        with store._db() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM msg_removed").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM msg_removed_replies").fetchone()[0] == 0
+        assert any("wiped 0 threads and 1 removal records" in r.getMessage() for r in caplog.records)
 
 
 class TestOutsideText:
