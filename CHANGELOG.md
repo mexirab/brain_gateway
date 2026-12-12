@@ -4,6 +4,27 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Light Phone: room lights with a brightness slider (2026-12-11)
+
+Branch `feat/light-room-dimmer`, with Jess 1.5.0 in jess-light. Owner step after the deploy: add a `rooms:` list to `data/app/light_shortcuts.yaml` (format: the `light_shortcuts.py` docstring), then install Jess 1.5.0.
+
+### Why
+Home on the phone only had fixed on/off shortcuts (two rows per room), and no way to set a level. A room page with a slider covers on, off and dimming in one row per room.
+
+### Added
+- **`rooms:`** in the shortcuts file: `{id, label, entity_id}`, one `light.*` id each, up to 20. Parsed alongside the shortcuts (same cache, same skip-and-warn rules); a rooms-only file is fine.
+- **`GET /light/v1/ha/rooms`**: each room's on / off, brightness % and whether it dims, from HA's state cache (≤ 5 s old). HA unreachable: the rooms still list, with `on: null`.
+- **`POST /light/v1/ha/rooms/{id}`**: exactly one of `{on}` / `{brightness: 0–100}` → `light.turn_on {brightness_pct}` or `light.turn_off`, through `ha_guard.check_ha_call`, with the same unknown-entity check as shortcuts.
+- **`features.rooms`** in the registration answer.
+- **`bgw_light_room_changes_total{action,result}`** (18 pre-created series). Grafana: "Light Shortcuts Run (6h)" is now "Light Shortcuts and Rooms (6h)".
+
+### Changed
+- A shortcut whose HA call fails now logs why: WARNING `[LIGHT] Shortcut <id>: n of m calls failed (<reason>)`, the HTTP status or exception class (`ExecutionResult.reason`), never HA's text. `call_service` never raises, so the old per-call WARNING never fired.
+
+Files: `orchestrator/light_shortcuts.py`, `routes_light.py`, `metrics.py`, `tests/test_light_bridge.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ regenerated JSON), `docs/LIGHT_PHONE.md`, `TECHNICAL_REFERENCE.md`, `docs/ENV_VARS.md`, `docs/DEV.md`, `monitoring/README.md`.
+
+---
+
 ## [Unreleased] — Pantry: a Spice Rack place (2026-12-11)
 
 Branch `claude/pantry-spice-rack-005a91`. The phone side is Pantry 1.0.2 (jess-light, versionCode 3).
