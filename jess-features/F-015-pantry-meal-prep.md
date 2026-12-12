@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS pantry_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,                 -- canonical display name, e.g. "Baby spinach"
     category TEXT NOT NULL DEFAULT 'other',   -- produce|dairy|protein|grain|legume|canned|condiment|spice|frozen|snack|beverage|other
-    location TEXT NOT NULL DEFAULT 'pantry',  -- fridge|freezer|pantry
+    location TEXT NOT NULL DEFAULT 'pantry',  -- fridge|freezer|pantry|spice_rack (spice rack added 2026-12)
     track_mode TEXT NOT NULL DEFAULT 'level', -- count|level|staple
     qty REAL,                           -- count mode only
     level TEXT,                         -- level/staple mode: full|half|low|out (staple: full|out)
@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS pantry_aliases (     -- receipt abbreviation learning
 
 CREATE TABLE IF NOT EXISTS pantry_scans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,                 -- fridge|pantry|freezer|receipt|reconcile
+    kind TEXT NOT NULL,                 -- fridge|pantry|freezer|spice_rack|receipt|reconcile
     photo_paths TEXT NOT NULL,          -- JSON list, all under PANTRY_PHOTOS_DIR
     image_sha256 TEXT,                  -- receipt dedup
     status TEXT NOT NULL,               -- queued|processing|pending_review|committed|discarded|failed
@@ -294,7 +294,7 @@ Each phase is independently useful and shippable behind `PANTRY_ENABLED`.
 **Phase 1 as built — deviations from the spec above:**
 - **Vision needs `thinking=False`.** With reasoning on, the Qwen3.8 brain spent all 2048 `max_tokens` thinking on a busy shelf photo and returned empty content. `vision_handler.analyze_image` gained `thinking: bool = True`; scans pass `False` (`chat_template_kwargs` = `llm_backend.thinking_off_kwargs()`). Use it for any structured extraction.
 - **Helios asleep:** the scan fails fast via `check_vision_health()` (fires `wake_helios()` when `HELIOS_WAKE_ENABLED`) instead of sitting `queued`; the user taps Retry once Helios is up.
-- **Matching:** same-location only (rapidfuzz `token_sort_ratio` ≥ 88); matched lines SET the item on commit (stock-take = truth); low-confidence lines start unticked.
+- **Matching:** same-location only (rapidfuzz `token_sort_ratio` ≥ 88; so a pantry stock-take never lists the spice rack as "not seen"); matched lines SET the item on commit (stock-take = truth); low-confidence lines start unticked.
 - **Uploads:** magic-byte JPEG/PNG/WebP (not extension), 411 without `Content-Length`, max 3 open scans (429), per-photo cap bounded by `VISION_MAX_IMAGE_SIZE`. Frontend downscales to 2048 px JPEG (strips EXIF/GPS, converts HEIC).
 - **Photos (open question 3 for stock-takes):** deleted on commit/discard, daily `pantry_sweep` (04:20) clears stale scans (72 h) + orphan files (24 h), excluded from `backup_state.py`. Receipts: same — decided in Phase 3.
 - **Tool:** no `query` field — `search` uses `item`; added `remove` (exact name) and `add_to_shopping`; categories gained `bakery`, `prepared`.

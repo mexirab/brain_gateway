@@ -388,10 +388,20 @@ class TestBuildProposal:
                     _ln("FRZ PEAS", "Frozen peas", cat="frozen"),
                     _ln("YOG", "Yogurt", cat="dairy"),
                     _ln("RICE", "Rice", cat="grain"),
+                    _ln("CUMN", "Cumin", cat="spice"),
+                    _ln("HOISIN", "Hoisin sauce", cat="condiment"),
+                    _ln("ACACIA", "Acacia honey", cat="condiment"),
                 ]
             )
         )
-        assert [ln["location"] for ln in rs.build_receipt_proposal(parsed)] == ["freezer", "fridge", "pantry"]
+        assert [ln["location"] for ln in rs.build_receipt_proposal(parsed)] == [
+            "freezer",
+            "fridge",
+            "pantry",
+            "spice_rack",
+            "spice_rack",
+            "pantry",
+        ]
 
     def test_non_food_unticked_and_never_matched(self):
         add("Paper towels", location="pantry")

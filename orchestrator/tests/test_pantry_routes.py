@@ -93,6 +93,38 @@ class TestItemRoutes:
         assert pantry_client.get("/api/pantry/items", params={"status": "eaten"}).status_code == 422
         assert pantry_client.get("/api/pantry/items", params={"location": "garage"}).status_code == 422
 
+    def test_list_spice_rack(self, pantry_client):
+        pantry_client.post("/api/pantry/items", json={"name": "Cloves", "category": "spice"})
+        pantry_client.post("/api/pantry/items", json={"name": "Barley", "location": "pantry"})
+        r = pantry_client.get("/api/pantry/items", params={"location": "spice_rack"})
+        assert r.status_code == 200 and [i["name"] for i in r.json()["items"]] == ["Cloves"]
+        assert pantry_client.get("/api/pantry/items", params={"location": "spice rack"}).status_code == 422
+
+    def test_move_dry_run_then_apply(self, pantry_client):
+        a = pantry_client.post("/api/pantry/items", json={"name": "Cloves", "location": "pantry"}).json()["item"]
+        moves = [[a["id"], "spice_rack"], [424242, "spice_rack"]]
+        r = pantry_client.post("/api/pantry/move", json={"moves": moves, "dry_run": True})
+        assert r.status_code == 200 and r.json()["moved"] == [{"id": a["id"], "from": "pantry", "to": "spice_rack"}]
+        assert r.json()["skipped"] == {"missing": [424242]}
+        assert pm.get_item(a["id"])["location"] == "pantry"
+        r = pantry_client.post("/api/pantry/move", json={"moves": moves})
+        assert r.status_code == 200 and r.json()["dry_run"] is False
+        assert pm.get_item(a["id"])["location"] == "spice_rack"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"moves": "all"},
+            {"moves": [[1, "garage"]]},
+            {"moves": [[1, "pantry"]], "dry_run": "yes"},
+            [1, 2],
+        ],
+    )
+    def test_move_bad_body_400(self, pantry_client, body):
+        r = pantry_client.post("/api/pantry/move", json=body)
+        assert r.status_code == 400 and r.json()["ok"] is False
+
     @pytest.mark.parametrize("body", [{}, {"name": ""}, {"name": "x", "barcode": "abc"}, [1, 2], "str"])
     def test_add_bad_body_400(self, pantry_client, body):
         r = pantry_client.post("/api/pantry/items", json=body)
@@ -306,7 +338,7 @@ class TestReceiptUpload:
         pm._set_scan(first, status=status)
         assert self._upload(pantry_client, JPEG).status_code == 202
 
-    @pytest.mark.parametrize("kind", ["fridge", "pantry", "freezer"])
+    @pytest.mark.parametrize("kind", ["fridge", "pantry", "freezer", "spice_rack"])
     def test_stock_take_kinds_unaffected(self, pantry_client, kind):
         assert self._upload(pantry_client, JPEG, kind=kind).status_code == 202
         assert self._upload(pantry_client, JPEG, kind=kind).status_code == 202
@@ -447,16 +479,16 @@ class TestPantryTool:
 
     def test_out_unknown_item_goes_to_list(self):
         r = _handle_pantry({"action": "out", "item": "coffee beans"})
-        assert r == "'Coffee beans' isn't in the pantry inventory. Added it to the grocery list."
+        assert r == "'Coffee beans' isn't in the kitchen inventory. Added it to the grocery list."
         assert "already on the grocery list" in _handle_pantry({"action": "out", "item": "Coffee beans"})
         assert _grocery() == ["Coffee beans"]
         assert (
             _handle_pantry({"action": "out", "item": "tea", "add_to_shopping": False})
-            == "'Tea' isn't in the pantry inventory."
+            == "'Tea' isn't in the kitchen inventory."
         )
 
     def test_missing_item_other_actions(self):
-        assert _handle_pantry({"action": "use", "item": "saffron"}) == "'Saffron' isn't in the pantry inventory."
+        assert _handle_pantry({"action": "use", "item": "saffron"}) == "'Saffron' isn't in the kitchen inventory."
         assert _grocery() == []
 
     def test_set_count_on_level_item_switches(self):
@@ -487,7 +519,7 @@ class TestPantryTool:
         assert pm.resolve_item("Cheddar cheese").get("item")
         assert (
             _handle_pantry({"action": "remove", "item": "cheddar cheese"})
-            == "Removed Cheddar cheese from the pantry inventory."
+            == "Removed Cheddar cheese from the kitchen inventory."
         )
         assert pm.resolve_item("Cheddar cheese") == {"missing": True}
 
@@ -501,7 +533,7 @@ class TestPantryTool:
     def test_search(self):
         assert (
             _handle_pantry({"action": "search", "item": "yogurt"})
-            == "Nothing matching 'Yogurt' is in the pantry inventory."
+            == "Nothing matching 'Yogurt' is in the kitchen inventory."
         )
         _handle_pantry({"action": "add", "item": "Greek yogurt", "category": "dairy", "location": "fridge"})
         item = pm.resolve_item("Greek yogurt")["item"]
@@ -510,6 +542,26 @@ class TestPantryTool:
             _handle_pantry({"action": "search", "item": "yogurt"})
             == "In the inventory: Greek yogurt (full) [fridge, maybe gone]"
         )
+
+    def test_schema_places_match_the_manager(self):
+        from orchestrator.tool_definitions import STATIC_TOOLS
+
+        spec = next(t["function"] for t in STATIC_TOOLS if t["function"]["name"] == "pantry")
+        assert tuple(spec["parameters"]["properties"]["location"]["enum"]) == pm.LOCATIONS
+        assert "spice_rack" in spec["description"]
+
+    def test_spice_rack_replies_use_words(self):
+        r = _handle_pantry({"action": "add", "item": "Cloves", "category": "spice"})
+        assert r == "Added: Cloves (have) in the spice rack."
+        assert "SPICE RACK: Cloves (have)" in _handle_pantry({"action": "view", "location": "spice rack"})
+        assert _handle_pantry({"action": "search", "item": "cloves"}) == "In the inventory: Cloves (have) [spice rack]"
+        _handle_pantry({"action": "add", "item": "Cloves", "location": "pantry"})
+        r = _handle_pantry({"action": "out", "item": "cloves"})
+        assert "(spice rack)" in r and "(pantry)" in r
+        _handle_pantry({"action": "add", "item": "Rice vinegar", "category": "condiment", "location": "pantry"})
+        r = _handle_pantry({"action": "set", "item": "rice vinegar", "location": "Spice Rack"})
+        assert r == "Set: Rice vinegar (full) in the spice rack."
+        assert "spice_rack" not in _handle_pantry({"action": "remove", "item": "rice vinega"})
 
     def test_unknown_action(self):
         _handle_pantry({"action": "add", "item": "Rice"})

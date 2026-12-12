@@ -1242,7 +1242,8 @@ groups:
         # age, not rate: the rate is what to watch. Per source, so a stock-take
         # and a receipt in one hour don't add up, and the push names where to
         # look. 500/h: one stock-take commit is at most 200 rows
-        # (pantry_manager.MAX_COMMIT_ITEMS) and a receipt 150, so only several
+        # (pantry_manager.MAX_COMMIT_ITEMS), a bulk place move (POST
+        # /api/pantry/move, source manual) 200 and a receipt 150, so only several
         # big ones in an hour come close; a Light device spending its whole
         # daily limit (1000) in one go crosses it. No keep_firing_for: a range
         # increase() keeps its samples across a restart's missed scrape, unlike
@@ -1254,7 +1255,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $value | humanize }} pantry changes from {{ $labels.source }} in the last hour"
-          description: "The pantry ledger grew by {{ $value | humanize }} rows from source {{ $labels.source }} in an hour (normal: tens a day). Just committed several big photo stock-takes or receipts (source scan / receipt)? Then ignore it; it clears an hour later. light = a Light device: Grafana → Light Phone row → Light Tool Actions (1d) shows the actions; Loki `{container=\"brain-orchestrator\"} |= \"[LIGHT] Pantry\"` gives the device id prefix (8 chars), then `python3 scripts/light_pair.py --list` on Jupiter. Weren't using it? `python3 scripts/light_pair.py --remove <id8>`, then rotate LIGHT_TOKEN (docs/LIGHT_PHONE.md → Rotating the token). chat = a tool loop: `bgw_tool_calls_total{tool=\"pantry\"}` and Loki `|= \"[TOOL] Executing: pantry\"`. manual / barcode = the dashboard (`/api/pantry` in the access log). monitoring/README.md → Pantry writes."
+          description: "The pantry ledger grew by {{ $value | humanize }} rows from source {{ $labels.source }} in an hour (normal: tens a day). Just committed several big photo stock-takes or receipts (source scan / receipt), or bulk place moves (source manual, scripts/pantry_move_places.py)? Then ignore it; it clears an hour later. light = a Light device: Grafana → Light Phone row → Light Tool Actions (1d) shows the actions; Loki `{container=\"brain-orchestrator\"} |= \"[LIGHT] Pantry\"` gives the device id prefix (8 chars), then `python3 scripts/light_pair.py --list` on Jupiter. Weren't using it? `python3 scripts/light_pair.py --remove <id8>`, then rotate LIGHT_TOKEN (docs/LIGHT_PHONE.md → Rotating the token). chat = a tool loop: `bgw_tool_calls_total{tool=\"pantry\"}` and Loki `|= \"[TOOL] Executing: pantry\"`. manual / barcode = the dashboard (`/api/pantry` in the access log). monitoring/README.md → Pantry writes."
       - alert: LightPantryDailyLimit
         # A paired Light device spent its DAILY_WRITE_LIMIT (1000) pantry
         # writes today (routes_light_pantry._spend) and is refused (409

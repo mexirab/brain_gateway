@@ -1,14 +1,16 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScanBarcode } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import {
   CATEGORIES,
   LEVELS,
+  LOCATION_LABEL,
   LOCATIONS,
   pantryApi,
+  placeAfterBarcode,
   type Category,
   type Level,
   type PantryItem,
@@ -29,6 +31,11 @@ export default function AddItemForm({
 }) {
   const [name, setName] = useState('');
   const [location, setLocation] = useState<PantryLocation>(defaultLocation);
+  // Read by handleDetected, which stays stable (BarcodeScanner restarts the camera when it changes).
+  const locationRef = useRef(location);
+  useEffect(() => {
+    locationRef.current = location;
+  }, [location]);
   const [category, setCategory] = useState<Category>('other');
   const [count, setCount] = useState('');
   const [level, setLevel] = useState<Level>('full');
@@ -54,15 +61,19 @@ export default function AddItemForm({
       const found = res.name;
       setName(res.brand && !found.toLowerCase().includes(res.brand.toLowerCase()) ? `${res.brand} ${found}` : found);
       const cat = res.category;
+      let moved: PantryLocation | null = null;
       if (cat) {
         setCategory(cat);
-        // Shelf-stable finds default to the pantry, frozen ones to the freezer.
-        if (cat === 'frozen') setLocation('freezer');
-        else if (!['dairy', 'protein', 'produce', 'prepared'].includes(cat)) {
-          setLocation((loc) => (loc === 'fridge' ? 'pantry' : loc));
+        const next = placeAfterBarcode(locationRef.current, cat);
+        if (next !== locationRef.current) {
+          moved = next;
+          setLocation(next);
         }
       }
-      setNote(`Found${res.quantity ? ` (${res.quantity})` : ''}. Check the name, then save.`);
+      const where = moved ? `, going in the ${LOCATION_LABEL[moved].toLowerCase()}` : '';
+      setNote(
+        `Found${res.quantity ? ` (${res.quantity})` : ''}${where}. Check the name${moved ? ' and place' : ''}, then save.`,
+      );
     } else if (res.reason === 'disabled') {
       setNote('Barcode lookup is off on this install — type the name; the barcode is still saved.');
     } else {
@@ -121,7 +132,7 @@ export default function AddItemForm({
           >
             {LOCATIONS.map((l) => (
               <option key={l} value={l}>
-                {l[0].toUpperCase() + l.slice(1)}
+                {LOCATION_LABEL[l]}
               </option>
             ))}
           </select>

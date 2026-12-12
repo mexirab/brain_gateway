@@ -1,9 +1,9 @@
 # Pantry (F-015, Phases 1–4 — inventory, weekly meal plan, receipts, consumption tracking)
 
-Kitchen inventory for fridge / freezer / pantry (chat updates, photo stock-takes, receipt scans, barcode lookups) plus a diet-profile weekly meal-prep planner. Default-OFF behind `PANTRY_ENABLED`. Spec + per-phase deviations: `jess-features/F-015-pantry-meal-prep.md`.
+Kitchen inventory for fridge / freezer / pantry / spice rack (chat updates, photo stock-takes, receipt scans, barcode lookups) plus a diet-profile weekly meal-prep planner. Default-OFF behind `PANTRY_ENABLED`. Spec + per-phase deviations: `jess-features/F-015-pantry-meal-prep.md`.
 
 **Built:** inventory CRUD + event ledger, `pantry` tool, photo stock-take with review/commit, receipt scans (restock + learned store abbreviations + grocery tick-off), barcode lookup, diet settings, weekly plan (generate / accept / swap / rate), `meal_plan` tool, `/pantry` page (3 tabs), Grafana row; consumption tracking (cook / undo / skip, un-eat a portion, off-plan "cooked something else", prepped portions, cooking-reminder Done = cooked, daily decay, morning "use today" line, weekly fridge-check nudge + "not seen" stock-take lines).
-**On the Light Phone:** the Pantry tool (jess-light `pantry/`, `routes_light_pantry.py`): browse each place, used one / it's out (onto the grocery list) / got more / still have it, add by typing. No LLM, so it works while Helios sleeps; no scans or meal plan. Each paired device gets 1000 changes a day. Shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Pantry tool; behaviour: `docs/LIGHT_PHONE.md` → Tools.
+**On the Light Phone:** the Pantry tool (jess-light `pantry/`, `routes_light_pantry.py`): browse each place (the `places` Jupiter sends, from Pantry 1.0.2; 1.0.0–1.0.1 know only fridge/freezer/pantry and show spice rack items in FIND only), used one / it's out (onto the grocery list) / got more / still have it, add by typing. No LLM, so it works while Helios sleeps; no scans or meal plan. Each paired device gets 1000 changes a day. Shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Pantry tool; behaviour: `docs/LIGHT_PHONE.md` → Tools.
 **Not built:** Telegram photo-caption routing (`receipt`/`fridge` — deferred from Phase 3).
 **Alerts:** `PantryWriteRateHigh` (more than 500 ledger rows from one source in an hour; a stuck client, a tool loop or a leaked Light token) and `LightPantryDailyLimit` (a Light device hit its daily write limit). Runbook: `monitoring/README.md` → Pantry writes. `PantryLedgerPruneFailing`: the daily ledger prune failed two runs in a row (Ledger retention; runbook `monitoring/README.md` → Pantry ledger prune).
 
@@ -13,12 +13,13 @@ Tables live in `brain_state.db` (`state_store.SCHEMA_SQL`), created unconditiona
 
 | Concept | Behavior |
 |---------|----------|
-| Locations | `fridge` \| `freezer` \| `pantry` |
+| Locations | `fridge` \| `freezer` \| `pantry` \| `spice_rack` (`pantry_manager.LOCATIONS`, in display order). Pantry = canned and dry goods, snacks, baking, nut butters, honey, syrup, jam; spice rack = spices, dried herbs, oils, vinegars, sauces (owner's split, 2026-12-11). Shown only through `location_label` ("Spice Rack" / "spice rack"); `_pick_location` also takes "spice rack" / "spice-rack". No CHECK constraint: a new place needs code only |
+| Default place | An add that names no place (chat, meal-plan "already have", receipt lines) goes to `default_location(category, name)`: `spice` / `condiment` → `spice_rack`, everything else → `pantry`, except names with a `_PANTRY_NAME_WORDS` word (jam, jelly, preserve, marmalade, spread, honey, syrup, molasses, agave, tahini, butter) stay in the pantry. Receipts send produce/dairy/protein/prepared to the fridge and frozen to the freezer first |
 | `track_mode` | `count` (eggs, cans — `qty`), `level` (`full/half/low/out`), `staple` (have/out only — spices, oil). Inferred from category + qty when not given |
 | `shelf_life_days` | Per item; category default per location + name hints (e.g. eggs 28 d in the fridge). Drives the daily decay pass, the morning "use today" line and the planner's USE SOON hint |
 | Ledger | Every write appends a `pantry_events` row with `before_json`/`after_json` snapshots (`kind` add/consume/adjust/remove, `source` manual/chat/scan/receipt/barcode/cook/decay/light, `light` = the Light Phone's Pantry tool). Cook deductions carry `ref_type` `cook` (`ref_id` = plan entry); undo writes `uncook` rows. Off-plan cooks use `cook_other` / `uncook_other` (`ref_id` = `pantry_cooks.id`). Rows older than `PANTRY_EVENTS_RETENTION_DAYS` (365) are deleted daily (see Ledger retention) |
 | Aliases | `pantry_aliases`: receipt text (`receipt_scanner.alias_key(raw)`) → item name, learned from receipt corrections |
-| Names | Allowlist-sanitised, ≤80 chars; same barcode, or same normalised name + location, merges (restock) instead of duplicating |
+| Names | Allowlist-sanitised, ≤80 chars; same barcode, or same normalised name + location, merges (restock) instead of duplicating. An add that names no place first restocks the one item of that name in any place (with two, the one in the default place); a named place (dashboard, Light Phone, scans) matches only there |
 
 ## Chat tool (`pantry`)
 
@@ -31,9 +32,9 @@ Hidden from the schema unless `PANTRY_ENABLED` (`PANTRY_TOOL_NAMES` = `{pantry, 
 
 ## Photo stock-take
 
-1. `POST /api/pantry/scan` — multipart, 1–8 photos + `kind` (`fridge|freezer|pantry`; `receipt` → see Receipt scan). JPEG/PNG/WebP by magic bytes (HEIC rejected — the frontend converts). Per-photo cap = `min(PANTRY_MAX_UPLOAD_MB, VISION_MAX_IMAGE_SIZE)`. Chunked uploads without `Content-Length` → 411. Max 3 open scans (`MAX_OPEN_SCANS`) → 429 — `create_scan` counts and inserts in one `BEGIN IMMEDIATE` transaction, so parallel uploads can't slip past the cap. Returns 202 + `scan_id`.
+1. `POST /api/pantry/scan` — multipart, 1–8 photos + `kind` (`fridge|freezer|pantry|spice_rack`; `receipt` → see Receipt scan). JPEG/PNG/WebP by magic bytes (HEIC rejected — the frontend converts). Per-photo cap = `min(PANTRY_MAX_UPLOAD_MB, VISION_MAX_IMAGE_SIZE)`. Chunked uploads without `Content-Length` → 411. Max 3 open scans (`MAX_OPEN_SCANS`) → 429 — `create_scan` counts and inserts in one `BEGIN IMMEDIATE` transaction, so parallel uploads can't slip past the cap. Returns 202 + `scan_id`.
 2. Background `process_scan`: if `check_vision_health()` fails → scan `failed` with "Helios is probably asleep" (fires `wake_helios()` when `HELIOS_WAKE_ENABLED`). Photos go to the vision model **one at a time** behind a module lock (single llama slot) via `analyze_image(..., thinking=False)`.
-3. Lines are merged across photos, matched to existing items **in the same location only**, and stored as `pending_review`. Low-confidence lines start unticked. Active, not-out items in that location the photos didn't show are appended as `action: "not_seen"` lines, **unticked** (shelves hide things at the back) — the UI groups them under "Not seen in these photos".
+3. Lines are merged across photos, matched to existing items **in the same location only** (on purpose: a Pantry stock-take never lists the spice rack as "not seen"; a jar that lives in the other place shows as a new line to untick), and stored as `pending_review`. Low-confidence lines start unticked. Active, not-out items in that location the photos didn't show are appended as `action: "not_seen"` lines, **unticked** (shelves hide things at the back) — the UI groups them under "Not seen in these photos".
 4. User edits the checklist and commits: matched lines **set** the item (a stock-take is the truth), unmatched lines add. A `not_seen` line (per the stored proposal, not the request) marks the item out only when sent with `include: true`; omitting it never does. Response adds `gone`. Commit / discard / retry use atomic status transitions, so a double tap can't apply twice.
 5. Photos are deleted on commit/discard. Startup `recover_interrupted_scans()` flips scans left `queued`/`processing` to `failed` (Retry offered). Scans stuck >10 min can be discarded.
 
@@ -43,7 +44,7 @@ Hidden from the schema unless `PANTRY_ENABLED` (`PANTRY_TOOL_NAMES` = `{pantry, 
 
 ## Receipt scan (Phase 3)
 
-`orchestrator/receipt_scanner.py`. Same upload/queue/status machine/photo cleanup/sweep as a stock-take with `kind=receipt` (`pantry_manager.RECEIPT_KIND`); `process_scan` delegates to `receipt_scanner.process_receipt` (which records its own outcome + latency). Stock-take tab kind picker: Fridge / Freezer / Pantry / Receipt.
+`orchestrator/receipt_scanner.py`. Same upload/queue/status machine/photo cleanup/sweep as a stock-take with `kind=receipt` (`pantry_manager.RECEIPT_KIND`); `process_scan` delegates to `receipt_scanner.process_receipt` (which records its own outcome + latency). Stock-take tab kind picker: Fridge / Freezer / Pantry / Spice Rack / Receipt.
 
 **Upload.** 1–8 photos of ONE receipt (a long receipt in parts). Every photo's sha256 is stored (comma-joined in `image_sha256`); a photo identical to one in an earlier receipt scan → 409 `{reason: "duplicate", duplicate_of, duplicate_status}` unless `force=true`. Failed/discarded scans don't block. The UI offers "Open it" when the earlier scan is still open. Photos are re-encoded in the browser, so this only catches the same photo re-sent from the same device.
 
@@ -159,6 +160,12 @@ The walk takes rows oldest first by id, 1000 per `BEGIN IMMEDIATE` transaction, 
 
 **Known limits:** un-eat / meal-log removal only reaches back 24 h. A staples-only meal can't be logged from the dashboard card (staples aren't listed) — tell Jess or use `selfcare_log`. Ingredient matching is name-based (`name_score`), so untracked or differently named items show up in `not_tracked`.
 
+## Moving items between places
+
+`POST /api/pantry/move` (`pantry_manager.move_items`, shape: `TECHNICAL_REFERENCE.md` → Pantry) moves up to 200 items in one transaction. Only the place changes: a "maybe gone" item stays maybe gone and the decay clock is not reset. Each move writes an `adjust` ledger row with note `move` (source `manual`). Items gone, already there, or whose name is already in the target place are skipped and reported. One chat or dashboard item: `set` / the item's place instead.
+
+The owner's one-off (the spice rack split): `scripts/pantry_move_places.py`, run inside the container (`docker exec -i brain-orchestrator python scripts/pantry_move_places.py [--apply] - < moves.json`, ids only). Dry run by default. `--apply` makes `/app/data/app-backup-pantry-move-<stamp>/` with a `brain_state.db` snapshot and `undo.json` (each id with its old place), then moves; undo = the same command with `--apply` on `undo.json`. The `app-backup-*` folder is skipped by the nightly backup: delete it once the move is checked. Whole-state restore from it (loses every change since): stop the orchestrator, copy the snapshot over `data/app/brain_state.db`, delete `brain_state.db-wal` / `-shm`, start it.
+
 ## Config
 
 | Variable | Default | Notes |
@@ -175,7 +182,7 @@ Scans also need `VISION_ENABLED` (409 otherwise) and the Helios brain awake; pla
 
 ## Metrics
 
-`bgw_pantry_scan_total{kind,result}` (kind `fridge|freezer|pantry|receipt`; result `proposed|empty|failed|committed|discarded`), `bgw_pantry_scan_latency_seconds{kind,result}` (buckets from 1 s), `bgw_pantry_receipt_lines_total{result}` (`matched_alias|matched_inventory|new|non_food`), `bgw_pantry_events_total{kind,source}`, `bgw_barcode_lookup_total{result}` (`hit|cache|miss|error|disabled|invalid`), `bgw_meal_plan_generated_total{result}` (`ok|retry_ok|invalid|llm_error|asleep|error|interrupted`), `bgw_meal_plan_latency_seconds`, `bgw_meal_plan_swap_total{result}` (`ok|invalid|llm_error|asleep|busy`), `bgw_meal_plan_swap_latency_seconds`, `bgw_pantry_cook_events_total{slot,source}` (slot `prep|dinner|other`; source `dashboard|chat|push|undo`), `bgw_pantry_portions_eaten_total{source}` (`dashboard|chat`), `bgw_pantry_decay_total{kind}` (`item|batch`), `bgw_pantry_decay_last_run_timestamp_seconds`, `bgw_pantry_events_pruned_total` (ledger rows deleted by the retention prune), `bgw_pantry_events_prune_runs_total{result}` (`ok|capped|held_back|error`), `bgw_pantry_fridge_check_nudge_total{result}` (`sent|error`), `bgw_pantry_reminder_done_total{result}` (`cooked|already|refused|unlinked|error`). `bgw_pantry_events_total` sources: `manual|chat|scan|barcode|receipt|cook|decay|light` (`light` = the Light Phone's Pantry tool). Planner LLM calls also count in `bgw_llm_calls_total` / `bgw_llm_call_duration_seconds` with `purpose=meal_plan|meal_plan_swap`.
+`bgw_pantry_scan_total{kind,result}` (kind `fridge|freezer|pantry|spice_rack|receipt`, every one pre-seeded; result `proposed|empty|failed|committed|discarded`), `bgw_pantry_scan_latency_seconds{kind,result}` (buckets from 1 s), `bgw_pantry_receipt_lines_total{result}` (`matched_alias|matched_inventory|new|non_food`), `bgw_pantry_events_total{kind,source}`, `bgw_barcode_lookup_total{result}` (`hit|cache|miss|error|disabled|invalid`), `bgw_meal_plan_generated_total{result}` (`ok|retry_ok|invalid|llm_error|asleep|error|interrupted`), `bgw_meal_plan_latency_seconds`, `bgw_meal_plan_swap_total{result}` (`ok|invalid|llm_error|asleep|busy`), `bgw_meal_plan_swap_latency_seconds`, `bgw_pantry_cook_events_total{slot,source}` (slot `prep|dinner|other`; source `dashboard|chat|push|undo`), `bgw_pantry_portions_eaten_total{source}` (`dashboard|chat`), `bgw_pantry_decay_total{kind}` (`item|batch`), `bgw_pantry_decay_last_run_timestamp_seconds`, `bgw_pantry_events_pruned_total` (ledger rows deleted by the retention prune), `bgw_pantry_events_prune_runs_total{result}` (`ok|capped|held_back|error`), `bgw_pantry_fridge_check_nudge_total{result}` (`sent|error`), `bgw_pantry_reminder_done_total{result}` (`cooked|already|refused|unlinked|error`). `bgw_pantry_events_total` sources: `manual|chat|scan|barcode|receipt|cook|decay|light` (`light` = the Light Phone's Pantry tool). Planner LLM calls also count in `bgw_llm_calls_total` / `bgw_llm_call_duration_seconds` with `purpose=meal_plan|meal_plan_swap`.
 
 Grafana: "Pantry & Meal Plan" row in `brain_gateway_sre.py` (generations, latency, llama queue, scans by kind+result & swaps, "Receipt Lines (/7d)", "Scan Latency p95 by Kind", "Cooked & Portions Eaten (/7d)" (incl. off-plan, `slot=other`), "Cooking Reminder Done + Fridge Check (/30d)" (also decay counts), "Pantry Decay Heartbeat Age", "Pantry Ledger Rows Pruned (/30d)", "Pantry Ledger Prune Runs (/30d)", logs). Alerts: the **Alerts:** line at the top.
 
@@ -186,6 +193,7 @@ Grafana: "Pantry & Meal Plan" row in `brain_gateway_sre.py` (generations, latenc
 | `orchestrator/pantry_manager.py` | CRUD, ledger, scan pipeline, sweep, barcode client |
 | `orchestrator/receipt_scanner.py` | Receipt prompt, `parse_receipt`, photo merge, alias/inventory/grocery matching, one-transaction commit, record minimisation |
 | `orchestrator/routes_pantry.py` | `/api/pantry/*` router (mounted only when enabled) |
+| `scripts/pantry_move_places.py` | Owner's bulk place move (dry run, snapshot, `POST /api/pantry/move`, undo file); stdlib only, run in the container |
 | `orchestrator/diet_profiles.py` | Built-in profiles, diet settings YAML load/validate/save |
 | `orchestrator/meal_planner.py` | Plan generation, validation, accept/discard/swap/rate, reminders, tool text |
 | `orchestrator/pantry_consumption.py` | Cook/undo/skip, off-plan cooks (`cook_other`/`undo_other`/`recent_other`), prep batches + portions, cooking-reminder Done hook, decay job, "use today" line, fridge-check nudge |

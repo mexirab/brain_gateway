@@ -397,3 +397,190 @@ class TestInventorySummary:
     def test_describe(self):
         assert pm.describe({"name": "A", "track_mode": "count", "qty": 2.5, "level": None}) == "A ×2.5"
         assert pm.describe({"name": "B", "track_mode": "staple", "qty": None, "level": "full"}) == "B (have)"
+
+
+# ---------------------------------------------------------------------------
+# Places: the spice rack split (spices + condiments get their own place)
+# ---------------------------------------------------------------------------
+
+
+class TestPlaces:
+    def test_labels(self):
+        assert pm.LOCATIONS == ("fridge", "freezer", "pantry", "spice_rack")
+        assert [pm.location_label(p) for p in pm.LOCATIONS] == ["Fridge", "Freezer", "Pantry", "Spice Rack"]
+        assert pm.location_label("spice_rack", lower=True) == "spice rack"
+        assert pm.location_label("garage_shelf") == "Garage Shelf"  # unknown: words, never underscores
+        assert pm.location_label(None) == ""
+
+    @pytest.mark.parametrize("raw", ["spice_rack", "Spice Rack", " spice-rack ", "SPICE  RACK"])
+    def test_pick_location_spellings(self, raw):
+        assert pm._pick_location(raw, None) == "spice_rack"
+
+    @pytest.mark.parametrize("raw", [None, "", "garage", "spice", "rack", 3])
+    def test_pick_location_unknown(self, raw):
+        assert pm._pick_location(raw, "pantry") == "pantry"
+
+    def test_default_location(self):
+        assert pm.default_location("spice") == "spice_rack"
+        assert pm.default_location("condiment") == "spice_rack"
+        for cat in ("canned", "grain", "legume", "snack", "other", None, "nonsense"):
+            assert pm.default_location(cat) == "pantry"
+
+    @pytest.mark.parametrize(
+        "name", ["Apricot jam", "Grape jelly", "Orange marmalade", "Wildflower honey", "Golden syrup", "Sesame tahini"]
+    )
+    def test_default_location_keeps_spreads_and_sweeteners_in_the_pantry(self, name):
+        # Owner's split: nut butters, honey, syrup and jam stay in the pantry, even as "condiment".
+        assert pm.default_location("condiment", name) == "pantry"
+
+    def test_default_location_name_words(self):
+        assert pm.default_location("condiment", "Cashew butter") == "pantry"
+        assert pm.default_location("condiment", "Berry preserves") == "pantry"
+        assert pm.default_location("condiment", "Oyster sauce") == "spice_rack"
+        assert pm.default_location("spice", "Cinnamon sticks") == "spice_rack"
+        assert pm.default_location("legume", "Butter peas") == "pantry"
+        assert add("Clover honey", category="condiment")["location"] == "pantry"
+
+    def test_add_without_place_uses_category_default(self):
+        assert add("Cardamom pods", category="spice")["location"] == "spice_rack"
+        assert add("Rice vinegar", category="condiment")["location"] == "spice_rack"
+        assert add("Lentils", category="legume")["location"] == "pantry"
+        assert add("Cardamom", category="spice", location="Spice Rack")["location"] == "spice_rack"
+
+    def test_add_without_place_restocks_the_one_item_anywhere(self):
+        vinegar = add("Rice vinegar", category="condiment", location="pantry", level="low")
+        res = pm.add_item("rice vinegar", category="condiment")  # default would be the spice rack
+        assert res["merged"] is True and res["item"]["id"] == vinegar["id"]
+        assert res["item"]["location"] == "pantry" and res["item"]["level"] == "full"
+        assert pm.would_merge("Rice vinegar", None) is True
+        assert pm.would_merge("Rice vinegar", "spice_rack") is False  # a named place matches only there
+
+    def test_add_without_place_two_places_prefers_the_default(self):
+        add("Coriander", category="spice", location="pantry")
+        rack = add("Coriander", category="spice", location="spice_rack")
+        res = pm.add_item("coriander", category="spice")
+        assert res["merged"] is True and res["item"]["id"] == rack["id"]
+        res = pm.add_item("Coriander", category="legume")  # default pantry: the pantry one
+        assert res["merged"] is True and res["item"]["location"] == "pantry"
+
+    def test_add_with_place_never_merges_across(self):
+        add("Mustard seed", category="spice", location="spice_rack")
+        res = pm.add_item("Mustard seed", category="spice", location="pantry")
+        assert res["merged"] is False and res["item"]["location"] == "pantry"
+
+    def test_list_update_and_summary(self):
+        spice = add("Ground coriander", category="spice")
+        add("Navy beans", category="canned", qty=2)
+        assert [i["name"] for i in pm.list_items("active", "spice rack")] == ["Ground coriander"]
+        s = pm.inventory_summary()
+        assert "SPICE RACK: Ground coriander (have)" in s and "PANTRY: Navy beans ×2" in s
+        assert "SPICE_RACK" not in s
+        assert "Navy beans" not in pm.inventory_summary("spice rack")
+        moved = pm.update_item(spice["id"], {"location": "Pantry"})
+        assert moved["ok"] and moved["item"]["location"] == "pantry"
+        assert pm.update_item(spice["id"], {"location": "spice-rack"})["item"]["location"] == "spice_rack"
+        assert pm.inventory_summary("freezer").startswith("The kitchen inventory is empty in the freezer")
+        pm.delete_item(spice["id"])
+        assert "in the spice rack" in pm.inventory_summary("spice_rack")
+
+    def test_scan_prompt_names_the_spice_rack(self):
+        assert "spice rack" in pm._WHERE["spice_rack"]
+        assert set(pm._WHERE) == set(pm.LOCATIONS)
+        assert "spice_rack" in pm.SCAN_KINDS
+
+
+class TestMoveItems:
+    def test_moves_one_transaction_with_ledger_rows(self):
+        a = add("Anise seed", category="spice", location="pantry")
+        b = add("Oyster sauce", category="condiment", location="pantry")
+        res = pm.move_items([[a["id"], "spice_rack"], [b["id"], "Spice Rack"]])
+        assert res["ok"] and res["dry_run"] is False and res["skipped"] == {}
+        assert res["moved"] == [
+            {"id": a["id"], "from": "pantry", "to": "spice_rack"},
+            {"id": b["id"], "from": "pantry", "to": "spice_rack"},
+        ]
+        assert pm.get_item(a["id"])["location"] == "spice_rack"
+        ev = pm.get_events(a["id"])[0]
+        assert (ev["kind"], ev["note"], ev["source"]) == ("adjust", "move", "manual")
+        assert (ev["before"]["location"], ev["after"]["location"]) == ("pantry", "spice_rack")
+
+    def test_move_is_not_a_sighting(self):
+        a = add("Star anise", category="spice", location="pantry")
+        pm.update_item(a["id"], {"status": "probably_gone"})
+        confirmed = pm.get_item(a["id"])["last_confirmed_at"]
+        pm.move_items([[a["id"], "spice_rack"]])
+        after = pm.get_item(a["id"])
+        assert after["status"] == "probably_gone" and after["last_confirmed_at"] == confirmed
+
+    def test_dry_run_writes_nothing(self):
+        a = add("Allspice berries", category="spice", location="pantry")
+        before_events = len(pm.get_events(a["id"]))
+        res = pm.move_items([[a["id"], "spice_rack"]], dry_run=True)
+        assert res["ok"] and res["dry_run"] is True and [m["id"] for m in res["moved"]] == [a["id"]]
+        assert pm.get_item(a["id"])["location"] == "pantry"
+        assert len(pm.get_events(a["id"])) == before_events
+
+    def test_skips_are_reported_and_the_rest_moves(self):
+        ok = add("Celery seed", category="spice", location="pantry")
+        there = add("Mace", category="spice", location="spice_rack")
+        gone = add("Old paprika", category="spice", location="pantry")
+        pm.update_item(gone["id"], {"status": "gone"})
+        add("Caraway", category="spice", location="spice_rack")
+        dup = add("Caraway", category="spice", location="pantry")
+        twin_a = add("Nigella", category="spice", location="pantry")
+        twin_b = add("Nigella", category="spice", location="fridge")
+        res = pm.move_items(
+            [
+                [ok["id"], "spice_rack"],
+                [there["id"], "spice_rack"],
+                [gone["id"], "spice_rack"],
+                [dup["id"], "spice_rack"],
+                [99999, "spice_rack"],
+                [twin_a["id"], "spice_rack"],
+                [twin_b["id"], "spice_rack"],  # the same name already moving there in this batch
+            ]
+        )
+        assert res["ok"]
+        assert [m["id"] for m in res["moved"]] == [ok["id"], twin_a["id"]]
+        assert res["skipped"] == {
+            "already_there": [there["id"]],
+            "gone": [gone["id"]],
+            "same_name_there": [dup["id"], twin_b["id"]],
+            "missing": [99999],
+        }
+        assert pm.get_item(dup["id"])["location"] == "pantry"
+        assert pm.get_item(twin_b["id"])["location"] == "fridge"
+
+    def test_same_name_counted_not_just_seen(self):
+        # Two live items of one name in the pantry (a rename can make that): moving one
+        # out leaves the other, so a third may not move in.
+        first = add("Herb mix", category="spice", location="pantry")
+        second = add("Herb blend", category="spice", location="pantry")
+        pm.update_item(second["id"], {"name": "Herb mix"})
+        third = add("Herb mix", category="spice", location="freezer")
+        res = pm.move_items([[first["id"], "spice_rack"], [third["id"], "pantry"]])
+        assert [m["id"] for m in res["moved"]] == [first["id"]]
+        assert res["skipped"] == {"same_name_there": [third["id"]]}
+
+    @pytest.mark.parametrize(
+        "moves",
+        [
+            None,
+            "1,spice_rack",
+            {"1": "spice_rack"},
+            [[1]],
+            [[1, "spice_rack", "x"]],
+            [["1", "spice_rack"]],
+            [[True, "spice_rack"]],
+            [[0, "spice_rack"]],
+            [[2**62, "spice_rack"]],
+            [[1, "garage"]],
+            [[1, "spice_rack"], [1, "pantry"]],
+            [[i, "pantry"] for i in range(1, pm.MAX_MOVE_ITEMS + 2)],
+        ],
+    )
+    def test_refused_whole(self, moves):
+        a = add("Sumac flakes", category="spice", location="pantry")
+        res = pm.move_items(moves)
+        assert res["ok"] is False and res["error"]
+        assert pm.get_item(a["id"])["location"] == "pantry"

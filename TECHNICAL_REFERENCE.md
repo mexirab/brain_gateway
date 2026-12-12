@@ -338,14 +338,15 @@ Mounted only when `PANTRY_ENABLED=true` (otherwise 404). Bearer-gated. Errors: `
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/pantry/items` | `{items, count}`. Query: `status` (`active` default \| `probably_gone` \| `gone` \| `all`), `location` (`fridge\|freezer\|pantry`) |
-| POST | `/api/pantry/items` | Add: `{name, category?, location?, track_mode?, qty?, level?, shelf_life_days?, barcode?}` → 201 new, 200 when merged into an existing item (`merged: true`); 400 when `name` isn't a string |
+| GET | `/api/pantry/items` | `{items, count}`. Query: `status` (`active` default \| `probably_gone` \| `gone` \| `all`), `location` (`fridge\|freezer\|pantry\|spice_rack`, exact) |
+| POST | `/api/pantry/items` | Add: `{name, category?, location?, track_mode?, qty?, level?, shelf_life_days?, barcode?}` → 201 new, 200 when merged into an existing item (`merged: true`); 400 when `name` isn't a string. No (or an unknown) `location`: restocks the one item of that name in any place, else `default_location(category, name)` (`docs/PANTRY.md` → Data model) |
+| POST | `/api/pantry/move` | Bulk move, one transaction: `{moves: [[id, place], ...], dry_run?: bool}` (≤ 200 pairs, ids unique, place one of the four or spelled "spice rack") → `{ok, moved: [{id, from, to}], skipped: {missing\|gone\|already_there\|same_name_there: [ids]}, dry_run}`; 400 for a bad list, place, duplicate id or non-bool `dry_run` (nothing written). Only `location` changes (no re-confirm); one `adjust` ledger row per item, note `move`. Logs counts only. Used by `scripts/pantry_move_places.py` |
 | PATCH | `/api/pantry/items/{id}` | Update any of `name, category, location, track_mode, qty, level, status, shelf_life_days` |
 | DELETE | `/api/pantry/items/{id}` | Delete (ledger keeps a `remove` event) |
 | POST | `/api/pantry/items/{id}/use` | "Used some": `{count?}` — count −N (default 1), level steps down one, staple unchanged |
 | POST | `/api/pantry/items/{id}/out` | Mark out (does NOT touch the shopping list — the chat tool does) |
 | GET | `/api/pantry/events` | Ledger. Query: `item_id?`, `limit` 1–500 (default 50) |
-| POST | `/api/pantry/scan` | Multipart `files` (1–8, JPEG/PNG/WebP magic bytes) + `kind` (`fridge\|freezer\|pantry\|receipt`) + `force?` (`true` skips the receipt duplicate-photo check) → 202 `{ok, scan_id, status:"queued"}`. 400 bad kind/count/empty, 409 `VISION_ENABLED=false`, 409 `{reason:"duplicate", duplicate_of, duplicate_status}` (receipt photo identical to one in an earlier non-failed/non-discarded receipt scan), 411 no `Content-Length`, 413 photo over cap, 415 bad format, 429 already 3 open scans |
+| POST | `/api/pantry/scan` | Multipart `files` (1–8, JPEG/PNG/WebP magic bytes) + `kind` (`fridge\|freezer\|pantry\|spice_rack\|receipt`) + `force?` (`true` skips the receipt duplicate-photo check) → 202 `{ok, scan_id, status:"queued"}`. 400 bad kind/count/empty, 409 `VISION_ENABLED=false`, 409 `{reason:"duplicate", duplicate_of, duplicate_status}` (receipt photo identical to one in an earlier non-failed/non-discarded receipt scan), 411 no `Content-Length`, 413 photo over cap, 415 bad format, 429 already 3 open scans |
 | GET | `/api/pantry/scans` | Recent scans. Query: `status?` (`queued\|processing\|pending_review\|failed\|committed\|discarded`), `limit` 1–50 |
 | GET | `/api/pantry/scan/{id}` | `{id, kind, status, photo_count, photos_available, proposed: {items, warnings} \| null, error, created_at, committed_at}` — no filesystem paths. Poll while `queued`/`processing`. Receipts: `proposed` adds `receipt: {store, date, total, items_sold, duplicate_of}`; lines carry `key, raw, read_name, action (restock\|add), match_id, match_name, matched_by (alias\|inventory\|model), food, ticks[], include`. After commit/discard a receipt's `proposed` is only `{receipt: {store, date, total}}` |
 | GET | `/api/pantry/scan/{id}/photo/{index}` | Scan photo (`Cache-Control: private, no-store`); 404 after commit/discard |
@@ -766,7 +767,7 @@ Errors are `{"ok": false, "error": "<code>"}`. Card ids are 32-char hex.
 
 | Method + path | Body | Answer |
 |---------------|------|--------|
-| `GET /light/v1/pantry` | — | `{ok, places: [fridge, freezer, pantry], counts: {place: {in, out}}, items: [item], truncated}`: every active and probably-gone item, by place then name, ≤ 500 (`truncated` when cut; `counts` cover all) |
+| `GET /light/v1/pantry` | — | `{ok, places: [fridge, freezer, pantry, spice_rack], counts: {place: {in, out}}, items: [item], truncated}` (`places` = `pantry_manager.LOCATIONS`; Pantry 1.0.2+ lists these, so a new place needs no phone update): every active and probably-gone item, by place then name, ≤ 500 (`truncated` when cut; `counts` cover all) |
 | `POST /light/v1/pantry/items/{id}/use` | `{client_msg_id?}` | `{ok, item}`: a count −1, a level one step down (low stays low), a staple unchanged. A retried `client_msg_id` gets the first answer (`light_replay`, per action and item, 1 h, RAM) |
 | `POST /light/v1/pantry/items/{id}/out` | — | `{ok, item, grocery: added\|already\|full}`: marked out, and put on the grocery list unless an unticked entry matches (ignoring case) or the list is at the Shopping tool's caps (150 open, 2000 rows) |
 | `POST /light/v1/pantry/items/{id}/more` | `{client_msg_id?}` | `{ok, item}`: a count +1, a level or staple back to full (a restock, ledger `add` / `restock`) |
@@ -1527,7 +1528,7 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 ```json
 {"action": "out", "item": "olive oil"}
 ```
-- `action` (enum, required): `view | add | use | out | set | search | remove`. Other fields: `item`, `count` (number), `level` (`full|half|low|out`), `location` (`fridge|freezer|pantry`), `category` (add only: `produce|dairy|protein|grain|legume|canned|condiment|spice|frozen|snack|beverage|bakery|prepared|other`), `add_to_shopping` (out only, default true).
+- `action` (enum, required): `view | add | use | out | set | search | remove`. Other fields: `item`, `count` (number), `level` (`full|half|low|out`), `location` (`fridge|freezer|pantry|spice_rack`; optional: an add with none restocks the item of that name anywhere, else the category's place, `docs/PANTRY.md` → Data model), `category` (add only: `produce|dairy|protein|grain|legume|canned|condiment|spice|frozen|snack|beverage|bakery|prepared|other`), `add_to_shopping` (out only, default true).
 - `out` also adds the item to the `grocery` shopping list (dedup) unless `add_to_shopping=false`. `set` needs `count`, `level`, or `location`. `remove` requires the exact item name.
 - Only exposed when `PANTRY_ENABLED=true` (`PANTRY_TOOL_NAMES`); handler self-gates. Photo stock-takes and receipt scans are a dashboard flow, not a tool.
 
@@ -1611,9 +1612,9 @@ Created unconditionally by `SCHEMA_SQL`. Timestamps ISO 8601 local.
 
 | Table | Columns / notes |
 |-------|-----------------|
-| `pantry_items` | `id`, `name`, `category`, `location` (`fridge\|freezer\|pantry`), `track_mode` (`count\|level\|staple`), `qty` (count mode), `level` (`full\|half\|low\|out`), `status` (`active\|probably_gone\|gone`), `shelf_life_days` (NULL = keeps), `acquired_at`, `last_confirmed_at`, `barcode`, `source` (`manual\|chat\|scan\|receipt\|barcode`), `created_at`, `updated_at`. Index on `status` |
+| `pantry_items` | `id`, `name`, `category`, `location` (`fridge\|freezer\|pantry\|spice_rack`, no CHECK constraint), `track_mode` (`count\|level\|staple`), `qty` (count mode), `level` (`full\|half\|low\|out`), `status` (`active\|probably_gone\|gone`), `shelf_life_days` (NULL = keeps), `acquired_at`, `last_confirmed_at`, `barcode`, `source` (`manual\|chat\|scan\|receipt\|barcode`), `created_at`, `updated_at`. Index on `status` |
 | `pantry_events` | Ledger, appended on every write; rows older than `PANTRY_EVENTS_RETENTION_DAYS` deleted daily (`pantry_consumption.prune_events`; `docs/PANTRY.md` → Ledger retention): `id`, `item_id`, `kind` (`add\|consume\|adjust\|remove`), `source`, `before_json`, `after_json`, `ref_type`/`ref_id` (e.g. scan; `cook` / `uncook` → plan entry id; `cook_other` / `uncook_other` → `pantry_cooks.id`; `uncook` marker rows have NULL `item_id`), `note`, `at`. Indexes on `(item_id, at)` and `(ref_type, ref_id)` |
-| `pantry_scans` | `id`, `kind` (`fridge\|freezer\|pantry\|receipt`), `photo_paths` (JSON list under `PANTRY_PHOTOS_DIR`), `image_sha256` (receipts: every photo's hash, comma-joined), `status` (`queued\|processing\|pending_review\|committing\|committed\|discarded\|failed`), `proposed_json` (receipts: cut to `{receipt:{store,date,total}}` after commit/discard), `error`, `created_at`, `committed_at`. Index on `status` |
+| `pantry_scans` | `id`, `kind` (`fridge\|freezer\|pantry\|spice_rack\|receipt`), `photo_paths` (JSON list under `PANTRY_PHOTOS_DIR`), `image_sha256` (receipts: every photo's hash, comma-joined), `status` (`queued\|processing\|pending_review\|committing\|committed\|discarded\|failed`), `proposed_json` (receipts: cut to `{receipt:{store,date,total}}` after commit/discard), `error`, `created_at`, `committed_at`. Index on `status` |
 | `pantry_aliases` | `alias_norm` PK (`receipt_scanner.alias_key(raw)`), `item_name`, `hits`, `updated_at`. Receipt text → item name, learned only from user corrections / re-confirmed remembered lines |
 | `barcode_cache` | `barcode` PK, `name`, `category`, `payload_json`, `fetched_at`. Misses are cached too (re-tried after 7 days) |
 | `recipes` | `id`, `name`, `diet_tags`, `servings`, `batchable`, `minutes`, `method` (steps JSON), `est_kcal`, `est_satfat_g`, `est_fiber_g`, `source` (`llm`), `times_cooked`, `rating` (5 up / 1 down / NULL), `created_at`. Never pruned |

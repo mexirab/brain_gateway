@@ -6,6 +6,7 @@ import { Badge, Button, Card, EmptyState, Skeleton } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import {
   LEVELS,
+  LOCATION_LABEL,
   LOCATIONS,
   describeAmount,
   pantryApi,
@@ -18,13 +19,6 @@ import {
 import AddItemForm from './AddItemForm';
 
 type Filter = 'all' | PantryLocation;
-
-const LOCATION_LABEL: Record<PantryLocation, string> = {
-  fridge: 'Fridge',
-  freezer: 'Freezer',
-  pantry: 'Pantry',
-};
-
 
 const EAT_TOAST = 'Enjoy! Logged one portion.';
 export default function InventoryTab({ onStartScan, shown }: { onStartScan: () => void; shown: boolean }) {
@@ -178,7 +172,7 @@ export default function InventoryTab({ onStartScan, shown }: { onStartScan: () =
         </Card>
       )}
 
-      <div className="flex flex-wrap gap-2" aria-label="Filter by location">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by location">
         {(['all', ...LOCATIONS] as Filter[]).map((f) => (
           <button
             key={f}
@@ -223,6 +217,17 @@ export default function InventoryTab({ onStartScan, shown }: { onStartScan: () =
           }
         />
       )}
+
+      {items &&
+        items.length > 0 &&
+        filter !== 'all' &&
+        visible.length === 0 &&
+        !(filter === 'fridge' && batches.length > 0) &&
+        !showAdd && (
+          <p className="text-sm text-content-muted">
+            Nothing in the {LOCATION_LABEL[filter].toLowerCase()} yet. Add item puts something there.
+          </p>
+        )}
 
       {batches.length > 0 && (filter === 'all' || filter === 'fridge') && (
         <section className="space-y-2" aria-label="Prepped portions">

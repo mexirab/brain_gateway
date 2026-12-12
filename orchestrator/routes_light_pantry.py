@@ -16,7 +16,10 @@ Jupiter"). The Pantry tool pairs as its own device.
 
 - ``GET``: every active and probably-gone item, all places in one answer (the
   phone filters by place and searches locally), ``counts`` per place, and
-  ``truncated`` past ``MAX_ITEMS``. Gone items are never sent.
+  ``truncated`` past ``MAX_ITEMS``. Gone items are never sent. ``places`` is
+  ``pantry_manager.LOCATIONS`` in order (fridge, freezer, pantry, spice_rack):
+  a phone should list these rather than a list of its own, so a new place
+  needs no phone update. Pantry 1.0.0 still has its own three.
 - ``POST /items/{id}/use {client_msg_id?}``: "used one": a count −1, a level one
   step down (low stays low), a staple unchanged but confirmed.
 - ``POST /items/{id}/out``: marked out, and put on the grocery list unless an

@@ -3,12 +3,18 @@
 
 const PROXY = '/api/proxy';
 
-export type PantryLocation = 'fridge' | 'freezer' | 'pantry';
+export type PantryLocation = 'fridge' | 'freezer' | 'pantry' | 'spice_rack';
 export type TrackMode = 'count' | 'level' | 'staple';
 export type Level = 'full' | 'half' | 'low' | 'out';
 export type ItemStatus = 'active' | 'probably_gone' | 'gone';
 
-export const LOCATIONS: PantryLocation[] = ['fridge', 'freezer', 'pantry'];
+export const LOCATIONS: PantryLocation[] = ['fridge', 'freezer', 'pantry', 'spice_rack'];
+export const LOCATION_LABEL: Record<PantryLocation, string> = {
+  fridge: 'Fridge',
+  freezer: 'Freezer',
+  pantry: 'Pantry',
+  spice_rack: 'Spice Rack',
+};
 export const LEVELS: Level[] = ['full', 'half', 'low', 'out'];
 export const CATEGORIES = [
   'produce',
@@ -27,6 +33,25 @@ export const CATEGORIES = [
   'other',
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
+
+/** Where a shelf-stable item of this category lives: spices and condiments on
+ * the spice rack, the rest in the pantry. The category half of
+ * pantry_manager.default_location (the server also keeps jam, honey, syrup and nut
+ * butters in the pantry by name; a barcode lookup files those as "other" anyway). */
+export function shelfStablePlace(category: Category): PantryLocation {
+  return category === 'spice' || category === 'condiment' ? 'spice_rack' : 'pantry';
+}
+
+const FRIDGE_CATEGORIES: readonly Category[] = ['dairy', 'protein', 'produce', 'prepared'];
+
+/** The place after a barcode lookup found ``category``: frozen goes to the freezer, and a
+ * shelf-stable find moves off the fridge (the form's default) to its own place. A pantry,
+ * spice rack or freezer the user picked is kept. */
+export function placeAfterBarcode(current: PantryLocation, category: Category): PantryLocation {
+  if (category === 'frozen') return 'freezer';
+  if (current !== 'fridge' || FRIDGE_CATEGORIES.includes(category)) return current;
+  return shelfStablePlace(category);
+}
 
 export interface PantryItem {
   id: number;
