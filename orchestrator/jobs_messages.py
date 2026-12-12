@@ -71,6 +71,10 @@ SEND_RESULTS = (
     "error",
 )
 
+# bgw_messages_skipped_total reasons, pre-created per polling source so increase() sees the first
+# one after a restart (for "removed", the only trace of a message a removal kept out).
+SKIP_REASONS = ("tapback", "event", "empty", "malformed", "old", "cursor_reset", "removed")
+
 # source → {"up": bool | None, "last_ok": epoch | 0, "error": reason | None, "down_since": epoch | 0,
 #           "logged_at": monotonic of the last state log}
 _health: Dict[str, Dict[str, Any]] = {}
@@ -181,22 +185,29 @@ def _count(source: str, result: Dict[str, int]) -> None:
         MESSAGES_SENT_TOTAL.labels(source=source, result="confirmed").inc(result["confirmed"])
     if result.get("old"):
         MESSAGES_SKIPPED_TOTAL.labels(source=source, reason="old").inc(result["old"])
+    if result.get("removed"):
+        # Copies of what the owner removed from the phone (messages_store._removal_covers).
+        MESSAGES_SKIPPED_TOTAL.labels(source=source, reason="removed").inc(result["removed"])
     incoming = result.get("incoming", 0)
     outgoing = result.get("new", 0) - incoming
     if incoming:
         MESSAGES_INGESTED_TOTAL.labels(source=source, direction="in").inc(incoming)
     if outgoing > 0:
         MESSAGES_INGESTED_TOTAL.labels(source=source, direction="out").inc(outgoing)
+    if result.get("revived"):
+        # log-safe: a source name and a count. No thread id, like the removal's own line.
+        logger.info("[MESSAGES] %s: %d removed conversations came back (a newer message)", source, result["revived"])
     if result.get("backfill"):
         logger.info("[MESSAGES] %s: first start, %d recent messages stored as read", source, result["backfill"])
-    elif result.get("new") or result.get("matched") or result.get("named"):
+    elif result.get("new") or result.get("matched") or result.get("named") or result.get("removed"):
         logger.info(
-            "[MESSAGES] %s: %d new (%d incoming), %d replies confirmed, %d threads named",
+            "[MESSAGES] %s: %d new (%d incoming), %d replies confirmed, %d threads named, %d kept out (removed)",
             source,
             result.get("new", 0),
             incoming,
             result.get("matched", 0),
             result.get("named", 0),
+            result.get("removed", 0),
         )
 
 
@@ -228,8 +239,8 @@ async def refresh_gauges() -> None:
 def preseed_metrics(polling: bool) -> None:
     """At startup. ``polling``: the poll job will run (messages on, Light on,
     store open). Only then do source series exist (``source_up`` 0 until a poll
-    works, ``last_ok`` from the store's cursor, every send result at 0 so
-    ``increase()`` sees the first failure); otherwise MessagesSourceDown would
+    works, ``last_ok`` from the store's cursor, every send result and skip reason at 0
+    so ``increase()`` sees the first one); otherwise MessagesSourceDown would
     blame the Mac for a config problem, which MessagesConfigInvalid names.
     An open store stamps the prune gauge with the start time, so a prune that
     never succeeds still trips MessagesPruneStale (the gauge reads 0, which the
@@ -245,6 +256,8 @@ def preseed_metrics(polling: bool) -> None:
         MESSAGES_SOURCE_UP.labels(source=source).set(0)
         for result in SEND_RESULTS:
             MESSAGES_SENT_TOTAL.labels(source=source, result=result)
+        for reason in SKIP_REASONS:
+            MESSAGES_SKIPPED_TOTAL.labels(source=source, reason=reason)
         seen = messages_store.cursor_updated_at(source)
         if seen:
             MESSAGES_LAST_OK.labels(source=source).set(seen)

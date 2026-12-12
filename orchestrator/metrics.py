@@ -2609,18 +2609,20 @@ for _a, _results in (
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="pantry", action=_a, result=_r)
 # comms (routes_light_messages.py, the Comms app's iMessage routes) actions: list | thread | read |
-# mute | reply. result: ok | the error code the phone got (bad_page, bad_body, not_found,
-# tool_not_allowed: not the Comms app's pairing, feature_off: messages off; reply: busy,
-# rate_limited, bad_client_msg_id, empty_message, message_too_long, source_off) | resent (reply:
-# a failed reply sent again on resend: true) | replay (reply: answered from a reply Jupiter
-# already has, nothing sent) | error (an exception: 500). routes_light_messages._RESULTS must match
-# (test). The send's own outcome is bgw_messages_sent_total.
+# mute | remove | reply. result: ok | the error code the phone got (bad_page, bad_body, not_found,
+# tool_not_allowed: not the Comms app's pairing, feature_off: messages off; remove: reply_sending,
+# a reply still on its way; reply: busy, rate_limited, bad_client_msg_id, empty_message,
+# message_too_long, source_off) | resent (reply: a failed reply sent again on resend: true) |
+# replay (reply: answered from a reply Jupiter already has, nothing sent) | error (an exception:
+# 500). routes_light_messages._RESULTS must match (test). The send's own outcome is
+# bgw_messages_sent_total.
 _COMMS_GATE = ("tool_not_allowed", "feature_off", "error")
 for _a, _results in (
     ("list", ("ok", "bad_page", *_COMMS_GATE)),
     ("thread", ("ok", "bad_page", "not_found", *_COMMS_GATE)),
     ("read", ("ok", "not_found", *_COMMS_GATE)),
     ("mute", ("ok", "bad_body", "not_found", *_COMMS_GATE)),
+    ("remove", ("ok", "reply_sending", "not_found", *_COMMS_GATE)),
     (
         "reply",
         (
@@ -2676,7 +2678,10 @@ MESSAGES_INGESTED_TOTAL = Counter(
     "Messages stored from a source",
     ["source", "direction"],
 )
-# reason: tapback | event (group renamed, added, left) | empty (no text, no attachment) | malformed
+# reason: tapback | event (group renamed, added, left) | empty (no text, no attachment) | malformed |
+#   old (older than MESSAGES_KEEP_DAYS) | cursor_reset | removed (a copy of what the owner removed
+#   from the phone, or the echo of a reply sent just before: messages_store._removal_covers).
+#   Pre-created per polling source (jobs_messages.SKIP_REASONS).
 MESSAGES_SKIPPED_TOTAL = Counter(
     "bgw_messages_skipped_total",
     "Messages from a source that were not stored",

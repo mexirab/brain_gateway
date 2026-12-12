@@ -1,5 +1,5 @@
 """/light/v1/messages/* end to end (middleware + routers): auth and approval,
-feature gate, threads / thread / read / mute, replies (idempotency, resend,
+feature gate, threads / thread / read / mute / remove, replies (idempotency, resend,
 limits, send outcome), the unread count in /status and /sync, features on POST
 /device (approved devices only), the owner's /api/messages/status, and the
 Comms series of bgw_light_tool_actions_total."""
@@ -147,12 +147,14 @@ class TestGate:
             ("get", f"/light/v1/messages/threads/{tid}", None),
             ("post", f"/light/v1/messages/threads/{tid}/read", {}),
             ("post", f"/light/v1/messages/threads/{tid}/mute", {"muted": True}),
+            ("post", f"/light/v1/messages/threads/{tid}/remove", None),
             ("post", _reply_url(tid), {"client_msg_id": "c-90000000", "text": "hi"}),
         ]
         for method, url, body in calls:
             r = getattr(phone, method)(url, headers=_h(device=OTHER), **({"json": body} if body is not None else {}))
             assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed", url
         assert messages_store.get_outgoing(tid, "c-90000000") is None  # nothing was sent
+        assert messages_store.get_thread(tid) is not None  # nor removed
         # The count on Jess's Home stays open to every approved pairing.
         assert phone.get("/light/v1/status", headers=_h(device=OTHER)).json()["messages_unread"] == 1
 
@@ -180,6 +182,9 @@ class TestGate:
         assert light_push.register_device(OTHER, "Light - Comms", "1.0.0", None, "comms")["error"] is None
         r = phone.get("/light/v1/messages/threads", headers=_h(device=OTHER))
         assert r.status_code == 409 and r.json()["error"] == "not_approved"
+        tid = _seed(1)
+        r = phone.post(f"/light/v1/messages/threads/{tid}/remove", headers=_h(device=OTHER))
+        assert r.status_code == 409 and messages_store.get_thread(tid) is not None
         light_push.open_pairing(600)
         assert not light_push.register_device(OTHER, "Light - Comms", "1.0.0", None, "comms")["device"]["approved"]
         # Already waiting, it doesn't end the window either (it can't close the owner's windows).
@@ -261,6 +266,7 @@ class TestReads:
     def test_unknown_or_malformed_thread(self, phone, tid):
         assert phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).status_code == 404
         assert phone.post(f"/light/v1/messages/threads/{tid}/read", headers=_h()).status_code == 404
+        assert phone.post(f"/light/v1/messages/threads/{tid}/remove", headers=_h()).status_code == 404
 
     def test_read_and_mute_update_counts(self, phone):
         tid = _seed(2)
@@ -607,6 +613,145 @@ class TestClientMsgId:
         }
 
 
+def _remove_url(tid: str) -> str:
+    return f"/light/v1/messages/threads/{tid}/remove"
+
+
+class TestRemove:
+    """The owner's "Remove from Light": only Jupiter's copy goes; BlueBubbles is never asked anything."""
+
+    def test_removes_jupiters_copy_only(self, phone, caplog):
+        tid = _seed(3)
+        other = _seed(1, ref="iMessage;-;+15550000002", name="Dana")
+        before = _count("remove", "ok")
+        with respx.mock(assert_all_called=False) as router:
+            bluebubbles = router.route(host="10.0.0.50")
+            r = phone.post(_remove_url(tid), headers=_h())
+        assert r.status_code == 200 and r.json() == {"ok": True} and _count("remove", "ok") == before + 1
+        assert not bluebubbles.called  # the iPhone and the Mac keep everything
+        assert phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).status_code == 404
+        listing = phone.get("/light/v1/messages/threads", headers=_h()).json()["items"]
+        assert [t["id"] for t in listing] == [other]
+        assert phone.get("/light/v1/status", headers=_h()).json()["messages_unread"] == 1
+        lines = [rec.getMessage() for rec in caplog.records if "conversation was removed" in rec.getMessage()]
+        assert lines == [f"[MESSAGES] A conversation was removed from {DEVICE[:8]} (3 messages deleted)"]
+        assert not any(tid[:8] in rec.getMessage() or "Mom" in rec.getMessage() for rec in caplog.records)
+
+    def test_a_new_message_brings_it_back(self, phone):
+        tid = _seed(2)
+        assert phone.post(_remove_url(tid), headers=_h()).status_code == 200
+        _seed(1)  # text 0 again: a copy of a removed message stays out
+        assert phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).status_code == 404
+        messages_store.ingest(
+            "imessage",
+            [
+                {
+                    "thread_ref": DM,
+                    "thread_name": "Mom",
+                    "is_group": False,
+                    "msg_id": "new-1",
+                    "from_me": False,
+                    "sender": None,
+                    "text": "call me",
+                    "at": time.time(),
+                }
+            ],
+        )
+        body = phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).json()
+        assert [m["text"] for m in body["items"]] == ["call me"] and body["thread"]["unread"] == 1
+
+    @pytest.mark.parametrize("tid", ["0" * 20, "ABCDEF0123456789abcd", "x" * 20, "0" * 21])
+    def test_unknown_or_malformed_thread(self, phone, tid):
+        before = _count("remove", "not_found")
+        r = phone.post(_remove_url(tid), headers=_h())
+        assert r.status_code == 404 and r.json()["error"] == "not_found"
+        assert _count("remove", "not_found") == before + 1
+
+    def test_twice_is_not_found_the_second_time(self, phone):
+        """A retry after a lost answer: the phone takes not_found as already gone."""
+        tid = _seed(1)
+        assert phone.post(_remove_url(tid), headers=_h()).status_code == 200
+        r = phone.post(_remove_url(tid), headers=_h())
+        assert r.status_code == 404 and r.json()["error"] == "not_found"
+
+    async def test_waits_for_a_reply_on_its_way(self, aphone):
+        tid = _seed(1)
+        messages_store.add_outgoing(tid, "c-90000000", "on my way")
+        before = _count("remove", "reply_sending")
+        r = await aphone.post(_remove_url(tid), headers=_h())
+        assert r.status_code == 409 and r.json()["error"] == "reply_sending"
+        assert _count("remove", "reply_sending") == before + 1
+        assert (await aphone.get(f"/light/v1/messages/threads/{tid}", headers=_h())).status_code == 200
+
+    async def test_a_reply_or_its_replay_after_removal_sends_nothing(self, aphone):
+        tid = _seed(1)
+        with respx.mock(assert_all_called=False) as router:
+            route = _bb_send(router)
+            body = {"client_msg_id": "c-91000000", "text": "ok"}
+            assert (await aphone.post(_reply_url(tid), headers=_h(), json=body)).status_code == 202
+            await drain_tasks()
+            assert (await aphone.post(_remove_url(tid), headers=_h())).status_code == 200
+            replay = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            fresh = await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-92000000", "text": "x"})
+            await drain_tasks()
+        assert replay.status_code == 404 and fresh.status_code == 404 and route.call_count == 1
+        # The reply's own copy coming back through the poll doesn't bring the conversation back.
+        echo = {"thread_ref": DM, "thread_name": "Mom", "is_group": False, "msg_id": "g-1", "from_me": True}
+        out = messages_store.ingest("imessage", [{**echo, "sender": None, "text": "ok", "at": time.time()}])
+        assert out["removed"] == 1
+        assert (await aphone.get(f"/light/v1/messages/threads/{tid}", headers=_h())).status_code == 404
+
+    async def test_a_late_replay_never_sends_twice_once_it_came_back(self, aphone):
+        """The phone drops its queued replies on a removal; if one still comes (an older app, a
+        crash between the answer and the drop) after the conversation came back, Jupiter refuses
+        it: it may already have gone out. resend: true too."""
+        tid = _seed(1)
+        body = {"client_msg_id": "c-93000000", "text": "on my way"}
+        with respx.mock(assert_all_called=False) as router:
+            route = _bb_send(router)
+            assert (await aphone.post(_reply_url(tid), headers=_h(), json=body)).status_code == 202
+            await drain_tasks()
+            assert (await aphone.post(_remove_url(tid), headers=_h())).status_code == 200
+            new = {"thread_ref": DM, "thread_name": "Mom", "is_group": False, "msg_id": "n-1", "from_me": False}
+            messages_store.ingest("imessage", [{**new, "sender": None, "text": "here?", "at": time.time()}])
+            replay = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            resend = await aphone.post(_reply_url(tid), headers=_h(), json={**body, "resend": True})
+            fresh = await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-94000000", "text": "ok"})
+            await drain_tasks()
+        assert replay.status_code == 404 and replay.json()["error"] == "not_found"
+        assert resend.status_code == 404 and fresh.status_code == 202
+        assert route.call_count == 2  # the first send and the new reply, never the replay
+
+    def test_only_the_comms_pairing(self, phone):
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, "shopping")["device"]["approved"]
+        tid = _seed(1)
+        before = _count("remove", "tool_not_allowed")
+        r = phone.post(_remove_url(tid), headers=_h(device=OTHER))
+        assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed"
+        assert _count("remove", "tool_not_allowed") == before + 1
+        assert phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).status_code == 200
+
+    def test_feature_off(self, phone, monkeypatch):
+        tid = _seed(1)
+        monkeypatch.setattr(settings, "imessage_enabled", False)
+        r = phone.post(_remove_url(tid), headers=_h())
+        assert r.status_code == 404 and r.json()["error"] == "feature_off"
+        monkeypatch.setattr(settings, "imessage_enabled", True)
+        assert phone.get(f"/light/v1/messages/threads/{tid}", headers=_h()).status_code == 200
+
+    def test_a_store_failure_counts_error(self, phone, monkeypatch):
+        def broken(*args):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        tid = _seed(1)
+        monkeypatch.setattr(messages_store, "remove_thread", broken)
+        before = _count("remove", "error")
+        with pytest.raises(sqlite3.OperationalError):
+            phone.post(_remove_url(tid), headers=_h())
+        assert _count("remove", "error") == before + 1
+
+
 class TestPendingDevice:
     def test_a_pending_device_learns_no_features(self, phone):
         """Anyone holding LIGHT_TOKEN can register: until the owner approves, no feature list
@@ -629,7 +774,7 @@ class TestMetric:
             if s.name.endswith("_total") and s.labels.get("tool") == "comms"
         }
         wanted = {(a, r) for a, results in routes_light_messages._RESULTS.items() for r in results}
-        assert seeded == wanted and len(wanted) == 36
+        assert seeded == wanted and len(wanted) == 42
 
     def test_reads_and_writes_are_counted(self, phone):
         tid = _seed(1)
@@ -642,6 +787,8 @@ class TestMetric:
             ("read", "not_found", "post", "/light/v1/messages/threads/nope/read", None),
             ("mute", "ok", "post", f"/light/v1/messages/threads/{tid}/mute", {"muted": True}),
             ("mute", "bad_body", "post", f"/light/v1/messages/threads/{tid}/mute", {"muted": "yes"}),
+            ("remove", "ok", "post", f"/light/v1/messages/threads/{tid}/remove", None),
+            ("remove", "not_found", "post", f"/light/v1/messages/threads/{tid}/remove", None),
         ]
         for action, result, method, url, body in calls:
             before = _count(action, result)

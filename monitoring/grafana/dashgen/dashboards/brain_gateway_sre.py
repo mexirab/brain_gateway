@@ -1619,7 +1619,8 @@ def build() -> dict:
             "sum by (kind) (bgw_messages_stored)",
             legend="{{kind}}",
             graph_mode="none",
-            description="Threads and messages in the store; refreshed at start and after the nightly prune.",
+            description="Threads and messages in the store; refreshed at start, after the nightly prune "
+            "and after a conversation is removed from the phone.",
         ),
         stat(
             "Since Last Prune",
@@ -1693,7 +1694,8 @@ def build() -> dict:
             unit="none",
             description=(
                 "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' "
-                "answers changed. lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers)."
+                "answers changed; removed = copies of a conversation the owner removed from the Light (a jump = "
+                "a re-backfill). lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers)."
             ),
         )
     )
@@ -2393,7 +2395,8 @@ def build() -> dict:
             "and Budget results are the error code the phone got: tool_not_allowed / not_allowed "
             "(another app's pairing tried them: WARNING 'not the Comms|Budget app's pairing'), "
             "busy / rate_limited (Comms replies), bad_client_msg_id, empty_message, "
-            "message_too_long, source_off. A Comms reply's send outcome: Light Phone Messages row. "
+            "message_too_long, source_off, reply_sending (Comms remove: a reply still on its way). "
+            "A Comms reply's send outcome: Light Phone Messages row. "
             "No data = no tool used in a day.",
         ),
     ]

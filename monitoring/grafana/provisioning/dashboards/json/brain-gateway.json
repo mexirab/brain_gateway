@@ -10778,7 +10778,7 @@
           "values": false
         }
       },
-      "description": "Threads and messages in the store; refreshed at start and after the nightly prune.",
+      "description": "Threads and messages in the store; refreshed at start, after the nightly prune and after a conversation is removed from the phone.",
       "gridPos": {
         "h": 5,
         "w": 4,
@@ -11368,7 +11368,7 @@
           "sort": "desc"
         }
       },
-      "description": "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' answers changed. lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers).",
+      "description": "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' answers changed; removed = copies of a conversation the owner removed from the Light (a jump = a re-backfill). lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers).",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -15302,7 +15302,7 @@
           "sort": "desc"
         }
       },
-      "description": "The single-purpose Light tools (Shopping, Workout, Pantry, Budget, Comms; routes_light_<tool>.py, Comms = routes_light_messages.py), no LLM. ok / replay (a retried client_msg_id got the first answer; Comms reply: answered from the reply's row, nothing sent) / resent (Comms: a failed reply sent again on the owner's 'send again') / duplicate or merged (an add that matched an item already there) / already_exists, already_ended (Workout: start or end a second time) / not_found (the phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / daily_limit (a paired device spent its 1000 pantry writes today: refused until midnight; never normal: LightPantryDailyLimit, WARNING '[LIGHT] Pantry writes from <id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the poll rate while the tool is open) / bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> <action> \u2026 failed: <Class> at <file:line>'; Comms: an exception answered 500). Comms and Budget results are the error code the phone got: tool_not_allowed / not_allowed (another app's pairing tried them: WARNING 'not the Comms|Budget app's pairing'), busy / rate_limited (Comms replies), bad_client_msg_id, empty_message, message_too_long, source_off. A Comms reply's send outcome: Light Phone Messages row. No data = no tool used in a day.",
+      "description": "The single-purpose Light tools (Shopping, Workout, Pantry, Budget, Comms; routes_light_<tool>.py, Comms = routes_light_messages.py), no LLM. ok / replay (a retried client_msg_id got the first answer; Comms reply: answered from the reply's row, nothing sent) / resent (Comms: a failed reply sent again on the owner's 'send again') / duplicate or merged (an add that matched an item already there) / already_exists, already_ended (Workout: start or end a second time) / not_found (the phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / daily_limit (a paired device spent its 1000 pantry writes today: refused until midnight; never normal: LightPantryDailyLimit, WARNING '[LIGHT] Pantry writes from <id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the poll rate while the tool is open) / bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> <action> \u2026 failed: <Class> at <file:line>'; Comms: an exception answered 500). Comms and Budget results are the error code the phone got: tool_not_allowed / not_allowed (another app's pairing tried them: WARNING 'not the Comms|Budget app's pairing'), busy / rate_limited (Comms replies), bad_client_msg_id, empty_message, message_too_long, source_off, reply_sending (Comms remove: a reply still on its way). A Comms reply's send outcome: Light Phone Messages row. No data = no tool used in a day.",
       "gridPos": {
         "h": 8,
         "w": 6,

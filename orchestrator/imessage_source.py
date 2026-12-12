@@ -482,7 +482,15 @@ async def _first_run(client: httpx.AsyncClient, read_before: Optional[float] = N
     if read_before is None:
         await asyncio.to_thread(messages_store.mark_all_read, SOURCE)
     await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(cursor))
-    return {"fetched": len(rows), "new": 0, "incoming": 0, "matched": 0, "backfill": result.get("new", 0)}
+    return {
+        "fetched": len(rows),
+        "new": 0,
+        "incoming": 0,
+        "matched": 0,
+        "removed": result.get("removed", 0),
+        "revived": result.get("revived", 0),
+        "backfill": result.get("new", 0),
+    }
 
 
 async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None) -> Dict[str, int]:
@@ -502,7 +510,17 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
     saved = lo
     history_before = _history_before(await asyncio.to_thread(messages_store.cursor_updated_at, SOURCE))
     global _carry_size
-    out = {"fetched": 0, "new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "backfill": 0}
+    out = {
+        "fetched": 0,
+        "new": 0,
+        "incoming": 0,
+        "matched": 0,
+        "confirmed": 0,
+        "old": 0,
+        "removed": 0,
+        "revived": 0,
+        "backfill": 0,
+    }
     size = _carry_size or PAGE
     try:
         first = True
@@ -519,7 +537,7 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
             if rows:
                 result = await _store(client, rows, history_before)
                 out["fetched"] += len(rows)
-                for k in ("new", "incoming", "matched", "confirmed", "old"):
+                for k in ("new", "incoming", "matched", "confirmed", "old", "removed", "revived"):
                     out[k] = out.get(k, 0) + result.get(k, 0)
                 lo = max(lo, _max_rowid(rows) or lo)
                 size, recheck = PAGE, False
@@ -537,6 +555,8 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
                 if (moved_at := await _cursor_ahead(client, lo)) is not None:
                     reset = await _first_run(client, read_before=moved_at)
                     out["backfill"] = reset["backfill"]
+                    out["removed"] += reset["removed"]
+                    out["revived"] += reset["revived"]
                     lo = saved = int(await asyncio.to_thread(messages_store.get_cursor, SOURCE) or 0)
                 break  # caught up
             await asyncio.to_thread(messages_store.set_cursor, SOURCE, str(lo))

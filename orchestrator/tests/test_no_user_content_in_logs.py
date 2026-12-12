@@ -543,6 +543,9 @@ _THREAD_ID = "3f9a1c2e4b5d6f708192"  # messages_store.thread_id shape: 20 hex
         ),
         pytest.param(f"/light/v1/messages/threads/{_THREAD_ID}/read", "/light/v1/messages/threads/…/read", id="read"),
         pytest.param(
+            f"/light/v1/messages/threads/{_THREAD_ID}/remove", "/light/v1/messages/threads/…/remove", id="remove"
+        ),
+        pytest.param(
             f"/light/v1/messages/threads/{_THREAD_ID}?limit=30&before=1.5:{_THREAD_ID}",
             "/light/v1/messages/threads/…?…",
             id="with-cursor",

@@ -491,6 +491,13 @@ class TestHealth:
         assert metric_value(jobs_messages.MESSAGES_LAST_PRUNE) == pytest.approx(time.time(), abs=60)
         sample = [s for m in jobs_messages.MESSAGES_SENT_TOTAL.collect() for s in m.samples]
         assert any(s.labels == {"source": "imessage", "result": "send_failed"} for s in sample)
+        skipped = {
+            s.labels["reason"]
+            for m in jobs_messages.MESSAGES_SKIPPED_TOTAL.collect()
+            for s in m.samples
+            if s.name.endswith("_total") and s.labels["source"] == "imessage"
+        }
+        assert skipped >= set(jobs_messages.SKIP_REASONS) and "removed" in jobs_messages.SKIP_REASONS
 
     def test_no_source_series_unless_polling(self, bb_on):
         """Store failed / Light off: MessagesConfigInvalid names it, not a
@@ -586,6 +593,41 @@ class TestBacklogEdges:
             result = await _poll()
         assert result["old"] == 1 and "ancient" not in _texts()
         assert store.unread_total() == 1  # "last week" arrived late: stored as read; "just now" is news
+
+    async def test_copies_of_a_removed_conversation_are_counted_and_kept_out(self, bb_on, caplog):
+        caplog.set_level(logging.INFO)
+        store.set_cursor("imessage", "0")
+        fake = FakeBB([_msg(1, text="first"), _msg(2, text="second")])
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await jobs_messages.poll_messages()
+        tid = store.thread_id("imessage", DM)
+        assert store.remove_thread(tid) == ("removed", 2)
+        before = metric_value(jobs_messages.MESSAGES_SKIPPED_TOTAL, source="imessage", reason="removed")
+        # The Mac hands the same two back under new row ids (a rebuilt database), then a new one.
+        store.set_cursor("imessage", "2")
+        fake = FakeBB(
+            [
+                _msg(1, text="first") | {"originalROWID": 3, "guid": "again-1"},
+                _msg(2, text="second") | {"originalROWID": 4, "guid": "again-2"},
+            ]
+        )
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            result = await _poll()
+        assert result["removed"] == 2 and result["new"] == 0 and store.get_thread(tid) is None
+        jobs_messages._count("imessage", result)
+        after = metric_value(jobs_messages.MESSAGES_SKIPPED_TOTAL, source="imessage", reason="removed")
+        assert after == before + 2
+        fake = FakeBB([_msg(5, text="new", date=int((time.time() - 5) * 1000))])
+        store.set_cursor("imessage", "4")
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await jobs_messages.poll_messages()
+        assert _texts() == ["new"]
+        assert any("1 removed conversations came back" in r.getMessage() for r in caplog.records)
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert tid[:8] not in logged and "first" not in logged
 
     def _age_cursor(self, cursor: str, seconds: float) -> None:
         store.set_cursor("imessage", cursor)

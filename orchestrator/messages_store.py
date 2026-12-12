@@ -44,6 +44,23 @@ the thread list and readable, flagged, but are never counted, and later never
 triaged, bannered or put in a digest: muting decides what notifies, never
 what the owner can see.
 
+**Removed** threads ("Remove from Light" on the phone): the thread and its
+messages are deleted here, and nothing else anywhere (the iPhone and the Mac
+keep the conversation; BlueBubbles is never asked to delete). A
+``msg_removed`` row (the opaque id and two times, no content) keeps what was
+removed from coming back: an incoming message dated up to the newest one the
+store had, or one of the owner's own dated up to ``ECHO_SKEW_SECONDS`` after
+the removal (the echo of a reply just sent), is dropped (``removed``), except
+the echo of a reply made after the conversation came back. Anything newer
+brings the conversation back with only the new message (the owner's own:
+read), muted if it was. The phone's ids of the replies removed with it are kept
+too (``msg_removed_replies``): a late replay of one is answered not_found and
+never sent, even once the thread is back. Both live ``MESSAGES_KEEP_DAYS`` + 1
+day: after that everything they would drop is too old to store anyway. A
+removal waits while a reply is still on its way (``remove_thread``). A new
+store key wipes them too (the ids change), so a re-backfill can bring back the
+last ``IMESSAGE_BACKFILL_HOURS``.
+
 Sync SQLite, called through ``asyncio.to_thread`` (same as ``inbox.py``).
 Logs carry id prefixes and counts, never names, addresses or text.
 """
@@ -62,7 +79,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 from orchestrator.config import settings
 
@@ -113,6 +130,22 @@ CREATE TABLE IF NOT EXISTS msg_cursors (
     source TEXT PRIMARY KEY,
     cursor TEXT NOT NULL,
     updated_at REAL NOT NULL
+);
+
+-- Threads the owner removed from the phone (remove_thread): no content, only what to drop,
+-- whether it was muted, and the phone's ids of the replies removed with it (a late replay of
+-- one must not send it again once the thread is back).
+CREATE TABLE IF NOT EXISTS msg_removed (
+    thread_id TEXT PRIMARY KEY,
+    seen_until REAL NOT NULL,
+    removed_at REAL NOT NULL,
+    muted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS msg_removed_replies (
+    thread_id TEXT NOT NULL,
+    client_msg_id TEXT NOT NULL,
+    removed_at REAL NOT NULL,
+    PRIMARY KEY (thread_id, client_msg_id)
 );
 """
 
@@ -176,12 +209,19 @@ def init() -> None:
     if _key_was_new:
         with _db() as conn:
             rows = conn.execute("SELECT COUNT(*) FROM msg_threads").fetchone()[0]
-            if rows:
+            removals = conn.execute("SELECT COUNT(*) FROM msg_removed").fetchone()[0]
+            if rows or removals:
                 conn.execute("DELETE FROM msg_messages")
                 conn.execute("DELETE FROM msg_threads")
                 conn.execute("DELETE FROM msg_cursors")
+                # The old key's ids: they match nothing now.
+                conn.execute("DELETE FROM msg_removed")
+                conn.execute("DELETE FROM msg_removed_replies")
                 logger.warning(
-                    "[MESSAGES] New store key: wiped %d threads made with the old one (refilled by the next poll)", rows
+                    "[MESSAGES] New store key: wiped %d threads and %d removal records made with the old one"
+                    " (refilled by the next poll)",
+                    rows,
+                    removals,
                 )
     _ready = True
 
@@ -316,15 +356,24 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
     source delivers late would otherwise sit on disk until the next prune and
     show as unread); messages older than ``history_before`` are stored read.
 
-    Returns ``{"new", "incoming", "matched", "confirmed", "old"}``: rows added,
-    how many of those came from someone else, echoes of the phone's own replies
-    matched to their reply row (``confirmed``: of those, the ones not yet known
-    as sent), and old messages skipped.
+    Returns ``{"new", "incoming", "matched", "confirmed", "old", "removed",
+    "revived"}``: rows added, how many of those came from someone else, echoes
+    of the phone's own replies matched to their reply row (``confirmed``: of
+    those, the ones not yet known as sent), old messages skipped, messages of a
+    thread the owner removed that the removal covers (``_removal_covers``),
+    skipped, and removed threads a newer message brought back.
     """
-    out = {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0}
+    out = {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
     now = time.time()
     oldest = now - settings.messages_keep_days * 86400
     with _db() as conn:
+        # One write transaction from the start: a removal can't land between reading the
+        # removals and storing (it would bring back what it just removed).
+        conn.execute("BEGIN IMMEDIATE")
+        removed = {
+            r["thread_id"]: (r["seen_until"], r["removed_at"], bool(r["muted"]))
+            for r in conn.execute("SELECT thread_id, seen_until, removed_at, muted FROM msg_removed")
+        }
         for item in items:
             ref = str(item["thread_ref"])
             tid = thread_id(source, ref)
@@ -334,23 +383,33 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                 continue
             from_me = bool(item["from_me"])
             body = _clip(item.get("text"), MAX_BODY_CHARS)
-            _upsert_thread(conn, source, tid, ref, item.get("thread_name"), bool(item.get("is_group")), now)
             key = msg_key(source, str(item["msg_id"]))
+            if tid in removed and _removal_covers(removed[tid][:2], from_me, at):
+                # Stays out, unless it's the echo of a reply made since the conversation came
+                # back: that one is matched to its row like any echo (else "send again" on it
+                # would send a second copy). A reply from before the removal went with it.
+                known = conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone()
+                was = None if known or not from_me else _match_reply(conn, tid, key, body, at)
+                if was:
+                    _count_match(out, was, now)
+                    conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
+                elif not known:
+                    out["removed"] += 1
+                continue
+            muted = tid in removed and removed[tid][2]  # a removed muted thread comes back muted
+            if _upsert_thread(conn, source, tid, ref, item.get("thread_name"), bool(item.get("is_group")), now, muted):
+                out["revived"] += tid in removed
             if conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone():
                 continue
             if from_me and (was := _match_reply(conn, tid, key, body, at)):
                 # The echo of a reply sent from the Light: it says nothing about
                 # what the owner has read (a message from the other side may
                 # still be on its way in this same poll).
-                out["matched"] += 1
-                status, made_at = was
-                # "confirmed" = a send that had given up (failed, or past its
-                # deadline) went out after all; one still in flight isn't.
-                if status == "failed" or (status == "sending" and now - made_at > SEND_DEADLINE_SECONDS):
-                    out["confirmed"] += 1
+                _count_match(out, was, now)
             else:
-                # OR IGNORE: a reply's set_sent may have taken this key since the
-                # SELECT above (another thread); then it's already stored.
+                # OR IGNORE: a backstop. Another connection's set_sent can't take
+                # this key since the SELECT above (this transaction holds the write
+                # lock); if the key is taken anyway, it's already stored.
                 inserted = conn.execute(
                     "INSERT OR IGNORE INTO msg_messages"
                     " (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status)"
@@ -382,6 +441,31 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
     return out
 
 
+def _count_match(out: Dict[str, int], was: Tuple[str, float], now: float) -> None:
+    """An echo matched to its reply row (``_match_reply``). "confirmed" = a send
+    that had given up (failed, or past its deadline) went out after all; one
+    still in flight isn't."""
+    out["matched"] += 1
+    status, made_at = was
+    if status == "failed" or (status == "sending" and now - made_at > SEND_DEADLINE_SECONDS):
+        out["confirmed"] += 1
+
+
+def _removal_covers(removal: Tuple[float, float], from_me: bool, at: float) -> bool:
+    """A message of a removed thread that stays out: one from the other side
+    dated up to the newest one the store had when it was removed (a copy of
+    what was removed: a re-backfill, history arriving late), or one of the
+    owner's own dated up to ECHO_SKEW_SECONDS after the removal (the echo of a
+    reply sent just before; so one the owner sends from the iPhone in those
+    2 min stays out too). Anything newer brings the thread back: from the other
+    side unread, a message the phone never showed included; the owner's own,
+    read. Known limit of a time cut-off: a message from the other side the
+    phone never showed but dated at or before ``seen_until`` (delivered to the
+    Mac late) stays out; the iPhone has it."""
+    seen_until, removed_at = removal
+    return at <= (removed_at + ECHO_SKEW_SECONDS if from_me else seen_until)
+
+
 def _unread_before(conn: sqlite3.Connection, tid: str, at: float) -> bool:
     """The thread has an incoming message still unread that is older than ``at``."""
     return (
@@ -395,16 +479,26 @@ def _unread_before(conn: sqlite3.Connection, tid: str, at: float) -> bool:
 
 
 def _upsert_thread(
-    conn: sqlite3.Connection, source: str, tid: str, ref: str, name: Optional[str], is_group: bool, now: float
-) -> None:
+    conn: sqlite3.Connection,
+    source: str,
+    tid: str,
+    ref: str,
+    name: Optional[str],
+    is_group: bool,
+    now: float,
+    muted: bool = False,
+) -> bool:
+    """Create the thread (``muted``: only then) or refresh its ref, name and
+    group flag. Returns True when it was created."""
     row = conn.execute("SELECT ref_enc, name_enc, is_group FROM msg_threads WHERE id = ?", (tid,)).fetchone()
     name = _clip(name, MAX_NAME_CHARS) or None
     if row is None:
         conn.execute(
-            "INSERT INTO msg_threads (id, source, ref_enc, name_enc, is_group, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (tid, source, _enc(ref), _enc(name), int(is_group), now),
+            "INSERT INTO msg_threads (id, source, ref_enc, name_enc, is_group, muted, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tid, source, _enc(ref), _enc(name), int(is_group), int(muted), now),
         )
-        return
+        return True
     if _dec(row["ref_enc"]) == UNREADABLE:
         conn.execute("UPDATE msg_threads SET ref_enc = ? WHERE id = ?", (_enc(ref), tid))
     stored = _dec(row["name_enc"]) if row["name_enc"] else None
@@ -415,6 +509,7 @@ def _upsert_thread(
         conn.execute("UPDATE msg_threads SET name_enc = ? WHERE id = ?", (_enc(name), tid))
     if bool(row["is_group"]) != is_group:
         conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
+    return False
 
 
 def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: float) -> Optional[Tuple[str, float]]:
@@ -664,14 +759,86 @@ def set_muted(tid: str, muted: bool) -> bool:
         return conn.execute("UPDATE msg_threads SET muted = ? WHERE id = ?", (int(muted), tid)).rowcount > 0
 
 
+def remove_thread(tid: str) -> Tuple[Literal["removed", "not_found", "sending"], int]:
+    """The owner's "Remove from Light": delete the thread and its messages here
+    (the iPhone and the Mac keep them) and record the removal (``msg_removed``,
+    see ``_removal_covers``). Returns ``(outcome, messages deleted)``:
+    ``removed``, ``not_found``, or ``sending``: a reply made less than
+    SEND_DEADLINE_SECONDS ago is still on its way, so the owner first sees
+    whether it went (nothing is deleted). One past its deadline doesn't hold
+    the removal up: its outcome is unclear for up to 15 min, and its echo is
+    dropped if the Mac dates it up to ECHO_SKEW_SECONDS after the removal (one
+    that goes out later brings the thread back, read, with only that reply).
+    The phone's ids of the thread's replies are kept (``msg_removed_replies``),
+    so a late replay of one is never sent, even once the thread is back.
+
+    One write transaction (``BEGIN IMMEDIATE``, like ``add_outgoing`` and
+    ``ingest``), so a reply or a poll lands wholly before or after it."""
+    now = time.time()
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        thread = conn.execute("SELECT muted FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+        if thread is None:
+            return "not_found", 0
+        if conn.execute(
+            "SELECT 1 FROM msg_messages WHERE thread_id = ? AND from_me = 1 AND status = 'sending'"
+            " AND msg_key IS NULL AND at > ? LIMIT 1",
+            (tid, now - SEND_DEADLINE_SECONDS),
+        ).fetchone():
+            return "sending", 0
+        seen_until = conn.execute(
+            "SELECT COALESCE(MAX(at), 0) FROM msg_messages WHERE thread_id = ? AND from_me = 0", (tid,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT OR IGNORE INTO msg_removed_replies (thread_id, client_msg_id, removed_at)"
+            " SELECT thread_id, client_msg_id, ? FROM msg_messages WHERE thread_id = ? AND client_msg_id IS NOT NULL",
+            (now, tid),
+        )
+        deleted = conn.execute("DELETE FROM msg_messages WHERE thread_id = ?", (tid,)).rowcount
+        conn.execute("DELETE FROM msg_threads WHERE id = ?", (tid,))
+        # Removed again after coming back: the newer cut-offs win (MAX: a clock step back can't
+        # let older copies in), and the mute it has now.
+        conn.execute(
+            "INSERT INTO msg_removed (thread_id, seen_until, removed_at, muted) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(thread_id) DO UPDATE SET seen_until = MAX(seen_until, excluded.seen_until),"
+            " removed_at = MAX(removed_at, excluded.removed_at), muted = excluded.muted",
+            (tid, seen_until, now, thread["muted"]),
+        )
+    _truncate_wal("a removal")
+    return "removed", deleted
+
+
+def _truncate_wal(after: str) -> bool:
+    """Deleted ciphertext must not linger in the WAL file either: copy it back
+    and truncate it. Best effort: a connection still reading holds it (up to the
+    5 s busy timeout), then a WARNING, and the nightly prune tries again.
+    Returns whether it was done."""
+    with _db() as conn:
+        busy, log, done = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if busy or (log > 0 and done < log):
+        # log-safe: a fixed phrase and page counts, no content
+        logger.warning("[MESSAGES] WAL not truncated after %s (%d of %d pages; database busy)", after, done, log)
+        return False
+    return True
+
+
 def add_outgoing(tid: str, client_msg_id: str, text: str) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Store a reply before it is sent. Returns ``(row, created)``; a retry with
     the same ``client_msg_id`` returns the first row and ``created=False``.
-    ``(None, False)`` when the thread doesn't exist (pruned meanwhile)."""
+    ``(None, False)`` when the thread doesn't exist (pruned or removed
+    meanwhile), or the reply was removed with it (``msg_removed_replies``)."""
     now = time.time()
     with _db() as conn:
+        # One write transaction: a removal (remove_thread) lands wholly before or after it.
+        conn.execute("BEGIN IMMEDIATE")
         thread = conn.execute("SELECT source FROM msg_threads WHERE id = ?", (tid,)).fetchone()
         if thread is None:
+            return None, False
+        if conn.execute(
+            "SELECT 1 FROM msg_removed_replies WHERE thread_id = ? AND client_msg_id = ?", (tid, client_msg_id)
+        ).fetchone():
+            # A reply removed with its conversation, replayed after the conversation came back:
+            # Jupiter may already have sent it, so never again (the phone drops it as not_found).
             return None, False
         source = thread["source"]
         cur = conn.execute(
@@ -767,7 +934,9 @@ def set_failed(message_id: str) -> None:
 
 def prune(keep_days: Optional[int] = None) -> Dict[str, int]:
     """Drop message bodies older than ``keep_days`` and threads idle for
-    THREAD_IDLE_DAYS. Returns the counts removed."""
+    THREAD_IDLE_DAYS, and forget removals older than ``keep_days`` + 1 day
+    (everything they would drop is older than ``keep_days`` by then: ``ingest``
+    skips it as old). Returns the counts removed (messages, threads)."""
     keep_days = keep_days or settings.messages_keep_days
     now = time.time()
     with _db() as conn:
@@ -776,10 +945,14 @@ def prune(keep_days: Optional[int] = None) -> Dict[str, int]:
             "DELETE FROM msg_threads WHERE last_at < ? AND created_at < ?",
             (now - THREAD_IDLE_DAYS * 86400, now - THREAD_IDLE_DAYS * 86400),
         ).rowcount
+        removals_kept = max(keep_days, settings.messages_keep_days) + 1  # ingest's "old" uses the setting
+        cut = now - removals_kept * 86400
+        conn.execute("DELETE FROM msg_removed WHERE removed_at < ?", (cut,))
+        conn.execute("DELETE FROM msg_removed_replies WHERE removed_at < ?", (cut,))
+    # Every night, not only after deleting something here: a removal's checkpoint that found the
+    # database busy left its pages in the WAL.
+    _truncate_wal("the prune")
     if messages or threads:
-        with _db() as conn:
-            # Pruned ciphertext must not linger in the WAL file either.
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         logger.info("[MESSAGES] Pruned %d messages, %d idle threads", messages, threads)
     return {"messages": messages, "threads": threads}
 
