@@ -2486,8 +2486,8 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     LIST: _terms("list lists shopping groceries grocery errand errands item items cart"),
     TASK: _terms("task tasks todo todos chore chores backlog item items errand errands"),
     KITCHEN: _terms(
-        "pantry fridge freezer cupboard cupboards inventory stock plan meal dinner dinners recipe recipes dish "
-        "dishes groceries receipt leftovers ingredient ingredients portion portions"
+        "pantry fridge freezer cupboard cupboards spice spices inventory stock plan meal dinner dinners recipe "
+        "recipes dish dishes groceries receipt leftovers ingredient ingredients portion portions"
     ),
     SHEET: _terms(
         "sheet sheets spreadsheet spreadsheets row rows table tables grist column columns cell cells tracker entry "

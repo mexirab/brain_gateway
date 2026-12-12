@@ -22,6 +22,8 @@ router = APIRouter(prefix="/api/pantry")
 # Per-ID routes accept only positive SQLite-range ints (FastAPI would 500 on
 # anything past int64 when it reaches sqlite3).
 _MAX_ID = 2**62
+# The inventory filter takes a place exactly as stored ("" = every place).
+_LOCATION_PATTERN = "^(|" + "|".join(pm.LOCATIONS) + ")$"
 
 
 async def _safe_json(req: Request) -> dict:
@@ -53,7 +55,7 @@ def _result(res: dict, ok_status: int = 200) -> JSONResponse:
 @router.get("/items")
 async def pantry_items(
     status: str = Query("active", pattern="^(active|probably_gone|gone|all)$"),
-    location: str = Query("", pattern="^(|fridge|freezer|pantry)$"),
+    location: str = Query("", pattern=_LOCATION_PATTERN),
 ) -> JSONResponse:
     items = await asyncio.to_thread(pm.list_items, status, location or None)
     return JSONResponse({"items": items, "count": len(items)})
@@ -77,6 +79,27 @@ async def pantry_add(req: Request) -> JSONResponse:
         "barcode" if body.get("barcode") else "manual",
     )
     return _result(res, ok_status=201 if res.get("ok") and not res.get("merged") else 200)
+
+
+@router.post("/move")
+async def pantry_move(req: Request) -> JSONResponse:
+    """Move many items between places in one transaction
+    (``pantry_manager.move_items``): ``{moves: [[id, place], ...], dry_run?}``.
+    The one-off place split (``scripts/pantry_move_places.py``) runs it inside
+    the live process, so nothing outside the orchestrator opens the state."""
+    body = await _safe_json(req)
+    dry_run = body.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        return JSONResponse({"ok": False, "error": "dry_run must be true or false"}, status_code=400)
+    res = await asyncio.to_thread(pm.move_items, body.get("moves"), "manual", dry_run)
+    if res.get("ok") and not dry_run:
+        # Skip reasons are fixed keys (missing / gone / already_there / same_name_there).
+        logger.info(
+            "[PANTRY] Moved %d item(s) between places; skipped %s",
+            len(res["moved"]),
+            {reason: len(ids) for reason, ids in sorted(res["skipped"].items())} or 0,
+        )
+    return _result(res)
 
 
 @router.patch("/items/{item_id}")

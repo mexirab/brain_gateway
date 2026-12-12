@@ -8,6 +8,7 @@ import { resizeAll } from '@/lib/image-resize';
 import {
   CATEGORIES,
   LEVELS,
+  LOCATION_LABEL,
   LOCATIONS,
   PantryApiError,
   pantryApi,
@@ -25,7 +26,7 @@ const POLL_MS = 3000;
 const MAX_POLL_MS = 30000;
 // Matches the backend's STUCK_SCAN_MINUTES: after this a reading scan can be discarded.
 const STUCK_MS = 10 * 60 * 1000;
-const LABEL: Record<ScanKind, string> = { fridge: 'Fridge', freezer: 'Freezer', pantry: 'Pantry', receipt: 'Receipt' };
+const LABEL: Record<ScanKind, string> = { ...LOCATION_LABEL, receipt: 'Receipt' };
 const KINDS: ScanKind[] = [...LOCATIONS, 'receipt'];
 const OPEN_STATUSES = ['queued', 'processing', 'pending_review', 'failed'];
 
@@ -174,7 +175,7 @@ export default function ScanTab({ onCommitted }: { onCommitted: (msg: string) =>
               : `One photo per shelf or drawer, up to ${MAX_PHOTOS}. Jess lists what she can see, then you tick off what’s right — nothing is saved until you confirm.`}
           </p>
         </div>
-        <div className="grid grid-cols-4 gap-2" role="group" aria-label="What are the photos of">
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2" role="group" aria-label="What are the photos of">
           {KINDS.map((l) => (
             <button
               key={l}

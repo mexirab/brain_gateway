@@ -1846,12 +1846,12 @@ for _r in ("found", "not_found", "library_missing"):
 PANTRY_SCAN = Counter(
     "bgw_pantry_scan_total",
     "Pantry photo scans by kind and outcome.",
-    # kind: fridge | pantry | freezer | receipt
+    # kind: fridge | freezer | pantry | spice_rack | receipt
     # result: proposed (ready for review) | empty (nothing recognised) | failed
     #         (vision error / brain asleep) | committed | discarded
     ["kind", "result"],
 )
-for _k in ("fridge", "pantry", "freezer", "receipt"):
+for _k in ("fridge", "freezer", "pantry", "spice_rack", "receipt"):
     for _r in ("proposed", "empty", "failed", "committed", "discarded"):
         PANTRY_SCAN.labels(kind=_k, result=_r)
 

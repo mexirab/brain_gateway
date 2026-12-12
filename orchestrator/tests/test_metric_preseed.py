@@ -70,6 +70,12 @@ PRESEEDED = (
         ("bgw_light_tool_actions_total", {"tool": "pantry", "action": a, "result": "daily_limit"})
         for a in ("use", "out", "more", "still_have", "add")
     ),
+    # Pantry photo scans: every place, the spice rack included, plus receipts
+    # (test_pantry_scan_kinds_preseeded checks the list is SCAN_KINDS).
+    *(
+        ("bgw_pantry_scan_total", {"kind": k, "result": "failed"})
+        for k in ("fridge", "freezer", "pantry", "spice_rack", "receipt")
+    ),
     # Gauges, set at startup (light_auth.start_bridge): both exist at 0 before it.
     ("bgw_light_enabled", {"state": "configured"}),
     ("bgw_light_enabled", {"state": "effective"}),
@@ -138,6 +144,19 @@ def test_preseeded_series_start_at_zero_after_restart():
 # ---------------------------------------------------------------------------
 # bgw_tool_calls_total / bgw_tool_call_errors_total
 # ---------------------------------------------------------------------------
+
+
+def test_pantry_scan_kinds_preseeded():
+    """Every scan kind (each place + receipt) is pre-seeded for every result: a
+    new place in pantry_manager.LOCATIONS must reach metrics.py too."""
+    from orchestrator import pantry_manager
+
+    listed = {labels["kind"] for name, labels in PRESEEDED if name == "bgw_pantry_scan_total"}
+    assert listed == set(pantry_manager.SCAN_KINDS)
+    for kind in pantry_manager.SCAN_KINDS:
+        for result in ("proposed", "empty", "failed", "committed", "discarded"):
+            sample = REGISTRY.get_sample_value("bgw_pantry_scan_total", {"kind": kind, "result": result})
+            assert sample is not None, (kind, result)
 
 
 def test_every_registered_tool_has_both_series():

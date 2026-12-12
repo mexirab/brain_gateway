@@ -399,7 +399,7 @@ def _inventory_lines(inventory: List[Dict[str, Any]]) -> str:
             amount = f"x{int(i['qty'] or 0)}"
         else:
             amount = "have" if i["track_mode"] == "staple" else (i["level"] or "full")
-        lines.append(f"- {i['name']} ({i['location']}, {amount}){soon}")
+        lines.append(f"- {i['name']} ({pm.location_label(i['location'], lower=True)}, {amount}){soon}")
     return "\n".join(lines) or "- (nothing tracked — plan around common staples)"
 
 
@@ -1043,7 +1043,8 @@ def _schedule_reminders(plan: Dict[str, Any], settings: Dict[str, Any]) -> List[
 def accept_plan(plan_id: int, already_have: Optional[List[Any]] = None) -> Dict[str, Any]:
     """Accept a draft. Missing ingredients go to the grocery list, except the
     ones the user says they ``already_have`` — those are marked as on hand in
-    the pantry instead, so the next plan knows."""
+    the kitchen inventory instead (restocked where they already are), so the
+    next plan knows."""
     if already_have is not None and not isinstance(already_have, list):
         return {"ok": False, "error": "already_have must be a list", "status_code": 400}
     have_keys = {pm._norm(x) for x in (already_have or [])[:100] if isinstance(x, str)}
@@ -1069,7 +1070,10 @@ def accept_plan(plan_id: int, already_have: Optional[List[Any]] = None) -> Dict[
         stocked = 0
         for m in plan["missing"]:
             # Not a staple: a perishable marked "have" must still be able to run out.
-            if pm._norm(m) in have_keys and pm.add_item(m, location="pantry", source="manual").get("ok"):
+            # No place: the one item of that name anywhere is restocked (a spice on
+            # the spice rack is not added again in the pantry). With that name in two
+            # places, the one in the default place; in neither, a new row there.
+            if pm._norm(m) in have_keys and pm.add_item(m, source="manual").get("ok"):
                 stocked += 1
         added = _add_missing_to_grocery(to_buy, plan.get("missing_amounts"))
         reminder_ids = _schedule_reminders(plan, diet_profiles.load())

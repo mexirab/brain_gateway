@@ -1577,7 +1577,9 @@ STATIC_TOOLS = [
         "function": {
             "name": "pantry",
             "description": (
-                "Kitchen inventory (fridge/freezer/pantry). view = what's on hand (when speaking, summarise — "
+                "Kitchen inventory in four places: fridge, freezer, pantry (canned and dry goods, snacks, baking, nut "
+                "butters, honey, jam) and spice_rack (spices, dried herbs, oils, vinegars, sauces); a place is "
+                "optional, the item's own category picks it. view = what's on hand (when speaking, summarise — "
                 'don\'t read the whole list); add = bought/restocked; use = used some ("used 2 eggs", "used some '
                 "feta\"); out = finished/ran out (also adds it to the grocery list itself — don't also call "
                 "shopping_list; add_to_shopping=false skips that); set = correct an amount; search = is X in stock; "
@@ -1594,7 +1596,7 @@ STATIC_TOOLS = [
                     "item": {"type": "string", "description": "Item name, e.g. 'eggs', 'olive oil'."},
                     "count": {"type": "number", "description": "How many (add/use/set on countable items)."},
                     "level": {"type": "string", "enum": ["full", "half", "low", "out"]},
-                    "location": {"type": "string", "enum": ["fridge", "freezer", "pantry"]},
+                    "location": {"type": "string", "enum": ["fridge", "freezer", "pantry", "spice_rack"]},
                     "category": {
                         "type": "string",
                         "enum": [

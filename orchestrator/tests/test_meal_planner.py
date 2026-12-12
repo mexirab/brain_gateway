@@ -635,6 +635,18 @@ class TestAccept:
         stocked = [i for i in pm.list_items("active") if i["name"] == "Carrot"]
         assert len(stocked) == 1 and stocked[0]["track_mode"] != "staple"
 
+    def test_already_have_restocks_the_item_where_it_lives(self):
+        # An out item on the spice rack (or in the fridge) is restocked there,
+        # never added a second time in the pantry.
+        barley = pm.add_item("Pearl barley", category="grain", location="spice_rack")["item"]
+        pm.mark_out(barley["id"])
+        pid = week_plan()
+        res = mp.accept_plan(pid, already_have=["pearl barley"])
+        assert res["added_to_pantry"] == 1
+        rows = [i for i in pm.list_items("all") if pm._norm(i["name"]) == pm._norm("Pearl barley")]
+        assert [(r["id"], r["location"]) for r in rows] == [(barley["id"], "spice_rack")]
+        assert pm.get_item(barley["id"])["is_out"] is False
+
     def test_reminders_only_in_future(self, pantry_sched):
         start = date.today() - timedelta(days=1)
         pid = store_plan(

@@ -102,7 +102,8 @@ _DESCRIPTORS = {
     "white", "mild", "sharp", "kirkland", "signature", "select", "store", "brand",
 }  # fmt: skip
 
-# Where a new item from a receipt most likely lives.
+# Where a new item from a receipt most likely lives; any other category goes
+# where an add that names no place goes (pantry_manager.default_location).
 _CATEGORY_LOCATION = {
     "produce": "fridge",
     "dairy": "fridge",
@@ -111,6 +112,12 @@ _CATEGORY_LOCATION = {
     "frozen": "freezer",
 }
 _COUNT_CATEGORIES = {"canned", "snack", "beverage"}
+
+
+def _default_place(category: str, name: str = "") -> str:
+    return _CATEGORY_LOCATION.get(category) or pm.default_location(category, name)
+
+
 # analyze_image's own failure sentences. A timeout means the brain is busy
 # (queued behind chat or the meal planner) — not asleep.
 _TRANSPORT_FAILURES = ("analysis failed", "returned an error", "no http client")
@@ -390,7 +397,7 @@ def build_receipt_proposal(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
                 # tick-off compare against — never the inventory item's name.
                 "read_name": name,
                 "category": category,
-                "location": match["location"] if match else _CATEGORY_LOCATION.get(category, "pantry"),
+                "location": match["location"] if match else _default_place(category, name),
                 "track_mode": mode,
                 "qty": ln["qty"] if mode == "count" else None,
                 "level": None if mode == "count" else "full",

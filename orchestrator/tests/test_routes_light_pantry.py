@@ -166,12 +166,13 @@ class TestList:
     def test_empty(self, paired):
         body = paired.get(BASE, headers=_headers()).json()
         assert body["items"] == [] and body["truncated"] is False
-        assert body["places"] == ["fridge", "freezer", "pantry"]
-        assert body["counts"] == {p: {"in": 0, "out": 0} for p in ("fridge", "freezer", "pantry")}
+        assert body["places"] == ["fridge", "freezer", "pantry", "spice_rack"]
+        assert body["counts"] == {p: {"in": 0, "out": 0} for p in ("fridge", "freezer", "pantry", "spice_rack")}
         assert _count("list", "ok") >= 1
 
     def test_order_counts_and_gone_items_left_out(self, paired):
         _add("rice", "pantry")
+        _add("cloves", "spice_rack")
         _add("Yogurt", "fridge")
         _add("apples", "fridge", qty=3)
         peas = _add("Peas", "freezer")
@@ -188,11 +189,13 @@ class TestList:
             ("fridge", "Yogurt"),
             ("freezer", "Peas"),
             ("pantry", "Rice"),
+            ("spice_rack", "Cloves"),
         ]
         assert body["counts"] == {
             "fridge": {"in": 3, "out": 0},
             "freezer": {"in": 0, "out": 1},
             "pantry": {"in": 1, "out": 0},
+            "spice_rack": {"in": 1, "out": 0},
         }
         by_name = {i["name"]: i for i in body["items"]}
         assert by_name["Feta"]["maybe_gone"] is True and by_name["Yogurt"]["maybe_gone"] is False
@@ -819,10 +822,18 @@ def test_database_errors_are_503_and_counted_never_logged_with_text(paired, monk
 # Contract (jess-light PantryContractTest decodes these literals)
 # ===========================================================================
 
+# Since the spice rack (2026-12): four places. Pantry 1.0.0's PantryContractTest
+# still pins the three-place literal it was built with (it decodes this one too:
+# a longer list, one more count, a location string); 1.0.1 takes this one.
 CONTRACT_LIST = {
     "ok": True,
-    "places": ["fridge", "freezer", "pantry"],
-    "counts": {"fridge": {"in": 2, "out": 0}, "freezer": {"in": 0, "out": 1}, "pantry": {"in": 1, "out": 0}},
+    "places": ["fridge", "freezer", "pantry", "spice_rack"],
+    "counts": {
+        "fridge": {"in": 2, "out": 0},
+        "freezer": {"in": 0, "out": 1},
+        "pantry": {"in": 0, "out": 0},
+        "spice_rack": {"in": 1, "out": 0},
+    },
     "items": [
         {
             "id": 1,
@@ -857,7 +868,7 @@ CONTRACT_LIST = {
         {
             "id": 4,
             "name": "Cumin",
-            "location": "pantry",
+            "location": "spice_rack",
             "track": "staple",
             "qty": None,
             "level": "full",
@@ -877,7 +888,7 @@ def test_contract_list_shape(paired):
     pm.update_item(feta["id"], {"status": "probably_gone"})
     peas = _add("Peas", "freezer")
     pm.mark_out(peas["id"])
-    _add("Cumin", "pantry", category="spice")
+    _add("Cumin", "spice_rack", category="spice")
     body = paired.get(BASE, headers=_headers()).json()
     assert body == CONTRACT_LIST
 
@@ -893,6 +904,8 @@ def test_contract_actions(paired):
     added = _new(paired, name="Feta", location="fridge").json()
     assert set(added) == {"ok", "item", "merged"}
     assert _new(paired, name="Feta").json() == {"ok": False, "error": "bad_location"}
+    assert _new(paired, name="Feta", location="spice rack").json() == {"ok": False, "error": "bad_location"}
+    assert _new(paired, name="Cloves", location="spice_rack").json()["item"]["location"] == "spice_rack"
     assert _post(paired, 99999, "use").json() == {"ok": False, "error": "not_found"}
 
 

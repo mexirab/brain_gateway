@@ -3135,9 +3135,10 @@ def _handle_pantry(arguments: dict) -> str:
     if action == "search":
         hits = pm.search_items(item_name)
         if not hits:
-            return f"Nothing matching '{pm._clean_name(item_name)}' is in the pantry inventory."
+            return f"Nothing matching '{pm._clean_name(item_name)}' is in the kitchen inventory."
         return "In the inventory: " + ", ".join(
-            f"{pm.describe(i)} [{i['location']}{', maybe gone' if i['status'] == 'probably_gone' else ''}]"
+            f"{pm.describe(i)} [{pm.location_label(i['location'], lower=True)}"
+            f"{', maybe gone' if i['status'] == 'probably_gone' else ''}]"
             for i in hits
         )
 
@@ -3156,21 +3157,21 @@ def _handle_pantry(arguments: dict) -> str:
         if not res.get("ok"):
             return res.get("error", "Couldn't add that.")
         verb = "Restocked" if res.get("merged") else "Added"
-        return f"{verb}: {pm.describe(res['item'])} in the {res['item']['location']}."
+        return f"{verb}: {pm.describe(res['item'])} in the {pm.location_label(res['item']['location'], lower=True)}."
 
     found = pm.resolve_item(item_name)
     if found.get("ambiguous"):
-        names = ", ".join(f"{i['name']} ({i['location']})" for i in found["ambiguous"])
+        names = ", ".join(f"{i['name']} ({pm.location_label(i['location'], lower=True)})" for i in found["ambiguous"])
         return f"More than one match for '{pm._clean_name(item_name)}': {names}. Ask which one."
 
     if found.get("missing"):
         clean = pm._clean_name(item_name)
         if action == "out" and arguments.get("add_to_shopping", True) is not False:
             added = pm.add_to_grocery(clean) == "added"
-            return f"'{clean}' isn't in the pantry inventory. " + (
+            return f"'{clean}' isn't in the kitchen inventory. " + (
                 "Added it to the grocery list." if added else "It's already on the grocery list."
             )
-        return f"'{clean}' isn't in the pantry inventory."
+        return f"'{clean}' isn't in the kitchen inventory."
 
     item = found["item"]
     if action == "use":
@@ -3206,16 +3207,19 @@ def _handle_pantry(arguments: dict) -> str:
         res = pm.update_item(item["id"], fields, source="chat")
         if not res.get("ok"):
             return res.get("error", "Couldn't update that.")
-        return f"Set: {pm.describe(res['item'])} in the {res['item']['location']}."
+        return f"Set: {pm.describe(res['item'])} in the {pm.location_label(res['item']['location'], lower=True)}."
 
     if action == "remove":
         # Deleting is the one action a fuzzy match must not guess at.
         if pm._norm(item["name"]) != pm._norm(pm._clean_name(item_name)):
-            return f"Did you mean {item['name']} ({item['location']})? Confirm the exact name to remove it."
+            return (
+                f"Did you mean {item['name']} ({pm.location_label(item['location'], lower=True)})? "
+                "Confirm the exact name to remove it."
+            )
         res = pm.delete_item(item["id"], source="chat")
         if not res.get("ok"):
             return res.get("error", "Couldn't remove that.")
-        return f"Removed {item['name']} from the pantry inventory."
+        return f"Removed {item['name']} from the kitchen inventory."
 
     return f"Unknown pantry action '{action}'. Use view, add, use, out, set, search, or remove."
 

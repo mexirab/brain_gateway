@@ -13,7 +13,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
 - **Shopping**: the shopping lists, as a big-tick checklist.
 - **Workout** (Workout 1.0.0): today's gym session, one set at a time, with a rest timer that buzzes, and logging that works with no signal.
-- **Pantry**: the kitchen stock (fridge, freezer, pantry): used one, it's out (onto the grocery list), got more, add by typing.
+- **Pantry**: the kitchen stock (fridge, freezer, pantry, spice rack): used one, it's out (onto the grocery list), got more, add by typing.
 
 Default off (`LIGHT_ENABLED=false`).
 
@@ -248,7 +248,7 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - **Switch adding off:** `ACTUAL_WRITE_ENABLED=false` + recreate the orchestrator; purchases already on the phone wait (a 404 never drops one) and go out once it's back on.
   - **Known limits:** Actual's rules aren't run on a phone purchase; one added to an off-budget account doesn't appear in the phone's recent list (the sync mirrors on-budget spending only); restoring Actual from a backup loses phone purchases since that backup (they're in the logs by transaction id: `[LIGHT] Budget add from <dev8>: transaction <id> added`).
 - **Pantry** (`routes_light_pantry.py`; shapes in `TECHNICAL_REFERENCE.md` → Light Phone API): the same inventory as the dashboard's `/pantry` and the `pantry` tool, while `PANTRY_ENABLED` is on (`features.pantry`). Photo stock-takes, receipts and the meal plan stay on the dashboard.
-  - One answer holds every place (≤ 500 items); the phone filters by place and FIND searches them all.
+  - One answer holds every place (≤ 500 items); the phone filters by place and FIND searches them all. `places` is the server's list (`pantry_manager.LOCATIONS`): Pantry 1.0.2 shows those plus any place an item names, so a new place needs no phone update. 1.0.0–1.0.1 list only fridge, freezer and pantry: a spice rack item shows only in FIND there.
   - "It's out" also puts the item on the grocery list, like the chat tool, unless it's already there or the list is at Shopping's caps (`grocery: full`).
   - "Used one", "Got more" and Add take a `client_msg_id`, so a retry never counts twice; the phone's writes run one at a time. A tap that would change no amount only stamps the item seen (no ledger row).
   - Add with the same name in the same place restocks it. Phone adds stop at 500 items that aren't gone (`pantry_full`).

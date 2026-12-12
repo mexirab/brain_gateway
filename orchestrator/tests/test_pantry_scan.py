@@ -555,3 +555,11 @@ class TestBarcode:
         assert pm._off_category(["en:dairies", "en:cheeses"]) == "dairy"
         assert pm._off_category("not a list") == "other"
         assert pm._off_category([]) == "other"
+
+    def test_off_category_keeps_nut_butters_and_tea_off_the_spice_rack(self):
+        butter = ["en:spreads", "en:plant-based-spreads", "en:oilseed-purees", "en:peanut-butters"]
+        assert pm._off_category(butter) == "other"
+        assert pm.default_location(pm._off_category(butter)) == "pantry"
+        assert pm._off_category(["en:beverages", "en:hot-beverages", "en:herbal-teas"]) == "beverage"
+        assert pm._off_category(["en:fats", "en:vegetable-oils", "en:olive-oils"]) == "condiment"
+        assert pm._off_category(["en:condiments", "en:spices"]) == "spice"

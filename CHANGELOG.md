@@ -4,6 +4,36 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Pantry: a Spice Rack place (2026-12-11)
+
+Branch `claude/pantry-spice-rack-005a91`. The phone side is Pantry 1.0.2 (jess-light, versionCode 3).
+
+### Why
+The pantry held ~130 items, half of them spices: checking for canned beans meant scrolling past every jar. The owner's split: Pantry keeps canned and dry goods, snacks, baking, nut butters, honey, syrup and jam; spices, dried herbs, oils, vinegars and sauces go on a new Spice Rack.
+
+### Added
+- **Place `spice_rack`** ("Spice Rack") in `pantry_manager.LOCATIONS`: the `pantry` tool (schema enum + description), the dashboard (filter chip, add form, scan kind, review picker), photo stock-takes (`kind=spice_rack`, vision prompt "spice rack or spice drawer"), and the Light Phone's `places`. No migration (`location` has no CHECK constraint).
+- **`pantry_manager`**: `location_label()` (places are shown in words only, never `spice_rack`), `_pick_location()` (also "spice rack" / "spice-rack"), `default_location(category, name)`, `move_items(moves, source, dry_run)`.
+- **`POST /api/pantry/move`**: up to 200 items in one transaction; only the place changes (no re-confirm); one `adjust` ledger row per item (note `move`); skips reported per reason.
+- **`scripts/pantry_move_places.py`**: the owner's one-off bulk move, run in the container: dry run by default; `--apply` snapshots `brain_state.db` into `data/app/app-backup-pantry-move-<stamp>/` (not in the nightly backup), calls the route, writes `undo.json`.
+- **Metric**: `bgw_pantry_scan_total{kind="spice_rack"}` pre-seeded; a test ties the pre-seed to `SCAN_KINDS`.
+
+### Changed
+- **An add that names no place** (chat, meal plan "already have", receipts) restocks the one item of that name in any place before adding a row; a new row goes to `default_location`: spices and condiments on the spice rack, the rest in the pantry, except names with jam / jelly / preserve / marmalade / spread / honey / syrup / molasses / agave / tahini / butter (pantry). Adds that name a place (dashboard, Light Phone, scans) match only there, as before.
+- **`meal_planner.accept_plan`** "already have" no longer adds a second item in the pantry when it lives in the fridge or on the spice rack (it hard-coded `pantry`).
+- **Barcode categories**: Open Food Facts nut/seed butters (`oilseed`) and herbal teas no longer read as condiment / spice.
+- **Wording**: tool replies and the inventory summary say "kitchen inventory" and name places in words ("in the spice rack"); the meal planner's inventory lines too.
+- **Dashboard**: after a barcode find, only the default Fridge moves to the item's place (a chosen Pantry / Spice Rack / Freezer is kept) and the note says where it's going; an empty place says so; the place chips are a labelled group.
+
+### Upgrade
+1. Install Pantry 1.0.2 on the phone first (it works with the old server too); 1.0.0–1.0.1 show spice rack items in FIND only.
+2. CI deploys the orchestrator and the dashboard.
+3. Move the live items with `scripts/pantry_move_places.py` (dry run, then `--apply`; `docs/PANTRY.md` → Moving items between places). Delete the `app-backup-pantry-move-*` folder once checked.
+
+Files: `orchestrator/pantry_manager.py`, `orchestrator/routes_pantry.py`, `orchestrator/routes_light_pantry.py`, `orchestrator/receipt_scanner.py`, `orchestrator/meal_planner.py`, `orchestrator/tool_handlers.py`, `orchestrator/tool_definitions.py`, `orchestrator/tool_intent.py`, `orchestrator/metrics.py`, `scripts/pantry_move_places.py` (new), `frontend/src/lib/pantry-api.ts`, `frontend/src/components/pantry/{InventoryTab,AddItemForm,ScanTab}.tsx`, `monitoring/prometheus/alert-rules.yml` (comment + description), tests (`test_pantry*.py`, `test_pantry_move_script.py` (new), `test_routes_light_pantry.py`, `test_receipt_scanner.py`, `test_meal_planner.py`, `test_metric_preseed.py`, `frontend/src/lib/pantry-api.test.ts` (new)), docs.
+
+---
+
 ## [Unreleased] — Pantry ledger retention (2026-12-11)
 
 Branch `feat/pantry-events-retention`. No owner step: CI deploys it; set `PANTRY_EVENTS_RETENTION_DAYS` in `.env` only to change the 365-day default.

@@ -342,7 +342,8 @@ Needs `PANTRY_ENABLED=true`. Everything here also works from the dashboard's `/p
 
 | Say this | What happens |
 |----------|--------------|
-| "What's in the pantry?" | Lists what's in stock, plus any prepped portions |
+| "What's in the pantry?" / "What spices do I have?" | Lists what's in stock, plus any prepped portions. Four places: fridge, freezer, pantry (cans and dry goods, snacks, baking, nut butters, honey, jam) and spice rack (spices, oils, vinegars, sauces) |
+| "Move the olive oil to the spice rack" | Changes where an item is kept |
 | "We're out of milk" | Marks it out and adds it to the grocery list |
 | "Add 2 cans of chickpeas" / "I used the last of the rice" | Updates the count or level |
 | "Make a meal plan for this week" | Builds a plan from what you have and your diet settings (takes about a minute) |
@@ -354,7 +355,7 @@ Needs `PANTRY_ENABLED=true`. Everything here also works from the dashboard's `/p
 | "I didn't actually eat that" | Puts the portion back and removes the meal log (within a day) |
 | "Skip tonight's dinner" / "Undo, I didn't cook that" | Skips a planned meal, or puts the ingredients back for the most recent cook |
 
-Fridge and pantry photos, receipts and barcodes are scanned on the `/pantry` page (photos need Helios awake).
+Fridge, freezer, pantry and spice rack photos, receipts and barcodes are scanned on the `/pantry` page (photos need Helios awake).
 
 ---
 
