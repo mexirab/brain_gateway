@@ -12,12 +12,15 @@ store on (404 ``feature_off`` otherwise).
 - ``GET /threads``: every thread by recent activity (``before`` pages), muted
   ones included and flagged (muting never hides a chat), and each source's
   health.
-- ``GET /threads/{id}``: a thread and its newest messages, oldest first.
-- ``POST /threads/{id}/reply`` ``{client_msg_id, text}``: 202, sent in the
-  background; the phone sees ``sending`` → ``sent`` / ``failed`` on the
+- ``GET /threads/{id}``: a thread and its newest messages, oldest first; a reply
+  sent from the phone carries its ``client_msg_id`` (null on every other row).
+- ``POST /threads/{id}/reply`` ``{client_msg_id, text, resend?}``: 202, sent in
+  the background; the phone sees ``sending`` → ``sent`` / ``failed`` on the
   message. Only to a thread that already exists: the phone can't name a new
-  recipient. A retry with the same ``client_msg_id`` never sends twice; a
-  ``failed`` one is sent again.
+  recipient. A repeat of a ``client_msg_id`` Jupiter already has answers from
+  that reply's row and sends nothing (an automatic replay can never make a
+  second iMessage); only ``resend: true`` (the owner's "send again") sends a
+  ``failed`` one, or one stuck in ``sending`` past 15 min, again.
 - ``POST /threads/{id}/read``: read in Jess's store (not on the Mac: that needs
   BlueBubbles' Private API).
 - ``POST /threads/{id}/mute`` ``{muted}``: the owner's exclusion list.
@@ -30,18 +33,22 @@ an approved phone does, so text from someone else can't talk Jess into
 sending anything.
 
 Logs: thread / message id prefixes, lengths, result codes. Never text, names
-or addresses.
+or addresses. The access log masks the thread id in these paths
+(``log_config.StripQueryStringFilter``). Metric: ``bgw_light_tool_actions_total``
+``{tool="comms"}``, one count per request (``_RESULTS``); the send itself is
+``bgw_messages_sent_total``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
 import uuid
 from collections import deque
-from typing import Any, Deque, Dict, Optional, Set, Tuple
+from typing import Any, Deque, Dict, Iterator, Optional, Set, Tuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -49,7 +56,7 @@ from fastapi.responses import JSONResponse
 from orchestrator import imessage_source, jobs_messages, light_push, messages_store
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
-from orchestrator.metrics import MESSAGES_SENT_TOTAL
+from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL, MESSAGES_SENT_TOTAL
 from orchestrator.routes_light import _device, _err, _json, _paired
 
 logger = logging.getLogger(__name__)
@@ -73,8 +80,54 @@ _bg_tasks: Set[asyncio.Task] = set()
 _not_allowed_logged: Dict[str, float] = {}
 
 
-def _off() -> Optional[JSONResponse]:
-    return None if jobs_messages.available() else _err("feature_off", 404)
+# bgw_light_tool_actions_total{tool="comms"} results per action (metrics.py pre-creates every
+# pair): ok, an error code the phone got, or error (an exception: a 500). reply also has
+# resent (a failed reply sent again on resend: true) and replay (answered from the reply's
+# row: nothing sent).
+_GATE_RESULTS = ("tool_not_allowed", "feature_off", "error")
+_RESULTS: Dict[str, Tuple[str, ...]] = {
+    "list": ("ok", "bad_page", *_GATE_RESULTS),
+    "thread": ("ok", "bad_page", "not_found", *_GATE_RESULTS),
+    "read": ("ok", "not_found", *_GATE_RESULTS),
+    "mute": ("ok", "bad_body", "not_found", *_GATE_RESULTS),
+    "reply": (
+        "ok",
+        "resent",
+        "replay",
+        "busy",
+        "rate_limited",
+        "bad_body",
+        "bad_client_msg_id",
+        "empty_message",
+        "message_too_long",
+        "not_found",
+        "source_off",
+        *_GATE_RESULTS,
+    ),
+}
+
+
+def _count(action: str, result: str) -> None:
+    LIGHT_TOOL_ACTIONS_TOTAL.labels(tool=TOOL, action=action, result=result).inc()
+
+
+def _refuse(action: str, code: str, status: int, **extra: Any) -> JSONResponse:
+    _count(action, code)
+    return _err(code, status, **extra)
+
+
+@contextlib.contextmanager
+def _counting_errors(action: str) -> Iterator[None]:
+    """An exception (a store failure: FastAPI answers 500) counts as ``error``, then goes on up."""
+    try:
+        yield
+    except Exception:
+        _count(action, "error")
+        raise
+
+
+def _off(action: str) -> Optional[JSONResponse]:
+    return None if jobs_messages.available() else _refuse(action, "feature_off", 404)
 
 
 async def _gate(request: Request, action: str) -> Optional[JSONResponse]:
@@ -91,8 +144,8 @@ async def _gate(request: Request, action: str) -> Optional[JSONResponse]:
             _not_allowed_logged[device_id] = now
             # log-safe: random device id prefix and a fixed action name
             logger.warning("[MESSAGES] %s refused for %s: not the Comms app's pairing", action, device_id[:8])
-        return _err("tool_not_allowed", 403)
-    return _off()
+        return _refuse(action, "tool_not_allowed", 403)
+    return _off(action)
 
 
 def _page_args(limit: str, before: str) -> Optional[tuple]:
@@ -123,27 +176,33 @@ def _public(thread: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.get("/threads")
 async def list_threads(request: Request, limit: str = "30", before: str = ""):
-    if err := await _gate(request, "list"):
-        return err
-    args = _page_args(limit, before)
-    if args is None:
-        return _err("bad_page", 400)
-    page = await asyncio.to_thread(messages_store.list_threads, *args)
-    return JSONResponse({"ok": True, **page, "sources": jobs_messages.sources_status()})
+    with _counting_errors("list"):
+        if err := await _gate(request, "list"):
+            return err
+        args = _page_args(limit, before)
+        if args is None:
+            return _refuse("list", "bad_page", 400)
+        page = await asyncio.to_thread(messages_store.list_threads, *args)
+        answer = JSONResponse({"ok": True, **page, "sources": jobs_messages.sources_status()})
+        _count("list", "ok")  # last: a request counts once (ok, or error if building the answer raised)
+        return answer
 
 
 @router.get("/threads/{tid}")
 async def read_thread(tid: str, request: Request, limit: str = "30", before: str = ""):
-    if err := await _gate(request, "thread"):
-        return err
-    args = _page_args(limit, before)
-    if args is None:
-        return _err("bad_page", 400)
-    thread = await _thread_or_404(tid)
-    if thread is None:
-        return _err("not_found", 404)
-    page = await asyncio.to_thread(messages_store.thread_messages, tid, *args)
-    return JSONResponse({"ok": True, "thread": _public(thread), **page})
+    with _counting_errors("thread"):
+        if err := await _gate(request, "thread"):
+            return err
+        args = _page_args(limit, before)
+        if args is None:
+            return _refuse("thread", "bad_page", 400)
+        thread = await _thread_or_404(tid)
+        if thread is None:
+            return _refuse("thread", "not_found", 404)
+        page = await asyncio.to_thread(messages_store.thread_messages, tid, *args)
+        answer = JSONResponse({"ok": True, "thread": _public(thread), **page})
+        _count("thread", "ok")
+        return answer
 
 
 # ---------------------------------------------------------------------------
@@ -153,25 +212,30 @@ async def read_thread(tid: str, request: Request, limit: str = "30", before: str
 
 @router.post("/threads/{tid}/read")
 async def mark_read(tid: str, request: Request):
-    if err := await _gate(request, "read"):
-        return err
-    if not _THREAD_ID_RE.fullmatch(tid) or not await asyncio.to_thread(messages_store.mark_read, tid):
-        return _err("not_found", 404)
-    return JSONResponse({"ok": True})
+    with _counting_errors("read"):
+        if err := await _gate(request, "read"):
+            return err
+        if not _THREAD_ID_RE.fullmatch(tid) or not await asyncio.to_thread(messages_store.mark_read, tid):
+            return _refuse("read", "not_found", 404)
+        _count("read", "ok")
+        return JSONResponse({"ok": True})
 
 
 @router.post("/threads/{tid}/mute")
 async def mute(tid: str, request: Request):
-    if err := await _gate(request, "mute"):
-        return err
-    body = await _json(request)
-    if body is None or not isinstance(body.get("muted"), bool):
-        return _err("bad_body", 400)
-    if not _THREAD_ID_RE.fullmatch(tid) or not await asyncio.to_thread(messages_store.set_muted, tid, body["muted"]):
-        return _err("not_found", 404)
+    with _counting_errors("mute"):
+        if err := await _gate(request, "mute"):
+            return err
+        body = await _json(request)
+        if body is None or not isinstance(body.get("muted"), bool):
+            return _refuse("mute", "bad_body", 400)
+        muted = body["muted"]
+        if not _THREAD_ID_RE.fullmatch(tid) or not await asyncio.to_thread(messages_store.set_muted, tid, muted):
+            return _refuse("mute", "not_found", 404)
+        _count("mute", "ok")
     # log-safe: opaque thread id prefix and a flag, not user content
-    logger.info("[MESSAGES] Thread %s %s from the phone", tid[:8], "muted" if body["muted"] else "unmuted")
-    return JSONResponse({"ok": True, "muted": body["muted"]})
+    logger.info("[MESSAGES] Thread %s %s from the phone", tid[:8], "muted" if muted else "unmuted")
+    return JSONResponse({"ok": True, "muted": muted})
 
 
 def _claim(device_id: str) -> Tuple[Optional[str], str]:
@@ -221,56 +285,80 @@ SEND_DEADLINE_SECONDS = 60
 
 @router.post("/threads/{tid}/reply")
 async def reply(tid: str, request: Request):
+    with _counting_errors("reply"):
+        answer, result = await _reply(tid, request)
+        if result:  # None: _gate counted its own refusal, or _paired's isn't counted
+            _count("reply", result)
+        return answer
+
+
+def _replayed(row: Dict[str, Any]) -> JSONResponse:
+    """A reply Jupiter already has, answered as it stands (202 while it is on its way, else 200);
+    nothing is sent. Every ``replay`` count logs this line."""
+    # log-safe: random message id prefix and a status, not user content
+    logger.info("[MESSAGES] Reply %s again from the phone: %s, nothing sent", row["id"][:8], row["status"])
+    return JSONResponse({"ok": True, **row}, status_code=202 if row["status"] == "sending" else 200)
+
+
+async def _reply(tid: str, request: Request) -> Tuple[JSONResponse, Optional[str]]:
+    """The reply route's answer and its metric result (``_RESULTS["reply"]``)."""
     if err := await _gate(request, "reply"):
-        return err
+        return err, None
     body = await _json(request)
-    if body is None:
-        return _err("bad_body", 400)
-    client_msg_id, raw = body.get("client_msg_id"), body.get("text")
+    if body is None or not isinstance(body.get("resend", False), bool):
+        return _err("bad_body", 400), "bad_body"
+    client_msg_id, raw, resend = body.get("client_msg_id"), body.get("text"), body.get("resend", False)
     if not isinstance(client_msg_id, str) or not _CLIENT_MSG_RE.fullmatch(client_msg_id):
-        return _err("bad_client_msg_id", 400)
+        return _err("bad_client_msg_id", 400), "bad_client_msg_id"
     if not isinstance(raw, str):
-        return _err("empty_message", 400)
+        return _err("empty_message", 400), "empty_message"
     outgoing = imessage_source.clean_outgoing(raw)
     if not outgoing:
-        return _err("empty_message", 400)
+        return _err("empty_message", 400), "empty_message"
     if len(outgoing) > settings.messages_reply_max_chars:
-        return _err("message_too_long", 413, max_chars=settings.messages_reply_max_chars)
-    thread = await _thread_or_404(tid)
+        return _err("message_too_long", 413, max_chars=settings.messages_reply_max_chars), "message_too_long"
+    if not _THREAD_ID_RE.fullmatch(tid):
+        return _err("not_found", 404), "not_found"
+    existing = await asyncio.to_thread(messages_store.get_outgoing, tid, client_msg_id)
+    if existing is not None and not (resend and existing["status"] == "failed"):
+        # A reply Jupiter already has: never send it twice, and answer from its row whatever the
+        # thread's state now (checked below only for a send). A failed one (or one stuck in
+        # "sending" past 15 min, which reads as failed) goes out again only on resend: true, the
+        # owner's "send again"; the phone's automatic replay of a queued reply never carries it.
+        return _replayed(existing), "replay"
+    thread = await asyncio.to_thread(messages_store.get_thread, tid)
     if thread is None:
-        return _err("not_found", 404)
+        return _err("not_found", 404), "not_found"
     if thread["source"] not in jobs_messages.enabled_sources() or thread["source"] not in _SENDERS:
-        return _err("source_off", 409)
+        return _err("source_off", 409), "source_off"
     if not thread["ref"] or thread["ref"] == messages_store.UNREADABLE:
-        return _err("not_found", 404)
+        return _err("not_found", 404), "not_found"
 
     device_id = _device(request)
-    existing = await asyncio.to_thread(messages_store.get_outgoing, tid, client_msg_id)
-    if existing is not None and existing["status"] != "failed":
-        # A retry of a reply we already have: never send it twice.
-        return JSONResponse({"ok": True, **existing}, status_code=200 if existing["status"] == "sent" else 202)
     refused, slot = _claim(device_id)
     if refused:
         MESSAGES_SENT_TOTAL.labels(source=thread["source"], result=refused).inc()
         answer = _err(refused, 429)
         answer.headers["Retry-After"] = str(_retry_after(device_id, refused))
-        return answer
+        return answer, refused
     try:
         if existing is None:
             row, created = await asyncio.to_thread(messages_store.add_outgoing, tid, client_msg_id, outgoing)
             if row is None:
                 _release(device_id, slot)
-                return _err("not_found", 404)
+                return _err("not_found", 404), "not_found"
             if not created:  # a retry raced this one: it is already on its way
                 _release(device_id, slot)
-                return JSONResponse({"ok": True, **row}, status_code=202)
+                return _replayed(row), "replay"
         else:
-            # Send the text that was stored the first time, whatever this retry carries.
+            # Send the text that was stored the first time, whatever this resend carries. Only a
+            # failed or stale "sending" row goes back to sending (retry_outgoing): a resend replayed
+            # after its answer was lost finds it sending or sent, and sends nothing.
             stored = await asyncio.to_thread(messages_store.retry_outgoing, tid, client_msg_id)
-            if stored is None:  # not retryable after all (a racing retry, or its copy just came back)
+            if stored is None:  # not retryable after all (a racing resend, or its copy just came back)
                 _release(device_id, slot)
                 now_row = await asyncio.to_thread(messages_store.get_outgoing, tid, client_msg_id) or existing
-                return JSONResponse({"ok": True, **now_row}, status_code=200 if now_row["status"] == "sent" else 202)
+                return _replayed(now_row), "replay"
             row, outgoing = {"id": existing["id"], "status": "sending"}, stored
     except BaseException:
         _release(device_id, slot)
@@ -281,9 +369,12 @@ async def reply(tid: str, request: Request):
     task = asyncio.create_task(_send(device_id, row["id"], thread["source"], thread["ref"], outgoing))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
+    resent = existing is not None
     # log-safe: opaque message id prefix and a length, not user content
-    logger.info("[MESSAGES] Reply %s (%d chars)", row["id"][:8], len(outgoing))
-    return JSONResponse({"ok": True, "id": row["id"], "status": "sending"}, status_code=202)
+    logger.info("[MESSAGES] Reply %s (%d chars)%s", row["id"][:8], len(outgoing), " sent again" if resent else "")
+    return JSONResponse({"ok": True, "id": row["id"], "status": "sending"}, status_code=202), (
+        "resent" if resent else "ok"
+    )
 
 
 async def _send(device_id: str, message_id: str, source: str, ref: str, outgoing: str) -> None:

@@ -1,7 +1,8 @@
 """/light/v1/messages/* end to end (middleware + routers): auth and approval,
-feature gate, threads / thread / read / mute, replies (idempotency, limits,
-send outcome), the unread count in /status and /sync, features on POST
-/device, and the owner's /api/messages/status."""
+feature gate, threads / thread / read / mute, replies (idempotency, resend,
+limits, send outcome), the unread count in /status and /sync, features on POST
+/device (approved devices only), the owner's /api/messages/status, and the
+Comms series of bgw_light_tool_actions_total."""
 
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from orchestrator import (
     routes_light_messages,
 )
 from orchestrator.config import settings
+from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL
+from orchestrator.tests._helpers import metric_value
 from orchestrator.tests.fixtures_delivery import drain_tasks
 
 API = "test-api-token-0123456789-abcdefghij"  # nosec B105 — test-only constants
@@ -96,6 +99,10 @@ def phone(app):
     assert out["error"] is None and not out["device"]["approved"]
     assert light_push.approve_device(DEVICE)
     return TestClient(app, client=EDGE_CLIENT)
+
+
+def _count(action: str, result: str) -> float:
+    return metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="comms", action=action, result=result)
 
 
 def _seed(n: int = 2, ref: str = DM, name: str = "Mom", group: bool = False) -> str:
@@ -332,13 +339,17 @@ class TestReply:
             await aphone.post(_reply_url(tid), headers=_h(), json=body)
             await drain_tasks()
         assert await _mine(aphone, tid) == [("running late", "failed")]
+        resent = _count("reply", "resent")
         with respx.mock() as router:
             route = _bb_send(router)
-            r = await aphone.post(_reply_url(tid), headers=_h(), json={**body, "text": "edited on retry"})
+            r = await aphone.post(
+                _reply_url(tid), headers=_h(), json={**body, "text": "edited on retry", "resend": True}
+            )
             assert r.status_code == 202
             await drain_tasks()
         assert route.call_count == 1 and b"running late" in route.calls[0].request.content
         assert await _mine(aphone, tid) == [("running late", "sent")]
+        assert _count("reply", "resent") == resent + 1
 
     @pytest.mark.parametrize(
         "outcome",
@@ -382,18 +393,23 @@ class TestReply:
     )
     def test_bad_reply(self, phone, body, status, error):
         tid = _seed(1)
+        before = _count("reply", error)
         r = phone.post(_reply_url(tid), headers=_h(), json=body)
         assert r.status_code == status and r.json()["error"] == error
+        assert _count("reply", error) == before + 1
 
     def test_reply_to_unknown_thread(self, phone):
+        before = _count("reply", "not_found")
         r = phone.post(_reply_url("0" * 20), headers=_h(), json={"client_msg_id": "c-00000005", "text": "x"})
-        assert r.status_code == 404
+        assert r.status_code == 404 and _count("reply", "not_found") == before + 1
 
     def test_source_off(self, phone, monkeypatch):
         tid = _seed(1)
         monkeypatch.setattr(messages_store, "get_thread", lambda t: {"source": "signal", "ref": "x", "id": t})
+        before = _count("reply", "source_off")
         r = phone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-00000006", "text": "x"})
         assert r.status_code == 409 and r.json()["error"] == "source_off"
+        assert _count("reply", "source_off") == before + 1
 
     async def test_limits(self, aphone, monkeypatch):
         tid = _seed(1)
@@ -407,6 +423,7 @@ class TestReply:
         async def post(client_msg_id):
             return await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": client_msg_id, "text": "x"})
 
+        busy, limited = _count("reply", "busy"), _count("reply", "rate_limited")
         answers = [await post(f"c-1000000{i}") for i in range(3)]
         codes = [a.status_code for a in answers]
         await drain_tasks()
@@ -420,6 +437,7 @@ class TestReply:
         r = await post("c-20000001")
         assert r.status_code == 429 and r.json()["error"] == "rate_limited"
         assert 1 <= int(r.headers["retry-after"]) <= 60
+        assert _count("reply", "busy") == busy + 1 and _count("reply", "rate_limited") == limited + 1
 
     async def test_racing_retries_send_once_and_both_say_sending(self, aphone, monkeypatch):
         tid = _seed(1)
@@ -431,7 +449,7 @@ class TestReply:
             sends.append(args)
 
         monkeypatch.setattr(routes_light_messages, "_send", record)
-        body = {"client_msg_id": "c-40000000", "text": "x"}
+        body = {"client_msg_id": "c-40000000", "text": "x", "resend": True}
         a, b = await asyncio.gather(*(aphone.post(_reply_url(tid), headers=_h(), json=body) for _ in range(2)))
         await drain_tasks()
         assert len(sends) == 1 and a.json()["status"] == b.json()["status"] == "sending"
@@ -456,6 +474,222 @@ class TestReply:
             )
         )
         assert sorted(r.status_code for r in results) == [202, 202, 429, 429, 429]
+
+
+def _backdate(message_id: str, seconds: float) -> None:
+    with messages_store._db() as conn:
+        conn.execute("UPDATE msg_messages SET at = at - ? WHERE id = ?", (seconds, message_id))
+
+
+class TestResend:
+    """Only ``resend: true`` (the owner's "send again") sends a reply Jupiter already has again;
+    the phone's automatic replay of a queued reply answers from its row and sends nothing."""
+
+    async def test_a_replay_of_a_failed_reply_sends_nothing(self, aphone):
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-50000000", "on my way")
+        messages_store.set_failed(row["id"])
+        replay = _count("reply", "replay")
+        with respx.mock(assert_all_called=False) as router:
+            route = _bb_send(router)
+            r = await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-50000000", "text": "x"})
+            await drain_tasks()
+        assert r.status_code == 200 and r.json() == {"ok": True, "id": row["id"], "status": "failed"}
+        assert route.call_count == 0 and _count("reply", "replay") == replay + 1
+        assert await _mine(aphone, tid) == [("on my way", "failed")]
+
+    async def test_a_stale_sending_reply_goes_again_only_on_resend(self, aphone):
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-50000001", "maybe sent")
+        _backdate(row["id"], messages_store.SENDING_EXPIRES_SECONDS + 5)
+        body = {"client_msg_id": "c-50000001", "text": "maybe sent"}
+        with respx.mock() as router:
+            route = _bb_send(router)
+            r = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            assert r.status_code == 200 and r.json()["status"] == "failed" and route.call_count == 0
+            r = await aphone.post(_reply_url(tid), headers=_h(), json={**body, "resend": True})
+            await drain_tasks()
+        assert r.status_code == 202 and route.call_count == 1
+        assert await _mine(aphone, tid) == [("maybe sent", "sent")]
+
+    async def test_a_replayed_resend_never_sends_a_second_copy(self, aphone, monkeypatch):
+        """A "send again" whose answer was lost comes back with resend: true: it finds the reply
+        sending (or sent), and nothing goes out again."""
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-50000002", "on my way")
+        messages_store.set_failed(row["id"])
+        sends = []
+
+        async def record(*args):
+            sends.append(args)
+
+        monkeypatch.setattr(routes_light_messages, "_send", record)
+        body = {"client_msg_id": "c-50000002", "text": "on my way", "resend": True}
+        resent, replay = _count("reply", "resent"), _count("reply", "replay")
+        first = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+        again = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+        await drain_tasks()
+        assert first.status_code == again.status_code == 202 and again.json()["status"] == "sending"
+        messages_store.set_sent(row["id"], "imessage", None)
+        done = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+        assert done.status_code == 200 and done.json()["status"] == "sent" and len(sends) == 1
+        assert _count("reply", "resent") == resent + 1 and _count("reply", "replay") == replay + 2
+
+    async def test_a_resend_that_loses_the_race_answers_from_the_row(self, aphone, monkeypatch):
+        """retry_outgoing finds the row no longer retryable (another resend, or its copy came back
+        between the read and the update): no send, the row as it now stands, the slot freed."""
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-50000005", "on my way")
+        messages_store.set_failed(row["id"])
+        real_retry = messages_store.retry_outgoing
+
+        def lost_race(*args):
+            assert real_retry(*args) is not None  # the other request wins: the row is sending now
+            return None
+
+        monkeypatch.setattr(messages_store, "retry_outgoing", lost_race)
+        replay = _count("reply", "replay")
+        with respx.mock(assert_all_called=False) as router:
+            route = _bb_send(router)
+            body = {"client_msg_id": "c-50000005", "text": "x", "resend": True}
+            r = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            await drain_tasks()
+        assert r.status_code == 202 and r.json() == {"ok": True, "id": row["id"], "status": "sending"}
+        assert route.call_count == 0 and _count("reply", "replay") == replay + 1
+        assert routes_light_messages._in_flight[DEVICE] == set()
+
+    async def test_a_replay_is_answered_even_when_the_thread_cant_send_now(self, aphone, monkeypatch):
+        """The row answers a replay before any thread check: a reply that went out never reads as
+        gone because the thread's address can't be read any more."""
+        tid = _seed(1)
+        row, _ = messages_store.add_outgoing(tid, "c-50000006", "on my way")
+        messages_store.set_sent(row["id"], "imessage", None)
+        unreadable = {"id": tid, "source": "imessage", "ref": messages_store.UNREADABLE}
+        monkeypatch.setattr(messages_store, "get_thread", lambda t: unreadable)
+        r = await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-50000006", "text": "x"})
+        assert r.status_code == 200 and r.json()["status"] == "sent"
+        r = await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-50000007", "text": "x"})
+        assert r.status_code == 404 and r.json()["error"] == "not_found"  # a new reply still can't go
+
+    async def test_a_resend_jupiter_never_got_is_a_first_send(self, aphone):
+        tid = _seed(1)
+        ok = _count("reply", "ok")
+        with respx.mock() as router:
+            route = _bb_send(router)
+            body = {"client_msg_id": "c-50000003", "text": "hi", "resend": True}
+            r = await aphone.post(_reply_url(tid), headers=_h(), json=body)
+            await drain_tasks()
+        assert r.status_code == 202 and route.call_count == 1 and _count("reply", "ok") == ok + 1
+
+    @pytest.mark.parametrize("resend", ["yes", 1, None, [True]], ids=["string", "int", "null", "list"])
+    def test_resend_must_be_a_bool(self, phone, resend):
+        tid = _seed(1)
+        body = {"client_msg_id": "c-50000004", "text": "x", "resend": resend}
+        r = phone.post(_reply_url(tid), headers=_h(), json=body)
+        assert r.status_code == 400 and r.json()["error"] == "bad_body"
+
+
+class TestClientMsgId:
+    async def test_the_phones_replies_carry_their_client_msg_id(self, aphone):
+        tid = _seed(1)
+        with respx.mock() as router:
+            _bb_send(router)
+            await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-60000000", "text": "on my way"})
+            await drain_tasks()
+        # Sent from the Mac or the iPhone: the poll's copy has no client_msg_id.
+        mac = {"thread_ref": DM, "thread_name": "Mom", "is_group": False, "msg_id": "mac-1", "from_me": True}
+        messages_store.ingest("imessage", [{**mac, "sender": None, "text": "from the mac", "at": time.time()}])
+        items = (await aphone.get(f"/light/v1/messages/threads/{tid}", headers=_h())).json()["items"]
+        assert {m["text"]: m["client_msg_id"] for m in items} == {
+            "text 0": None,
+            "on my way": "c-60000000",
+            "from the mac": None,
+        }
+
+
+class TestPendingDevice:
+    def test_a_pending_device_learns_no_features(self, phone):
+        """Anyone holding LIGHT_TOKEN can register: until the owner approves, no feature list
+        (messaging on, its sources)."""
+        body = {"name": "Light - Comms", "app_version": "1.0.0", "tool": "comms"}
+        r = phone.post("/light/v1/device", headers=_h(device=OTHER), json=body)
+        assert r.status_code == 200 and r.json()["approved"] is False
+        assert "features" not in r.json() and "imessage" not in r.text and "messaging" not in r.text
+        assert light_push.approve_device(OTHER)
+        r = phone.post("/light/v1/device", headers=_h(device=OTHER), json=body)
+        assert r.json()["approved"] is True and r.json()["features"]["sources"] == ["imessage"]
+
+
+class TestMetric:
+    def test_every_comms_series_is_pre_created(self):
+        seeded = {
+            (s.labels["action"], s.labels["result"])
+            for family in LIGHT_TOOL_ACTIONS_TOTAL.collect()
+            for s in family.samples
+            if s.name.endswith("_total") and s.labels.get("tool") == "comms"
+        }
+        wanted = {(a, r) for a, results in routes_light_messages._RESULTS.items() for r in results}
+        assert seeded == wanted and len(wanted) == 36
+
+    def test_reads_and_writes_are_counted(self, phone):
+        tid = _seed(1)
+        calls = [
+            ("list", "ok", "get", "/light/v1/messages/threads", None),
+            ("list", "bad_page", "get", "/light/v1/messages/threads?limit=0", None),
+            ("thread", "ok", "get", f"/light/v1/messages/threads/{tid}", None),
+            ("thread", "not_found", "get", f"/light/v1/messages/threads/{'0' * 20}", None),
+            ("read", "ok", "post", f"/light/v1/messages/threads/{tid}/read", None),
+            ("read", "not_found", "post", "/light/v1/messages/threads/nope/read", None),
+            ("mute", "ok", "post", f"/light/v1/messages/threads/{tid}/mute", {"muted": True}),
+            ("mute", "bad_body", "post", f"/light/v1/messages/threads/{tid}/mute", {"muted": "yes"}),
+        ]
+        for action, result, method, url, body in calls:
+            before = _count(action, result)
+            kwargs = {"json": body} if body is not None else {}
+            getattr(phone, method)(url, headers=_h(), **kwargs)
+            assert _count(action, result) == before + 1, (action, result)
+
+    def test_gate_refusals_are_counted_per_action(self, phone, monkeypatch):
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, "shopping")["device"]["approved"]
+        tid = _seed(1)
+        before = _count("reply", "tool_not_allowed")
+        body = {"client_msg_id": "c-70000000", "text": "x"}
+        assert phone.post(_reply_url(tid), headers=_h(device=OTHER), json=body).status_code == 403
+        assert _count("reply", "tool_not_allowed") == before + 1
+        monkeypatch.setattr(settings, "imessage_enabled", False)
+        before = _count("list", "feature_off")
+        assert phone.get("/light/v1/messages/threads", headers=_h()).status_code == 404
+        assert _count("list", "feature_off") == before + 1
+
+    def test_an_unapproved_device_is_not_counted(self, phone):
+        before = metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="comms")
+        assert phone.get("/light/v1/messages/threads", headers=_h(device=OTHER)).status_code == 409
+        assert metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="comms") == before
+
+    async def test_a_store_failure_in_a_reply_counts_error_once_and_frees_the_slot(self, aphone, monkeypatch):
+        tid = _seed(1)
+
+        def broken(*args):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(messages_store, "add_outgoing", broken)
+        before = metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="comms", action="reply")
+        errors = _count("reply", "error")
+        with pytest.raises(sqlite3.OperationalError):
+            await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": "c-80000000", "text": "x"})
+        assert metric_value(LIGHT_TOOL_ACTIONS_TOTAL, tool="comms", action="reply") == before + 1  # once
+        assert _count("reply", "error") == errors + 1 and routes_light_messages._in_flight[DEVICE] == set()
+
+    def test_a_store_failure_counts_error(self, phone, monkeypatch):
+        def broken(*args):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(messages_store, "list_threads", broken)
+        before = _count("list", "error")
+        with pytest.raises(sqlite3.OperationalError):
+            phone.get("/light/v1/messages/threads", headers=_h())
+        assert _count("list", "error") == before + 1
 
 
 class TestUnreadNeverBreaksSync:

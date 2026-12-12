@@ -2376,9 +2376,11 @@ def build() -> dict:
             ],
             unit="none",
             span_nulls=False,
-            description="The single-purpose Light tools (Shopping, Workout, Pantry; "
-            "routes_light_<tool>.py), no LLM. ok / replay (a retried client_msg_id got the first "
-            "answer) / duplicate or merged (an add that matched an item already there) / "
+            description="The single-purpose Light tools (Shopping, Workout, Pantry, Budget, Comms; "
+            "routes_light_<tool>.py, Comms = routes_light_messages.py), no LLM. ok / replay (a "
+            "retried client_msg_id got the first answer; Comms reply: answered from the reply's "
+            "row, nothing sent) / resent (Comms: a failed reply sent again on the owner's 'send "
+            "again') / duplicate or merged (an add that matched an item already there) / "
             "already_exists, already_ended (Workout: start or end a second time) / not_found (the "
             "phone's list was stale) / list_full, too_many_lists, pantry_full (growth caps for "
             "phone adds) / bad_location, no_plan (Workout: unknown place, nothing fits its gear) / "
@@ -2387,7 +2389,12 @@ def build() -> dict:
             "<id8> hit the daily limit') / feature_off (the tool's feature off on Jupiter, at the "
             "poll rate while the tool is open) / "
             "bad_request / error (a database failure answered 503, logged ERROR '[LIGHT] <Tool> "
-            "<action> … failed: <Class> at <file:line>'). No data = no tool used in a day.",
+            "<action> … failed: <Class> at <file:line>'; Comms: an exception answered 500). Comms "
+            "and Budget results are the error code the phone got: tool_not_allowed / not_allowed "
+            "(another app's pairing tried them: WARNING 'not the Comms|Budget app's pairing'), "
+            "busy / rate_limited (Comms replies), bad_client_msg_id, empty_message, "
+            "message_too_long, source_off. A Comms reply's send outcome: Light Phone Messages row. "
+            "No data = no tool used in a day.",
         ),
     ]
     row, y = grid_row(light_edge, y, heights=[8, 8, 8, 8])

@@ -531,6 +531,56 @@ def test_access_log_audio_name_redacted(full_path, logged):
     assert rec.args[0] == args[0] and rec.args[3:] == args[3:]
 
 
+_THREAD_ID = "3f9a1c2e4b5d6f708192"  # messages_store.thread_id shape: 20 hex
+
+
+@pytest.mark.parametrize(
+    "full_path, logged",
+    [
+        pytest.param(f"/light/v1/messages/threads/{_THREAD_ID}", "/light/v1/messages/threads/…", id="thread"),
+        pytest.param(
+            f"/light/v1/messages/threads/{_THREAD_ID}/reply", "/light/v1/messages/threads/…/reply", id="reply"
+        ),
+        pytest.param(f"/light/v1/messages/threads/{_THREAD_ID}/read", "/light/v1/messages/threads/…/read", id="read"),
+        pytest.param(
+            f"/light/v1/messages/threads/{_THREAD_ID}?limit=30&before=1.5:{_THREAD_ID}",
+            "/light/v1/messages/threads/…?…",
+            id="with-cursor",
+        ),
+        # uvicorn 0.55+ logs the raw path: an encoded spelling of the route is cut at its "%"
+        pytest.param(f"/light/v1/messages/thr%65ads/{_THREAD_ID}/mute", "/light/v1/messages/thr?…", id="encoded-route"),
+        pytest.param(f"/light/v1/messages%2Fthreads%2F{_THREAD_ID}", "/light/v1/messages?…", id="encoded-slash"),
+        pytest.param(
+            f"/light/v1/messages/threads/{_THREAD_ID}%2Freply", "/light/v1/messages/threads/…?…", id="visible"
+        ),
+    ],
+)
+def test_access_log_comms_thread_id_masked(full_path, logged):
+    """A Comms thread id is a stable id per correspondent: it never reaches an access
+    line (Loki keeps 30 days, the self-audit reads it)."""
+    import logging
+
+    from orchestrator.log_config import StripQueryStringFilter
+
+    args = ("10.213.251.4:40000", "POST", full_path, "1.1", 202)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert StripQueryStringFilter().filter(rec) is True
+    msg = rec.getMessage()
+    assert _THREAD_ID not in msg and f'"POST {logged} HTTP/1.1" 202' in msg
+
+
+@pytest.mark.parametrize("full_path", ["/light/v1/messages/threads", "/light/v1/sync", "/light/v1/device"])
+def test_access_log_other_light_paths_untouched(full_path):
+    import logging
+
+    from orchestrator.log_config import StripQueryStringFilter
+
+    args = ("10.213.251.4:40000", "GET", full_path, "1.1", 200)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+    assert StripQueryStringFilter().filter(rec) is True
+    assert rec.args == args
+
+
 def test_configure_logging_attaches_access_filter_once():
     import logging
 
