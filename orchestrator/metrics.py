@@ -2546,7 +2546,7 @@ for _e in (
 #         not_found | list_full | too_many_lists | bad_request | error (a database failure: 503)
 LIGHT_TOOL_ACTIONS_TOTAL = Counter(
     "bgw_light_tool_actions_total",
-    "Actions from the Light Phone tools (Shopping, Budget, Workout, Pantry)",
+    "Actions from the Light Phone tools (Shopping, Budget, Workout, Pantry, Comms)",
     ["tool", "action", "result"],
 )
 for _a, _results in (
@@ -2608,6 +2608,39 @@ for _a, _results in (
 ):
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="pantry", action=_a, result=_r)
+# comms (routes_light_messages.py, the Comms app's iMessage routes) actions: list | thread | read |
+# mute | reply. result: ok | the error code the phone got (bad_page, bad_body, not_found,
+# tool_not_allowed: not the Comms app's pairing, feature_off: messages off; reply: busy,
+# rate_limited, bad_client_msg_id, empty_message, message_too_long, source_off) | resent (reply:
+# a failed reply sent again on resend: true) | replay (reply: answered from a reply Jupiter
+# already has, nothing sent) | error (an exception: 500). routes_light_messages._RESULTS must match
+# (test). The send's own outcome is bgw_messages_sent_total.
+_COMMS_GATE = ("tool_not_allowed", "feature_off", "error")
+for _a, _results in (
+    ("list", ("ok", "bad_page", *_COMMS_GATE)),
+    ("thread", ("ok", "bad_page", "not_found", *_COMMS_GATE)),
+    ("read", ("ok", "not_found", *_COMMS_GATE)),
+    ("mute", ("ok", "bad_body", "not_found", *_COMMS_GATE)),
+    (
+        "reply",
+        (
+            "ok",
+            "resent",
+            "replay",
+            "busy",
+            "rate_limited",
+            "bad_body",
+            "bad_client_msg_id",
+            "empty_message",
+            "message_too_long",
+            "not_found",
+            "source_off",
+            *_COMMS_GATE,
+        ),
+    ),
+):
+    for _r in _results:
+        LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="comms", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
 #    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and

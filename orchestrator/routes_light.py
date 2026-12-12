@@ -216,46 +216,55 @@ async def register_device(request: Request):
         return _err(outcome["error"], status)
     device = outcome["device"]
     await _pairing_notice(device_id, outcome)
-    shortcuts = await asyncio.to_thread(light_shortcuts.public_list)
-    rooms = await asyncio.to_thread(light_shortcuts.load_rooms)
     answer = {
         "ok": True,
         "approved": bool(device["approved"]),
         "server_time": datetime.now().astimezone().isoformat(),
         "poll_interval_s": POLL_INTERVAL_S,
         "push": device["push_state"],
-        "features": {
-            "chat": True,
-            "shortcuts": bool(shortcuts),
-            # Room lights with on / off and brightness (the shortcuts file's rooms:).
-            "rooms": bool(rooms),
-            "reminders": True,
-            "messaging": _messaging_on(),
-            "sources": _message_sources(),
-            # Off when they could never work: no calendar, or no STT / TTS configured.
-            "today": settings.light_today_enabled and _calendar_configured(),
-            "voice": settings.light_voice_enabled and _voice_configured(),
-            # The phone's own meeting alerts follow the same rule as the banner.
-            "show_text": settings.light_show_text,
-            # The single-purpose tools: Shopping (routes_light_shopping) needs no flag.
-            "shopping": True,
-            # Find my phone (light_ring): the Jess app rings when /sync carries "ring".
-            "ring": True,
-            # What Jess made: pictures, videos, songs (routes_light_media).
-            "media": light_media.enabled(),
-            # Send Jess a photo from the phone's album (light_photo; needs vision).
-            "photos": light_photo.enabled(),
-            # The Budget app (routes_light_budget): view, and add a purchase.
-            **_budget_features(),
-            # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
-            "workout": bool(settings.workouts_enabled),
-            # The Pantry tool's kitchen stock (routes_light_pantry), while Pantry is on.
-            "pantry": _pantry_on(),
-        },
     }
+    # What this Jupiter offers only once the owner approved the phone: a pending one (anyone
+    # holding LIGHT_TOKEN can register) must not learn that messaging is on, or from where. The
+    # phone stores features only from an approved answer.
+    if device["approved"]:
+        answer["features"] = await _features()
     if outcome["push_error"]:
         answer["push_error"] = outcome["push_error"]
     return JSONResponse(answer)
+
+
+async def _features() -> Dict[str, Any]:
+    """The ``features`` an approved phone gets from ``POST /device``."""
+    shortcuts = await asyncio.to_thread(light_shortcuts.public_list)
+    rooms = await asyncio.to_thread(light_shortcuts.load_rooms)
+    return {
+        "chat": True,
+        "shortcuts": bool(shortcuts),
+        # Room lights with on / off and brightness (the shortcuts file's rooms:).
+        "rooms": bool(rooms),
+        "reminders": True,
+        "messaging": _messaging_on(),
+        "sources": _message_sources(),
+        # Off when they could never work: no calendar, or no STT / TTS configured.
+        "today": settings.light_today_enabled and _calendar_configured(),
+        "voice": settings.light_voice_enabled and _voice_configured(),
+        # The phone's own meeting alerts follow the same rule as the banner.
+        "show_text": settings.light_show_text,
+        # The single-purpose tools: Shopping (routes_light_shopping) needs no flag.
+        "shopping": True,
+        # Find my phone (light_ring): the Jess app rings when /sync carries "ring".
+        "ring": True,
+        # What Jess made: pictures, videos, songs (routes_light_media).
+        "media": light_media.enabled(),
+        # Send Jess a photo from the phone's album (light_photo; needs vision).
+        "photos": light_photo.enabled(),
+        # The Budget app (routes_light_budget): view, and add a purchase.
+        **_budget_features(),
+        # The Workout tool (routes_light_workout): Jupiter's own workouts switch.
+        "workout": bool(settings.workouts_enabled),
+        # The Pantry tool's kitchen stock (routes_light_pantry), while Pantry is on.
+        "pantry": _pantry_on(),
+    }
 
 
 def _budget_features() -> Dict[str, bool]:

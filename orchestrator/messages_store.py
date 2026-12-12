@@ -28,7 +28,8 @@ bidi-override characters are stripped on the way in, and they are only ever
 display text (no model sees them in this slice).
 
 **Dedupe.** Incoming messages: ``UNIQUE(msg_key)``. Replies from the phone:
-``UNIQUE(thread_id, client_msg_id)``, so a retry never sends twice. A reply's
+``UNIQUE(thread_id, client_msg_id)``, so a retry never sends twice; a thread's
+messages give the phone each reply's ``client_msg_id`` back. A reply's
 own copy coming back through the poll is matched to the reply row (by the key
 the send returned, or by text within ``RECONCILE_SECONDS`` if the send
 timed out), never stored twice.
@@ -576,7 +577,10 @@ def get_thread(tid: str) -> Optional[Dict[str, Any]]:
 
 
 def thread_messages(tid: str, limit: int = 30, before: Optional[str] = None) -> Dict[str, Any]:
-    """The newest ``limit`` messages before the cursor ``before``, oldest first."""
+    """The newest ``limit`` messages before the cursor ``before``, oldest first.
+    ``client_msg_id``: the phone's own id on a reply it sent (so it can send that
+    one again under the right id, and drop a queued copy Jupiter already has);
+    None on everything else (received, or sent from another device)."""
     limit = max(1, min(limit, 50))
     after = parse_cursor(before) if before else None
     at, row_id = after if after else (float("inf"), "")
@@ -601,6 +605,7 @@ def thread_messages(tid: str, limit: int = 30, before: Optional[str] = None) -> 
                 "text": _dec(r["body_enc"]),
                 "at": r["at"],
                 "status": status,
+                "client_msg_id": r["client_msg_id"] if r["from_me"] else None,
             }
         )
     oldest = page[0] if len(rows) > limit and page else None
@@ -709,10 +714,13 @@ def get_outgoing(tid: str, client_msg_id: str) -> Optional[Dict[str, Any]]:
 
 
 def retry_outgoing(tid: str, client_msg_id: str) -> Optional[str]:
-    """A failed reply the phone sends again (same client_msg_id): back to
-    sending. Returns the stored text (what is sent again, whatever the retry
-    carried), or None when it isn't retryable (already sent, in flight, or its
-    text can't be read: then it stays as it was)."""
+    """A failed reply the owner sends again (same client_msg_id, ``resend: true``):
+    back to sending. Only a ``failed`` one, or one still ``sending`` past
+    SENDING_EXPIRES_SECONDS: a resend the phone replays after losing the answer
+    finds it sending or sent and changes nothing (no second copy). Returns the
+    stored text (what is sent again, whatever the retry carried), or None when
+    it isn't retryable (already sent, in flight, or its text can't be read: then
+    it stays as it was)."""
     now = time.time()
     with _db() as conn:
         row = conn.execute(

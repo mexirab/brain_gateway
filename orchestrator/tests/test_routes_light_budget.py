@@ -258,14 +258,14 @@ class TestToolLock:
         assert r.status_code == 409 and r.json()["error"] == "tool_mismatch"
 
     def test_post_device_advertises_budget(self, client):
-        r = client.post(
-            "/light/v1/device",
-            headers=_headers(),
-            json={"name": "Light - Budget", "app_version": "1.0.0", "push_endpoint": None, "tool": "budget"},
-        )
-        assert r.status_code == 200
-        assert r.json()["features"]["budget"] is True and r.json()["features"]["budget_write"] is True
+        body = {"name": "Light - Budget", "app_version": "1.0.0", "push_endpoint": None, "tool": "budget"}
+        r = client.post("/light/v1/device", headers=_headers(), json=body)
+        # Waiting for the owner's approve: no feature list yet.
+        assert r.status_code == 200 and r.json()["approved"] is False and "features" not in r.json()
         assert light_push.device_tool(BUDGET_DEVICE) == "budget"
+        assert light_push.approve_device(BUDGET_DEVICE)
+        r = client.post("/light/v1/device", headers=_headers(), json=body)
+        assert r.json()["features"]["budget"] is True and r.json()["features"]["budget_write"] is True
 
 
 def test_tool_column_migrates_onto_an_old_table(tmp_path, monkeypatch):
