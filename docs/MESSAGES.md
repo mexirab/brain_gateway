@@ -1,6 +1,6 @@
 # Messages on the Light Phone
 
-The Light Phone's Messages screen shows recent conversations from iMessage (and later Signal and WhatsApp) and answers them, by typing or by voice. Jupiter collects them into one local store; the phone reads it through the Light bridge (`/light/v1/messages/*`, docs/LIGHT_PHONE.md).
+The **Comms** app on the Light Phone (jess-light `comms/`, its own tool next to Jess) shows recent conversations from iMessage (and later Signal and WhatsApp) and answers them by typing. Jess's Home shows how many are unread. Jupiter collects them into one local store; the phone reads it through the Light bridge (`/light/v1/messages/*`, docs/LIGHT_PHONE.md).
 
 Default off: `MESSAGES_ENABLED=false`, `IMESSAGE_ENABLED=false`.
 
@@ -23,6 +23,8 @@ Triage by the local brain, digests and message banners are planned (slice 3). Un
 - **Short-lived:** message text older than `MESSAGES_KEEP_DAYS` (default 14) is deleted at every start and nightly at 03:30, and the WAL file is truncated after it; a thread with no message for 90 days goes too. This runs whenever a store is on disk, even with messages or the Light bridge switched off. `MessagesPruneStale` fires if it stops happening.
 - **Never backed up:** `scripts/backup_state.py` skips `data/app/messages/` (the store must sit in a directory named `messages`; config refuses any other path). The store is a cache: the full history stays on the iPhone and the Mac.
 - **Losing the key:** a new key is made and the old rows are wiped (their ids and ciphertext belong to the old key); the next poll backfills. To start over, remove `data/app/messages/` as a whole and restart. Never delete the key alone.
+- **Not quite only a cache:** the store also holds your mutes. A new key or a removed store forgets them (Jess's Home count jumps) and gives every conversation a new id, so replies still waiting on the phone come back there as "Not sent: that conversation is gone" (tap to edit and send again). A thread pruned after 90 days idle loses its mute too.
+- **On the phone (Comms):** replies waiting for signal, notes about replies Jupiter refused (with your text, kept 14 days) and a map of sent replies' ids, in the app's private storage, wiped with its pairing. Conversations and other people's text stay in memory while the screen is open. A reply that waited 24 h isn't sent on its own: it becomes a note to send by hand.
 - **Not stored at all:** attachments (shown as `[attachment]`), tapbacks, group events (renamed, added, left).
 - **Never in logs:** logs carry thread / message id prefixes, counts and error codes. Never names, addresses or text.
 - **No model sees messages** in this slice, and no LLM tool can send one: only an explicit reply from an approved phone sends.
@@ -70,7 +72,10 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
    - `sources.imessage.up` should be `true` within a minute;
    - `counts.imessage` shows threads and messages (the first poll reads the newest messages of the last `IMESSAGE_BACKFILL_HOURS`, default 48, at most 500, and marks them read).
 4. Send yourself an iMessage from another device: it reaches the store within ~30 s, and `unread` goes up.
-5. From the phone side (cellular): `GET https://<jupiter>:10000/light/v1/messages/threads` with LIGHT_TOKEN and the device header answers the thread list. The phone app shows it once its Messages screen ships (jess-light 1.3).
+5. From the phone side (cellular): `GET https://<jupiter>:10000/light/v1/messages/threads` with LIGHT_TOKEN and the device header answers the thread list. The Comms app shows the same list (Comms 1.0.0).
+6. **The Comms app**, once a deploy that knows the app name `comms` (`light_push.TOOLS`) is live: `docker exec brain-orchestrator python3 -c "from orchestrator import light_push; print('comms' in light_push.TOOLS)"` prints `True`.
+   - Sideload Comms, run `python3 scripts/light_pair.py …` once and scan its code with Comms (docs/LIGHT_PHONE.md → Setup). A pairing window never approves Comms (like Budget): the script prints the waiting device and the `light_pair.py --approve <id>` to run; check the id matches the app. `light_pair.py --list` then shows `tool=comms`. Paired against an older deploy, the app only says "Jupiter didn't understand that." and Jupiter logs `[LIGHT] Device <id8> refused: bad_tool`: deploy, then run `light_pair.py` again.
+   - Send a first reply to a conversation you control: `docker logs brain-orchestrator --since 5m 2>&1 | grep '\[MESSAGES\] Reply'` shows `via imessage: sent`, and `sum by (result) (bgw_messages_sent_total)` shows `sent`, then `confirmed` within ~30 s. `send_failed` = BlueBubbles needs Automation → Messages on the Mac.
 
 ## How it works
 
@@ -110,6 +115,9 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **SMS to the number now in the Light Phone** reach the Light Phone natively, not this store. iMessages to that number reach the Mac only while the number is still registered with iMessage.
 - **Read state doesn't sync back** to the Mac or the iPhone (no Private API).
 - **No attachments, no new conversations** from the phone: replies go only to existing threads.
+- **A group's name is whatever its members set**, so Comms marks groups ("Book club (group)") everywhere you'd reply: one named like a contact can't pass for that contact.
+- **Only the Comms app's pairing reads and replies** (403 `tool_not_allowed` for any other; the unread count stays open). A Comms pairing from a stolen phone still can, until you remove it (above).
+- **No voice replies yet.** The phone's voice path always runs a Jess chat turn (the brain would see the reply), and there is no transcribe-only route.
 - **No banners for messages yet**: the phone polls every 15 minutes (no push) and shows the unread count. Message banners come with triage (slice 3).
 - **Contact names** depend on BlueBubbles' contact lookup reading the Mac's Contacts. Without that permission, threads show numbers and addresses.
 - **Plain http on the LAN** unless `BLUEBUBBLES_URL` is the Mac's tailnet address: BlueBubbles has one password for its whole API (read and send), and it crosses the network every 30 s.
@@ -120,4 +128,4 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 
 ## Turning it off
 
-Set `MESSAGES_ENABLED=false` and recreate the orchestrator. The store stays on disk and keeps being pruned (a startup WARNING says so) until you remove it: `docker compose stop orchestrator`, `rm -r data/app/messages/`, `docker compose up -d orchestrator`. Removing the directory is also how to wipe everything Jess holds of your conversations.
+Set `MESSAGES_ENABLED=false` and recreate the orchestrator. The store stays on disk and keeps being pruned (a startup WARNING says so) until you remove it: `docker compose stop orchestrator`, `rm -r data/app/messages/`, `docker compose up -d orchestrator`. Removing the directory is also how to wipe everything Jess holds of your conversations (mutes included; see "Not quite only a cache" above).

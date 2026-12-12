@@ -1580,7 +1580,7 @@ def build() -> dict:
     panels.extend(row)
 
     # ------------------------------------------------- Light Phone Messages
-    # The store behind the Light Phone's Messages screen (jobs_messages.py,
+    # The store behind the Light Phone's Comms app (jobs_messages.py,
     # docs/MESSAGES.md, off by default): each source (iMessage = BlueBubbles on
     # the Mac mini) polled every MESSAGES_POLL_SECONDS. No data = MESSAGES_ENABLED
     # is off. Alerts: MessagesSourceDown, MessagesSendFailing, MessagesConfigInvalid,

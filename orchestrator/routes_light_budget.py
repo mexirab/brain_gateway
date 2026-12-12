@@ -7,7 +7,7 @@ valid ``X-Light-Device``, 16 KB bodies, 404 for everything while the bridge is
 off). Then every route here needs:
 
 - the device approved (``routes_light._paired``);
-- the device **registered as the Budget app** (``light_push.device_tool`` ==
+- the device **registered as the Budget app** (``light_push.approved_tool`` ==
   "budget", recorded on its first registration and never changed): a leaked
   Shopping or Jess pairing gets 403 ``tool_not_allowed``. Older pairings
   (registered before the field) are refused too; re-pair the Budget app;
@@ -110,7 +110,7 @@ async def _gate(request: Request, action: str) -> Optional[JSONResponse]:
     if not _enabled():
         return _err("budget_off", 404)
     device_id = _device(request)
-    if await asyncio.to_thread(light_push.device_tool, device_id) != TOOL:
+    if await asyncio.to_thread(light_push.approved_tool, device_id) != TOOL:
         _count(action, "not_allowed")
         now = time.monotonic()
         if now - _not_allowed_logged.get(device_id, -NOT_ALLOWED_LOG_EVERY_S) >= NOT_ALLOWED_LOG_EVERY_S:

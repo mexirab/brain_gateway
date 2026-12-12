@@ -91,7 +91,10 @@ def app(tmp_db, tmp_path, monkeypatch):
 @pytest.fixture
 def phone(app):
     light_push.open_pairing(600)
-    assert light_push.register_device(DEVICE, "Light", "1.3.0", None)["device"]["approved"]
+    out = light_push.register_device(DEVICE, "Light - Comms", "1.0.0", None, "comms")
+    # A pairing window never approves the Comms app (LOCKED_TOOLS): the owner approves it.
+    assert out["error"] is None and not out["device"]["approved"]
+    assert light_push.approve_device(DEVICE)
     return TestClient(app, client=EDGE_CLIENT)
 
 
@@ -125,6 +128,71 @@ class TestGate:
         client = TestClient(app, client=EDGE_CLIENT)
         r = client.get("/light/v1/messages/threads", headers=_h(device=OTHER))
         assert r.status_code == 409 and r.json()["error"] == "not_registered"
+
+    @pytest.mark.parametrize("tool", ["shopping", "jess", None], ids=["another-app", "jess", "pairing-without-a-tool"])
+    def test_only_the_comms_pairing_gets_in(self, phone, tool):
+        """Any other approved pairing (a leaked token, a lost phone with only Shopping) is refused."""
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Other", "1.0.0", None, tool)["device"]["approved"]
+        tid = _seed(1)
+        calls = [
+            ("get", "/light/v1/messages/threads", None),
+            ("get", f"/light/v1/messages/threads/{tid}", None),
+            ("post", f"/light/v1/messages/threads/{tid}/read", {}),
+            ("post", f"/light/v1/messages/threads/{tid}/mute", {"muted": True}),
+            ("post", _reply_url(tid), {"client_msg_id": "c-90000000", "text": "hi"}),
+        ]
+        for method, url, body in calls:
+            r = getattr(phone, method)(url, headers=_h(device=OTHER), **({"json": body} if body is not None else {}))
+            assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed", url
+        assert messages_store.get_outgoing(tid, "c-90000000") is None  # nothing was sent
+        # The count on Jess's Home stays open to every approved pairing.
+        assert phone.get("/light/v1/status", headers=_h(device=OTHER)).json()["messages_unread"] == 1
+
+    def test_a_budget_pairing_is_refused_too(self, phone):
+        light_push.register_device(OTHER, "Light - Budget", "1.0.0", None, "budget")
+        assert light_push.approve_device(OTHER)
+        r = phone.get("/light/v1/messages/threads", headers=_h(device=OTHER))
+        assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed"
+
+    def test_refused_before_anything_else_is_told(self, phone, monkeypatch):
+        """A pairing that isn't Comms learns nothing: not whether messaging is on, nor whether an id is valid."""
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, "shopping")["device"]["approved"]
+        monkeypatch.setattr(settings, "imessage_enabled", False)
+        for url in (
+            "/light/v1/messages/threads",
+            "/light/v1/messages/threads/not-an-id",
+            f"/light/v1/messages/threads/{'0' * 20}",
+        ):
+            r = phone.get(url, headers=_h(device=OTHER))
+            assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed", url
+
+    def test_a_waiting_comms_device_gets_nothing(self, phone):
+        """Registered as Comms outside the owner's approve: 409, and a later window doesn't approve it."""
+        assert light_push.register_device(OTHER, "Light - Comms", "1.0.0", None, "comms")["error"] is None
+        r = phone.get("/light/v1/messages/threads", headers=_h(device=OTHER))
+        assert r.status_code == 409 and r.json()["error"] == "not_approved"
+        light_push.open_pairing(600)
+        assert not light_push.register_device(OTHER, "Light - Comms", "1.0.0", None, "comms")["device"]["approved"]
+        # Already waiting, it doesn't end the window either (it can't close the owner's windows).
+        assert light_push.pairing_open()
+
+    def test_an_old_pairing_cant_become_comms(self, phone):
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, None)["device"]["approved"]
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, "comms")["error"] is None
+        assert light_push.device_tool(OTHER) == ""
+        r = phone.get("/light/v1/messages/threads", headers=_h(device=OTHER))
+        assert r.status_code == 403 and r.json()["error"] == "tool_not_allowed"
+
+    def test_refusals_are_logged_once_per_device(self, phone, caplog):
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER, "Light - Shopping", "1.1.0", None, "shopping")["device"]["approved"]
+        with caplog.at_level("WARNING", logger="orchestrator.routes_light_messages"):
+            for _ in range(3):
+                phone.get("/light/v1/messages/threads", headers=_h(device=OTHER))
+        assert sum("not the Comms app's pairing" in r.getMessage() for r in caplog.records) == 1
 
     def test_feature_off(self, phone, monkeypatch):
         monkeypatch.setattr(settings, "imessage_enabled", False)
@@ -339,15 +407,19 @@ class TestReply:
         async def post(client_msg_id):
             return await aphone.post(_reply_url(tid), headers=_h(), json={"client_msg_id": client_msg_id, "text": "x"})
 
-        codes = [(await post(f"c-1000000{i}")).status_code for i in range(3)]
+        answers = [await post(f"c-1000000{i}") for i in range(3)]
+        codes = [a.status_code for a in answers]
         await drain_tasks()
         assert codes == [202, 202, 429]  # two in flight: busy
+        # The phone waits Retry-After (else 30 s for every call): a busy slot frees in seconds.
+        assert answers[2].headers["retry-after"] == str(routes_light_messages.BUSY_RETRY_AFTER_S)
         assert len(routes_light_messages._in_flight[DEVICE]) == 2
         assert (await post("c-10000000")).status_code == 202  # a retry of one in flight is not a new send
         routes_light_messages._in_flight.clear()
         assert (await post("c-20000000")).status_code == 202
         r = await post("c-20000001")
         assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+        assert 1 <= int(r.headers["retry-after"]) <= 60
 
     async def test_racing_retries_send_once_and_both_say_sending(self, aphone, monkeypatch):
         tid = _seed(1)

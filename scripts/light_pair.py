@@ -19,7 +19,7 @@ the first new phone that registers is approved; outside it a new phone waits
 for --approve. After showing the QR the script waits for that approval and
 prints the approved phone's id and name: check it matches the id the tool you
 scanned with shows. Each Light tool (Jess, Shopping, ...) pairs as its own
-device: run the script once per tool. The Budget app is never approved by a
+device: run the script once per tool. The Budget and Comms apps are never approved by a
 window: the script prints its id and the --approve command to run.
 The server refuses a window while LIGHT_PREVIOUS_TOKEN is set (use --no-window).
 The QR payload is ``{"url": ".../light/v1", "token": "<LIGHT_TOKEN>"}`` and IS
@@ -41,6 +41,9 @@ import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
+
+# Apps a pairing window never approves (light_push.LOCKED_TOOLS): tool key → name shown.
+LOCKED_APPS = {"budget": "Budget", "comms": "Comms"}
 
 
 def _env(path: str) -> dict:
@@ -184,21 +187,32 @@ def main() -> int:
         time.sleep(3)
         listing = _api(env, "GET", "/api/light/devices")
         new = [d for d in (listing.get("devices") or []) if d["approved"] and d["id"] not in before]
-        # Budget (light_push.LOCKED_TOOLS) is never approved by a window: say how to approve it.
+        # Budget and Comms (light_push.LOCKED_TOOLS) are never approved by a window: say how to approve.
         locked = [
             d
             for d in (listing.get("devices") or [])
-            if not d["approved"] and d["id"] not in known and d.get("tool") == "budget"
+            if not d["approved"] and d["id"] not in known and d.get("tool") in LOCKED_APPS
         ]
         if locked and not new:
+            for d in locked:
+                app = LOCKED_APPS[d["tool"]]
+                print(
+                    f"{app} device {d['id'][:8]} ({d['name']!r}) is waiting: a pairing window never approves the "
+                    f"{app} app.",
+                    file=sys.stderr,
+                )
+            if len(locked) > 1:
+                # Only one app scanned this code; the other holds the token. Approve neither.
+                print(
+                    "More than one is waiting, so one isn't yours: approve none, remove them (--remove) and rotate "
+                    "LIGHT_TOKEN (docs/LIGHT_PHONE.md → Rotating the token).",
+                    file=sys.stderr,
+                )
+                return 1
             d = locked[0]
+            app = LOCKED_APPS[d["tool"]]
             print(
-                f"Budget device {d['id'][:8]} ({d['name']!r}) is waiting: a pairing window never approves the "
-                "Budget app.",
-                file=sys.stderr,
-            )
-            print(
-                f"If the Budget app shows the same id, approve it: python3 scripts/light_pair.py --approve {d['id'][:8]}",
+                f"If the {app} app shows the same id, approve it: python3 scripts/light_pair.py --approve {d['id'][:8]}",
                 file=sys.stderr,
             )
             return 0

@@ -1,4 +1,4 @@
-"""iMessage for the Light Phone's Messages screen, through BlueBubbles Server.
+"""iMessage for the Light Phone's Comms app, through BlueBubbles Server.
 
 BlueBubbles runs on the owner's always-on Mac mini, signed in to his Apple ID
 in Messages, with its **Private API off** (no SIP changes). Plain send and

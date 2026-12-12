@@ -236,7 +236,14 @@ class TestToolLock:
         assert out["error"] is None
         assert light_push.device_tool(OLD_DEVICE) == ""
 
-    @pytest.mark.parametrize("tool", ["Budget", "admin", 3, ["budget"], "budget ", "x" * 17])
+    def test_comms_registers_but_a_window_never_approves_it(self, client):
+        """The Comms app (jess-light comms/) is a known tool, and a locked one, like Budget."""
+        out = _register(SHOPPING_DEVICE, "comms", "Light - Comms")
+        assert out["error"] is None and not out["device"]["approved"]
+        assert light_push.device_tool(SHOPPING_DEVICE) == "comms"
+        assert light_push.approve_device(SHOPPING_DEVICE)
+
+    @pytest.mark.parametrize("tool", ["Budget", "admin", 3, ["budget"], "budget ", "x" * 17, "Comms", "messages"])
     def test_unknown_tools_refused(self, client, tool):
         assert _register(BUDGET_DEVICE, tool)["error"] == "bad_tool"
         assert light_push.get_device(BUDGET_DEVICE) is None
@@ -782,12 +789,26 @@ def test_a_budget_device_is_never_approved_by_a_window(client):
     light_push.open_pairing(600)
     out = light_push.register_device(BUDGET_DEVICE, "Light - Budget", "1.0.0", None, "budget")
     assert out["error"] is None and not out["device"]["approved"]
-    # The window wasn't used up: the owner's next device still pairs in it.
-    assert light_push.register_device(SHOPPING_DEVICE, "Light - Shopping", "1.1.0", None, "shopping")["device"][
-        "approved"
-    ]
+    # It ends the window, though: left open, it would quietly approve whoever registered next
+    # (anyone with the token). The next new device waits, flagged as a second phone.
+    assert not light_push.pairing_open()
+    out = light_push.register_device(SHOPPING_DEVICE, "Light - Shopping", "1.1.0", None, "shopping")
+    assert not out["device"]["approved"] and out["suspicious"]
     assert light_push.approve_device(BUDGET_DEVICE)
     assert light_push.get_device(BUDGET_DEVICE)["approved"]
+
+
+def test_the_lock_reads_approval_and_tool_together(client):
+    """approved_tool: a pairing removed and re-registered as a locked app (pending) has no tool
+    yet as far as a locked route is concerned, so the race between two reads can't let it in."""
+    light_push.reset_for_tests()
+    light_push.open_pairing(600)
+    light_push.register_device(SHOPPING_DEVICE, "Light - Shopping", "1.1.0", None, "shopping")
+    assert light_push.approved_tool(SHOPPING_DEVICE) == "shopping"
+    light_push.delete_device(SHOPPING_DEVICE)
+    light_push.register_device(SHOPPING_DEVICE, "Light - Budget", "1.0.0", None, "budget")
+    assert light_push.device_tool(SHOPPING_DEVICE) == "budget"  # recorded...
+    assert light_push.approved_tool(SHOPPING_DEVICE) == ""  # ...but not approved: no tool for a gate
 
 
 def test_a_waiting_budget_device_is_not_approved_by_a_later_window(client):
