@@ -2280,14 +2280,20 @@ def build() -> dict:
             "No data = no voice turns in 6h.",
         ),
         timeseries(
-            "Light Shortcuts Run (6h)",
-            [("sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0", "{{result}}")],
+            "Light Shortcuts and Rooms (6h)",
+            [
+                ("sum by (result) (increase(bgw_light_shortcut_runs_total[6h])) > 0", "shortcut {{result}}"),
+                (
+                    "sum by (action, result) (increase(bgw_light_room_changes_total[6h])) > 0",
+                    "room {{action}} {{result}}",
+                ),
+            ],
             unit="none",
             span_nulls=False,
-            description="Home Assistant shortcuts from the phone. refused = ha_guard said no; "
-            "unknown = no such shortcut; unknown_entity = HA doesn't know a device in it; "
-            "ha_error = the HA call failed; config_error = HA not configured. No data = none run "
-            "in 6h.",
+            description="Home Assistant shortcuts and room lights (on / off / dim) from the phone. "
+            "refused = ha_guard said no; unknown / unknown_room = no such shortcut or room; "
+            "unknown_entity = HA doesn't know a device in it; ha_error = the HA call failed; "
+            "config_error = HA not configured. No data = nothing in 6h.",
         ),
         timeseries(
             "Light Turn Time p95 (6h)",

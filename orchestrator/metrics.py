@@ -2001,7 +2001,7 @@ HA_UNKNOWN_ENTITY = Counter(
 # Steerable HA calls refused by ha_guard.check_ha_call (domain, deny list,
 # service allow-list, media args). path: tool (chat home_assistant tool),
 # nlp (ha_client.execute_command — fast path + /api/ha/command text),
-# api (structured /api/ha/command body).
+# api (structured /api/ha/command body), light (Light Phone shortcuts + rooms).
 HA_CALL_REFUSED = Counter(
     "bgw_ha_call_refused_total",
     "Home Assistant service calls refused by the shared guard",
@@ -2472,6 +2472,16 @@ LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
 )
 for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
     LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)
+# Room lights from the phone (light_shortcuts.set_room). action: on | off | dim.
+# result: ok | refused (ha_guard) | unknown_room | unknown_entity | ha_error | config_error
+LIGHT_ROOM_CHANGES_TOTAL = Counter(
+    "bgw_light_room_changes_total",
+    "Room lights switched or dimmed from a Light Phone",
+    ["action", "result"],
+)
+for _a in ("on", "off", "dim"):
+    for _r in ("ok", "refused", "unknown_room", "unknown_entity", "ha_error", "config_error"):
+        LIGHT_ROOM_CHANGES_TOTAL.labels(action=_a, result=_r)
 # kind: turn (the phone spoke) | speak ("Hear it" on a typed reply).
 # result: done | empty (nothing heard) | stt_down | tts_down | brain_error |
 #         bad_audio | busy | rate_limited | duplicate | error

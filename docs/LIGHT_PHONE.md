@@ -7,7 +7,7 @@ The "Jess" tool on a Light Phone III is a separate Kotlin repo, built with Light
 - open the pictures, videos and songs Jess made (see [What Jess made](#what-jess-made));
 - send Jess a photo from the phone's album with a typed or spoken question (see [Photos](#photos));
 - set and cancel reminders;
-- run a few Home Assistant shortcuts;
+- run a few Home Assistant shortcuts, and switch or dim room lights (see [Rooms](#rooms));
 - read and answer messages (iMessage now; Signal and WhatsApp later), once `MESSAGES_ENABLED` is on: `docs/MESSAGES.md`.
 
 Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Tools](#tools)):
@@ -56,7 +56,7 @@ This is the only part of Brain Gateway meant to be reachable from the internet. 
 
 What an approved phone can do:
 - **Chat** goes through `/v1/chat/completions` (`light_chat.py`), the same relay as Telegram. So the phone has **full Jess**, behind the same `ha_intent` / `tool_intent` / `ha_guard` gates as every other channel.
-- **Shortcuts** can only run entries from `LIGHT_SHORTCUTS_PATH`, each checked by `ha_guard`.
+- **Shortcuts** and **rooms** can only use entries from `LIGHT_SHORTCUTS_PATH`, each call checked by `ha_guard`.
 - **Tool devices** (Shopping, Pantry, …) get the same whole `/light/v1` surface as Jess, except Budget's routes, which only the Budget app's own pairing may call (`light_devices.tool`). So any approved device can also change the pantry and the grocery list.
 - **Inbox cards** resolve through `reminder_actions` (`via="light"`).
 - The self-audit digest (an ops report built from logs) stays off the phone.
@@ -95,7 +95,7 @@ Otherwise the reminder retries like any undelivered one.
 2. **Push host.** Until push works, the phone polls every 15 minutes.
    - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
    - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
-3. **Shortcuts** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring.
+3. **Shortcuts and rooms** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring. See [Rooms](#rooms).
 4. **Edge.** Add `light` to `COMPOSE_PROFILES` in `.env`, then:
    ```
    docker compose --profile light up -d light-edge
@@ -253,6 +253,26 @@ Each single-purpose tool is its own app in jess-light (its README has the build 
   - "Used one", "Got more" and Add take a `client_msg_id`, so a retry never counts twice; the phone's writes run one at a time. A tap that would change no amount only stamps the item seen (no ledger row).
   - Add with the same name in the same place restocks it. Phone adds stop at 500 items that aren't gone (`pantry_full`).
   - Each paired device gets 1000 changes a day (`daily_limit`, then only reading until midnight). Each Light tool pairs as its own device and any approved one may call these routes, so a leaked token reaches 1000 a day per device. Real use is tens a day: the limit stops a stuck app or a stolen token from flooding the pantry history. The count is in RAM: an orchestrator restart (or re-pairing) unlocks a device today. Pantry changes made by talking to Jess don't count toward it. Alerts `LightPantryDailyLimit` and `PantryWriteRateHigh` (`monitoring/README.md` → Pantry writes).
+
+## Rooms
+
+Jess 1.5.0 lists **Rooms** at the top of Home, above the shortcuts. Each room is one Home Assistant light, usually a light group for the whole room. Its row shows "on · 60%", "off", or "no answer" when HA couldn't say. Tapping it opens a page with **Turn on**, **Turn off** and, for a light that dims, a brightness slider. The big number follows the finger; the level is sent 300 ms after the finger stops, and 0 turns the light off.
+
+The operator lists the rooms in the same `data/app/light_shortcuts.yaml`:
+
+```yaml
+rooms:
+  - id: office              # [a-z0-9_], ≤ 40
+    label: Office           # ≤ 40
+    entity_id: light.office # exactly one light.* id
+```
+
+- **What the phone can do:** send a room id and `{"on": true|false}` or `{"brightness": 0-100}`. Jupiter turns that into `light.turn_on` (with `brightness_pct`) or `light.turn_off` and checks it with `ha_guard`, like a shortcut. The phone never names an entity or a service.
+- **State:** `GET /ha/rooms` reads HA's state cache, refreshed when it is over 5 s old. The answer to a change is what was asked for: HA's own state lags. Going back to the list, Jess keeps the level you just set for that row, since a list read within 5 s of the last one comes from the same cache.
+- **Up to 20 rooms.** A bad entry is skipped with WARNING `[LIGHT] Room #<n> skipped: <reason>`. A file with only `rooms:` is fine.
+- **`features.rooms`** is on while the file lists a room. Jess shows the Home button for shortcuts or rooms. The phone sees a change at its next registration (an app update, or every 6 hours); the Home page itself reads both lists every time it opens.
+- **Logs:** INFO `[LIGHT] Room <id>: on|off|dim`; WARNING `[LIGHT] Room <id> refused by the HA guard`, `… Home Assistant doesn't know its light`, `[LIGHT] Room <id>: <action> failed: <reason>` (the HTTP status or exception class, never HA's text). Metric `bgw_light_room_changes_total{action,result}` (`monitoring/README.md`).
+- **A refusal** answers a fixed message, never the guard's text (it names the HA entity, and this is the Funnel surface).
 
 ## Find my phone
 

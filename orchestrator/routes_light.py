@@ -205,6 +205,7 @@ async def register_device(request: Request):
     device = outcome["device"]
     await _pairing_notice(device_id, outcome)
     shortcuts = await asyncio.to_thread(light_shortcuts.public_list)
+    rooms = await asyncio.to_thread(light_shortcuts.load_rooms)
     answer = {
         "ok": True,
         "approved": bool(device["approved"]),
@@ -214,6 +215,8 @@ async def register_device(request: Request):
         "features": {
             "chat": True,
             "shortcuts": bool(shortcuts),
+            # Room lights with on / off and brightness (the shortcuts file's rooms:).
+            "rooms": bool(rooms),
             "reminders": True,
             "messaging": _messaging_on(),
             "sources": _message_sources(),
@@ -657,6 +660,35 @@ async def run_shortcut(shortcut_id: str, request: Request):
     if err := await _paired(request):
         return err
     status_code, payload = await light_shortcuts.run(shortcut_id)
+    return JSONResponse(payload, status_code=status_code)
+
+
+@router.get("/ha/rooms")
+async def list_rooms(request: Request):
+    if err := await _paired(request):
+        return err
+    return JSONResponse({"ok": True, "items": await light_shortcuts.public_rooms()})
+
+
+@router.post("/ha/rooms/{room_id}")
+async def set_room(room_id: str, request: Request):
+    """Body: exactly one of ``{"on": true|false}`` or ``{"brightness": 0-100}``."""
+    if err := await _paired(request):
+        return err
+    body = await _json(request)
+    if body is None or len(body) != 1:
+        return _err("bad_body", 400)
+    on, brightness = body.get("on"), body.get("brightness")
+    if "on" in body:
+        if not isinstance(on, bool):
+            return _err("bad_body", 400)
+    elif "brightness" in body:
+        # bool is an int in Python: refuse true / false as a brightness.
+        if isinstance(brightness, bool) or not isinstance(brightness, int) or not 0 <= brightness <= 100:
+            return _err("bad_brightness", 400)
+    else:
+        return _err("bad_body", 400)
+    status_code, payload = await light_shortcuts.set_room(room_id, on, brightness)
     return JSONResponse(payload, status_code=status_code)
 
 

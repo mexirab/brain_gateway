@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import datetime
 from types import SimpleNamespace
@@ -1000,6 +1001,7 @@ class TestChat:
 class _Result:
     def __init__(self, success=True):
         self.success = success
+        self.reason = "unknown" if success else "http_500"
 
 
 class FakeHA:
@@ -1011,9 +1013,13 @@ class FakeHA:
         self.calls = []
         self.last_refresh_ok = True
         self.fail = set()
+        self.states = {}  # entity_id -> (state, attributes); default ("off", {})
 
     def get_entity(self, entity_id):
-        return SimpleNamespace(attributes={}) if entity_id in self.known else None
+        if entity_id not in self.known:
+            return None
+        state, attrs = self.states.get(entity_id, ("off", {}))
+        return SimpleNamespace(state=state, attributes=attrs)
 
     async def refresh_entities(self, force=False, max_age_seconds=None):
         return len(self.known)
@@ -1138,6 +1144,197 @@ class TestShortcuts:
         with open(settings.light_shortcuts_path, "w") as f:
             f.write("shortcuts:\n  - {id: one, label: One, service: turn_on, entity_id: light.kitchen}\n")
         assert [s["id"] for s in light_shortcuts.public_list()] == ["one"]
+
+
+# ---------------------------------------------------------------------------
+# HA rooms (on / off and brightness)
+# ---------------------------------------------------------------------------
+
+ROOMS = """
+shortcuts:
+  - {id: lights_off, label: All lights off, service: turn_off, entity_id: light.kitchen}
+rooms:
+  - {id: kitchen, label: Kitchen, entity_id: light.kitchen}
+  - {id: bedroom, label: ' Bedroom ', entity_id: light.bedroom}
+  - {id: ghost, label: Ghost, entity_id: light.does_not_exist}
+  - {id: heater, label: Heater, entity_id: climate.main}
+  - {id: two, label: Two, entity_id: [light.kitchen, light.bedroom]}
+  - {id: kitchen, label: Duplicate, entity_id: light.bedroom}
+  - {id: BAD, label: Bad, entity_id: light.kitchen}
+  - {id: nolabel, label: '', entity_id: light.kitchen}
+"""
+
+
+@pytest.fixture
+def rooms(shortcuts):
+    with open(settings.light_shortcuts_path, "w") as f:
+        f.write(ROOMS)
+    return shortcuts  # the FakeHA
+
+
+class TestRooms:
+    def test_bad_entries_skipped(self, rooms):
+        assert [r["id"] for r in light_shortcuts.load_rooms()] == ["kitchen", "bedroom", "ghost"]
+        assert light_shortcuts.load_rooms()[1]["label"] == "Bedroom"
+        assert [s["id"] for s in light_shortcuts.public_list()] == ["lights_off"]
+
+    def test_rooms_only_file(self, rooms, caplog):
+        with open(settings.light_shortcuts_path, "w") as f:
+            f.write("rooms:\n  - {id: kitchen, label: Kitchen, entity_id: light.kitchen}\n")
+        with caplog.at_level(logging.WARNING, logger="orchestrator.light_shortcuts"):
+            assert light_shortcuts.public_list() == []
+            assert [r["id"] for r in light_shortcuts.load_rooms()] == ["kitchen"]
+        assert "no 'shortcuts' list" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("foo: 1\n", id="unrelated"),
+            pytest.param(
+                "shortcut:\n  - {id: a, label: A, service: turn_on, entity_id: light.kitchen}\nrooms: []\n", id="typo"
+            ),
+        ],
+    )
+    def test_missing_shortcuts_list_still_warns(self, rooms, caplog, text):
+        with open(settings.light_shortcuts_path, "w") as f:
+            f.write(text)
+        with caplog.at_level(logging.WARNING, logger="orchestrator.light_shortcuts"):
+            assert light_shortcuts.public_list() == []
+        assert "no 'shortcuts' list" in caplog.text
+
+    def test_rooms_not_a_list(self, rooms, caplog):
+        with open(settings.light_shortcuts_path, "w") as f:
+            f.write("rooms: {id: kitchen}\n")
+        with caplog.at_level(logging.WARNING, logger="orchestrator.light_shortcuts"):
+            assert light_shortcuts.load_rooms() == []
+        assert "'rooms' is not a list" in caplog.text
+
+    def test_rooms_capped(self, rooms):
+        lines = "".join(
+            f"  - {{id: r{i}, label: R{i}, entity_id: light.kitchen}}\n" for i in range(light_shortcuts.MAX_ROOMS + 3)
+        )
+        with open(settings.light_shortcuts_path, "w") as f:
+            f.write("rooms:\n" + lines)
+        assert len(light_shortcuts.load_rooms()) == light_shortcuts.MAX_ROOMS
+
+    def test_no_rooms_key(self, shortcuts):
+        assert light_shortcuts.load_rooms() == []
+
+    async def test_states(self, rooms):
+        rooms.states = {
+            "light.kitchen": ("on", {"brightness": 153, "supported_color_modes": ["color_temp", "xy"]}),
+            "light.bedroom": ("off", {"supported_color_modes": ["onoff"]}),
+        }
+        items = await light_shortcuts.public_rooms()
+        assert items == [
+            {"id": "kitchen", "label": "Kitchen", "on": True, "brightness": 60, "dimmable": True},
+            {"id": "bedroom", "label": "Bedroom", "on": False, "brightness": None, "dimmable": False},
+            {"id": "ghost", "label": "Ghost", "on": None, "brightness": None, "dimmable": True},
+        ]
+
+    @pytest.mark.parametrize(
+        ("raw", "pct"),
+        [
+            pytest.param(1, 1, id="dim-floor"),
+            pytest.param(255, 100, id="full"),
+            pytest.param(True, None, id="bool"),
+            pytest.param(float("nan"), None, id="nan"),
+            pytest.param(float("inf"), None, id="inf"),
+            pytest.param(None, None, id="on-no-level"),
+        ],
+    )
+    async def test_brightness_scale(self, rooms, raw, pct):
+        rooms.states = {"light.kitchen": ("on", {"brightness": raw})}
+        assert (await light_shortcuts.public_rooms())[0]["brightness"] == pct
+
+    async def test_unavailable_light_has_no_state(self, rooms):
+        rooms.states = {"light.kitchen": ("unavailable", {"brightness": 200})}
+        assert (await light_shortcuts.public_rooms())[0]["on"] is None
+
+    async def test_ha_unreachable_lists_without_state(self, rooms):
+        rooms.states = {"light.kitchen": ("on", {"brightness": 255})}
+        rooms.last_refresh_ok = False
+        items = await light_shortcuts.public_rooms()
+        assert [i["on"] for i in items] == [None, None, None]
+
+    async def test_ha_not_configured_lists_without_state(self, rooms, monkeypatch):
+        monkeypatch.setattr("orchestrator.shared.ha_client", None)
+        assert [i["on"] for i in await light_shortcuts.public_rooms()] == [None, None, None]
+
+    async def test_dim(self, rooms):
+        from orchestrator.metrics import LIGHT_ROOM_CHANGES_TOTAL
+
+        before = LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="ok")._value.get()
+        status, body = await light_shortcuts.set_room("kitchen", None, 40)
+        assert status == 200 and body == {"ok": True, "on": True, "brightness": 40}
+        assert rooms.calls == [("light.kitchen", "turn_on", {"brightness_pct": 40})]
+        assert LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="ok")._value.get() == before + 1
+
+    async def test_zero_turns_off(self, rooms):
+        status, body = await light_shortcuts.set_room("kitchen", None, 0)
+        assert status == 200 and body == {"ok": True, "on": False, "brightness": None}
+        assert rooms.calls == [("light.kitchen", "turn_off", {})]
+
+    @pytest.mark.parametrize(("on", "service"), [(True, "turn_on"), (False, "turn_off")])
+    async def test_on_off(self, rooms, on, service):
+        status, body = await light_shortcuts.set_room("bedroom", on, None)
+        assert status == 200 and body["on"] is on
+        assert rooms.calls == [("light.bedroom", service, {})]
+
+    @pytest.mark.parametrize("rid", ["nope", "../kitchen", "KITCHEN", "", None, 3])
+    async def test_unknown_room(self, rooms, rid):
+        status, body = await light_shortcuts.set_room(rid, True, None)
+        assert status == 404 and body["error"] == "unknown_room"
+        assert rooms.calls == []
+
+    async def test_unknown_entity_calls_nothing(self, rooms):
+        status, body = await light_shortcuts.set_room("ghost", True, None)
+        assert status == 404 and body["error"] == "unknown_entity"
+        assert rooms.calls == []
+
+    async def test_guard_refusal_calls_nothing(self, rooms, monkeypatch):
+        from orchestrator.metrics import HA_CALL_REFUSED, LIGHT_ROOM_CHANGES_TOTAL
+
+        refused = HA_CALL_REFUSED.labels(path="light")._value.get()
+        counted = LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="refused")._value.get()
+        monkeypatch.setattr("orchestrator.ha_guard.ha_tool_denied", lambda e: e == "light.kitchen")
+        status, body = await light_shortcuts.set_room("kitchen", None, 50)
+        assert status == 403 and body["error"] == "refused"
+        assert "light.kitchen" not in json.dumps(body)  # no HA entity id goes back over Funnel
+        assert rooms.calls == []
+        assert HA_CALL_REFUSED.labels(path="light")._value.get() == refused + 1
+        assert LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="refused")._value.get() == counted + 1
+
+    async def test_unknown_room_counted(self, rooms):
+        from orchestrator.metrics import LIGHT_ROOM_CHANGES_TOTAL
+
+        before = LIGHT_ROOM_CHANGES_TOTAL.labels(action="on", result="unknown_room")._value.get()
+        await light_shortcuts.set_room("nope", True, None)
+        assert LIGHT_ROOM_CHANGES_TOTAL.labels(action="on", result="unknown_room")._value.get() == before + 1
+
+    async def test_ha_unreachable_is_502(self, rooms):
+        rooms.last_refresh_ok = False
+        status, body = await light_shortcuts.set_room("ghost", True, None)
+        assert status == 502 and body["error"] == "ha_error"
+        assert rooms.calls == []
+
+    async def test_ha_failure_is_502_and_logged(self, rooms, caplog):
+        rooms.fail = {"light.kitchen"}
+        with caplog.at_level(logging.WARNING, logger="orchestrator.light_shortcuts"):
+            status, body = await light_shortcuts.set_room("kitchen", False, None)
+        assert status == 502 and body["error"] == "ha_error"
+        assert "Room kitchen: off failed: http_500" in caplog.text
+
+    @pytest.mark.parametrize(("on", "brightness"), [(None, None), (True, 50)])
+    async def test_exactly_one_change(self, rooms, on, brightness):
+        status, body = await light_shortcuts.set_room("kitchen", on, brightness)
+        assert status == 400 and body["error"] == "bad_body"
+        assert rooms.calls == []
+
+    async def test_ha_not_configured(self, rooms, monkeypatch):
+        monkeypatch.setattr("orchestrator.shared.ha_client", None)
+        status, body = await light_shortcuts.set_room("kitchen", True, None)
+        assert status == 503 and body["error"] == "ha_not_configured"
 
 
 # ===========================================================================
@@ -1397,6 +1594,74 @@ class TestRoutes:
         _register_approved(light_client, admin_client)
         r = light_client.get("/light/v1/ha/shortcuts", headers=_headers())
         assert [s["id"] for s in r.json()["items"]] == ["lights_off", "heat_68", "unlock", "ghost"]
+
+    def test_rooms_feature_listed_and_set(self, light_client, admin_client, rooms):
+        body = _register_approved(light_client, admin_client)
+        assert body["features"]["rooms"] is True
+        rooms.states = {"light.kitchen": ("on", {"brightness": 255})}
+        r = light_client.get("/light/v1/ha/rooms", headers=_headers())
+        assert r.status_code == 200
+        assert r.json()["items"][0] == {
+            "id": "kitchen",
+            "label": "Kitchen",
+            "on": True,
+            "brightness": 100,
+            "dimmable": True,
+        }
+        r = light_client.post("/light/v1/ha/rooms/kitchen", headers=_headers(), json={"brightness": 25})
+        assert r.status_code == 200 and r.json()["brightness"] == 25
+        assert rooms.calls == [("light.kitchen", "turn_on", {"brightness_pct": 25})]
+
+    @pytest.mark.parametrize(
+        ("body", "service"),
+        [pytest.param({"brightness": 0}, "turn_off", id="zero"), pytest.param({"on": False}, "turn_off", id="off")],
+    )
+    def test_room_off_routes(self, light_client, admin_client, rooms, body, service):
+        _register_approved(light_client, admin_client)
+        r = light_client.post("/light/v1/ha/rooms/kitchen", headers=_headers(), json=body)
+        assert r.status_code == 200 and r.json() == {"ok": True, "on": False, "brightness": None}
+        assert rooms.calls == [("light.kitchen", service, {})]
+
+    def test_room_unknown_route(self, light_client, admin_client, rooms):
+        _register_approved(light_client, admin_client)
+        r = light_client.post("/light/v1/ha/rooms/nope", headers=_headers(), json={"on": True})
+        assert r.status_code == 404 and r.json()["error"] == "unknown_room"
+
+    def test_rooms_feature_off_without_rooms(self, light_client, admin_client, shortcuts):
+        assert _register_approved(light_client, admin_client)["features"]["rooms"] is False
+
+    @pytest.mark.parametrize(
+        ("body", "code"),
+        [
+            pytest.param({}, "bad_body", id="empty"),
+            pytest.param({"on": 1}, "bad_body", id="on-int"),
+            pytest.param({"on": "true"}, "bad_body", id="on-str"),
+            pytest.param({"brightness": True}, "bad_brightness", id="bri-bool"),
+            pytest.param({"brightness": 101}, "bad_brightness", id="bri-high"),
+            pytest.param({"brightness": -1}, "bad_brightness", id="bri-neg"),
+            pytest.param({"brightness": 50.5}, "bad_brightness", id="bri-float"),
+            pytest.param({"on": True, "brightness": 50}, "bad_body", id="both"),
+            pytest.param({"entity_id": "lock.front_door"}, "bad_body", id="entity"),
+            pytest.param([True], "bad_body", id="list"),
+        ],
+    )
+    def test_room_bad_bodies(self, light_client, admin_client, rooms, body, code):
+        _register_approved(light_client, admin_client)
+        r = light_client.post("/light/v1/ha/rooms/kitchen", headers=_headers(), json=body)
+        assert r.status_code == 400 and r.json()["error"] == code
+        assert rooms.calls == []
+
+    def test_rooms_need_approval(self, light_client, rooms):
+        r = light_client.post("/light/v1/ha/rooms/kitchen", headers=_headers(), json={"on": True})
+        assert r.status_code == 409 and rooms.calls == []
+        assert light_client.get("/light/v1/ha/rooms", headers=_headers()).status_code == 409
+
+    def test_rooms_refused_while_pending(self, light_client, rooms):
+        assert _register(light_client)["approved"] is False  # outside a pairing window
+        r = light_client.get("/light/v1/ha/rooms", headers=_headers())
+        assert r.status_code == 409 and r.json()["error"] == "not_approved"
+        r = light_client.post("/light/v1/ha/rooms/kitchen", headers=_headers(), json={"on": True})
+        assert r.status_code == 409 and rooms.calls == []
 
     def test_oversized_body_refused(self, light_on):
         import orchestrator.orchestrator as orch
