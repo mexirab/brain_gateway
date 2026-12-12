@@ -153,6 +153,15 @@ _QUERY_START_RE = re.compile(r"\?|%(?:25)*3f", re.IGNORECASE)
 # Tokenless audio URLs (/api/audio/<name>): the name is the only secret, and
 # the clip is a spoken reply. Logged, it would be fetchable from Loki.
 _AUDIO_NAME_RE = re.compile(r"(/api/audio/)[^/?#\s]+")
+# The Comms app's thread ids (/light/v1/messages/threads/<id>/…): keyed HMACs of
+# a chat, so not reversible, but a stable id per correspondent. Masked so Loki
+# (30 days, read by the self-audit, which can send lines to Anthropic's API)
+# can't line up who was written to when. The action after it (/reply, /read,
+# /mute) stays.
+_THREAD_PATH_RE = re.compile(r"(/light/v1/messages/threads/)[^/?#\s]+")
+# Path parts whose next segment is masked, also when the client percent-encoded
+# them (_hidden_by_encoding).
+_MASKED_PREFIXES = ("/api/audio/", "/light/v1/messages/threads/")
 
 # Decoding rounds before a raw path that is still changing is treated as
 # hiding something, and the length past which it is without decoding (no real
@@ -164,7 +173,7 @@ _MAX_DECODE_CHARS = 8192
 
 def _hidden_by_encoding(path: str) -> bool:
     """True when percent-decoding the logged path, round after round, reveals
-    a "?" (e.g. "%25%33f" -> "%3f" -> "?") or "/api/audio/" (e.g.
+    a "?" (e.g. "%25%33f" -> "%3f" -> "?") or a _MASKED_PREFIXES path (e.g.
     "/api/au%64io/<name>", whatever the name starts with). uvicorn 0.55+ logs
     the raw path as the client sent it, so neither need be visible in the
     line. A path still changing after _MAX_DECODE_ROUNDS, or longer than
@@ -173,7 +182,7 @@ def _hidden_by_encoding(path: str) -> bool:
         return True
     for _ in range(_MAX_DECODE_ROUNDS):
         decoded = unquote(path)
-        if "?" in decoded or "/api/audio/" in decoded:
+        if "?" in decoded or any(prefix in decoded for prefix in _MASKED_PREFIXES):
             return True
         if decoded == path:
             return False
@@ -183,8 +192,9 @@ def _hidden_by_encoding(path: str) -> bool:
 
 class StripQueryStringFilter(logging.Filter):
     """Uvicorn access lines: drop the query string (search endpoints carry the
-    user's search text there: ?search=, ?query=) and the name of a spoken
-    clip/stream under /api/audio/. Access lines go to Loki."""
+    user's search text there: ?search=, ?query=), the name of a spoken
+    clip/stream under /api/audio/ and the Comms app's thread id under
+    /light/v1/messages/threads/. Access lines go to Loki."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
@@ -197,13 +207,13 @@ class StripQueryStringFilter(logging.Filter):
             # path would count as hidden and move ordinary cuts.
             head = path if cut is None else path[:cut]
             if "%" in head and _hidden_by_encoding(head):
-                # Nothing before the first "%" decodes, so a hidden "?" or
-                # audio name sits after it, ahead of any visible mark. Names
-                # visible before it are masked below.
+                # Nothing before the first "%" decodes, so a hidden "?",
+                # audio name or thread id sits after it, ahead of any visible
+                # mark. Ones visible before it are masked below.
                 cut = head.index("%")
             if cut is not None:
                 path = path[:cut] + "?…"
-            path = _AUDIO_NAME_RE.sub(r"\1…", path)
+            path = _THREAD_PATH_RE.sub(r"\1…", _AUDIO_NAME_RE.sub(r"\1…", path))
             if path != args[2]:
                 record.args = args[:2] + (path,) + args[3:]
         return True

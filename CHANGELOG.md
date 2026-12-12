@@ -4,6 +4,27 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Comms: a metric, masked thread ids, safe resends (2026-12-12)
+
+Branch `feat/comms-server-followups`: the server-side follow-ups from the Comms reviews.
+
+### Why
+Comms had no metric of its own, the access log kept every full thread id (a stable id per correspondent) in Loki for 30 days, a phone's automatic replay of a queued reply could send a failed or stale one again, and a device still waiting for approval learned that messaging was on.
+
+### Changed
+- **`bgw_light_tool_actions_total{tool="comms"}`**: 36 pre-created series, one count per `/light/v1/messages/*` request (list / thread / read / mute / reply × ok, the error code the phone got, `resent`, `replay`, `error`). Grafana "Light Tool Actions (1d)" names Comms.
+- **Access log masks Comms thread ids**: `/light/v1/messages/threads/…/reply`, percent-encoded spellings included (`log_config.StripQueryStringFilter`, like `/api/audio/` names).
+- **`resend: true` on a reply**: only then does a `failed` reply (or one `sending` past 15 min) go out again. Any other repeat of a known `client_msg_id` is answered from its row (202 sending, 200 sent / failed), before any thread check, and sends nothing. Known limit: a "send again" replayed by the outbox after its own unclear send can still send once more (`docs/MESSAGES.md`).
+- **Thread messages carry `client_msg_id`** on the phone's own replies (null otherwise), so the phone can resend under the right id.
+- **`POST /light/v1/device` sends `features` only to an approved device**: a pending one no longer learns `messaging` / `sources` or any other flag.
+- Docs: `TECHNICAL_REFERENCE.md`, `docs/MESSAGES.md`, `docs/LIGHT_PHONE.md`, `docs/PRIVACY.md`, `monitoring/README.md`.
+
+### Upgrade actions
+Install the Comms build that sends `resend: true` on "send again" (jess-light `comms/`, still 1.0.0) before or with this deploy: an older build's "send again" gets `200 failed` and sends nothing (INFO `[MESSAGES] Reply <id8> again from the phone: failed, nothing sent`). After the deploy, `count(bgw_light_tool_actions_total)` should be 136.
+
+### Files
+`orchestrator/routes_light_messages.py`, `orchestrator/messages_store.py`, `orchestrator/log_config.py`, `orchestrator/routes_light.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_routes_light_messages.py`, `orchestrator/tests/test_routes_light_budget.py`, `orchestrator/tests/test_no_user_content_in_logs.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ generated JSON), and the docs above.
+
 ## [Unreleased] — Light Phone: the Comms app reads and answers messages (2026-12-11)
 
 Branch `feat/light-comms-tool`, with Comms 1.0.0 (a new jess-light app, `comms/`) and Jess 1.5.1 in jess-light. Deploy this before pairing Comms: an older Jupiter refuses the app name with 400 `bad_tool`.
