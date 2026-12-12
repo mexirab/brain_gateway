@@ -10,7 +10,7 @@ Default off: `MESSAGES_ENABLED=false`, `IMESSAGE_ENABLED=false`.
 | Signal | `signal-cli-rest-api` on Jupiter, linked to the iPhone at home | Planned |
 | WhatsApp | whatsmeow REST bridge on Jupiter, linked to the iPhone at home | Planned |
 
-Triage by the local brain, digests and message banners are planned (slice 3). Until then, the phone shows an unread count (`messages_unread` in `/status` and `/sync`) and no banner for messages.
+Triage by the local brain and digests are planned (slice 3). Until then, the phone shows an unread count (`messages_unread` in `/status` and `/sync`) and, from Jess 1.5.2, a count-only notification ("2 new messages", never who) that buzzes when the count rises (**Waking the phone**, below).
 
 ## What is stored, and for how long
 
@@ -71,7 +71,7 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
    ```
    - `sources.imessage.up` should be `true` within a minute;
    - `counts.imessage` shows threads and messages (the first poll reads the newest messages of the last `IMESSAGE_BACKFILL_HOURS`, default 48, at most 500, and marks them read).
-4. Send yourself an iMessage from another device: it reaches the store within ~30 s, and `unread` goes up.
+4. Send yourself an iMessage from another device: it reaches the store within ~30 s, `unread` goes up, the poll logs `[MESSAGES] imessage: 1 new (1 incoming, 1 unread), …`, and `bgw_light_push_total{reason="messages"}` goes up by 1 (`no_devices` while LightOS gives the app no push endpoint, `ok` once it does).
 5. From the phone side (cellular): `GET https://<jupiter>:10000/light/v1/messages/threads` with LIGHT_TOKEN and the device header answers the thread list. The Comms app shows the same list (Comms 1.0.0).
 6. **The Comms app**, once a deploy that knows the app name `comms` (`light_push.TOOLS`) is live: `docker exec brain-orchestrator python3 -c "from orchestrator import light_push; print('comms' in light_push.TOOLS)"` prints `True`.
    - Sideload Comms, run `python3 scripts/light_pair.py …` once and scan its code with Comms (docs/LIGHT_PHONE.md → Setup). A pairing window never approves Comms (like Budget): the script prints the waiting device and the `light_pair.py --approve <id>` to run; check the id matches the app. `light_pair.py --list` then shows `tool=comms`. Paired against an older deploy, the app only says "Jupiter didn't understand that." and Jupiter logs `[LIGHT] Device <id8> refused: bad_tool`: deploy, then run `light_pair.py` again.
@@ -84,6 +84,9 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
   - Jupiter refuses an answer with rows outside the window it asked for (`bad_response`): a BlueBubbles that ignored the filter would otherwise pour old history into the store.
   - History that arrives late (a Mac still syncing iCloud): messages older than `MESSAGES_KEEP_DAYS` aren't stored at all, and ones dated before both the backfill window and the last time a poll stored something are stored as read (never at the cost of an older message still unread). So Home doesn't show hundreds of old "new" messages, while a backlog after the Mac was down overnight still shows as new.
   - Photos and other attachments show as `[attachment]`; nothing is downloaded.
+- **Waking the phone** (`jobs_messages._wake_for_messages`): a poll that stores a message raising the unread count (from someone else, in a thread you haven't muted, dated after what you've read: `unread` in the poll's INFO line) asks for one push wake of the Jess app (`light_push.fire_wake("messages", jess_only=True)`, an empty POST: docs/LIGHT_PHONE.md → Push). Never for a muted thread, your own messages, the phone's reply echoes, late history stored read or a backfill. At most one wake per 2 min (`MESSAGE_WAKE_MIN_SECONDS`), then one trailing wake for what came in meanwhile, so a busy group chat doesn't buzz the phone every 30 s. None while Jess is muted (Do Not Disturb: sleep mode or a timed mute).
+  - **Today it reaches nothing:** LightOS gives sideloaded apps no push endpoint, so every wake counts `bgw_light_push_total{reason="messages",result="no_devices"}` and the count arrives at Jess's 15-minute check-in. It needs no change on Jupiter the day an endpoint appears, but `LIGHT_PUSH_ALLOWED_HOSTS` must name Light's push host (docs/LIGHT_PHONE.md → Push).
+  - **On the phone** (Jess 1.5.2, jess-light `Notice.kt`): Jess's one notification is Jupiter's banner plus "N new messages". Every post buzzes (LightOS gives a tool no silent post), so it is posted only for news: a new banner, or a count above what the last post covered. A lower count (you read some in Comms) never buzzes: without a card the notification just clears; with one it stays as posted, so a reminder never disappears because you read a message. While Jess is muted (`dnd: true` in `/sync`, sent to the Jess app only) a rise is taken as seen: no buzz then, and none for it afterwards; Home still shows the count. The first check-in after installing 1.5.2 takes the waiting count as seen.
 - **Why polling, not BlueBubbles webhooks:** its webhooks carry no signature, so an inbound endpoint would take anyone on the network at their word. Polling needs no port on Jupiter.
 - **Names:** from the Mac's Contacts (BlueBubbles' contact lookup), cached for a day. A number not in Contacts shows as the number; a contact added later renames the thread within a day.
 - **Replies** (`POST /light/v1/messages/threads/{id}/reply`): only to a thread that already exists. The phone's `client_msg_id` makes a retry safe: a `client_msg_id` Jupiter already has is answered from that reply as it stands, and nothing is sent. So the phone's outbox can replay a queued reply as often as it likes.
@@ -114,6 +117,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 | The Mac's IP changed | Polls fail (`unreachable`) | `MessagesSourceDown`; give the Mac a DHCP reservation or use its tailnet address |
 | The Mac or its Messages database is replaced | Its row ids start again below Jupiter's cursor | Detected within ~25 min (a message dated 15+ min after the cursor last moved, below it, never seen before; a Send Later or fast-clock message dated ahead doesn't count): one ERROR `cursor … is past the Mac's newest row`, then a fresh 48 h backfill in which what arrived since the swap stays unread (`bgw_messages_skipped_total{reason="cursor_reset"}`) |
 | SMS (green bubbles) | Reach the Mac only while the iPhone is on and forwards texts to it | — |
+| The phone didn't buzz for a new message | Today expected until the check-in (no push endpoint); otherwise see the runbook | monitoring/README.md → Messages on the Light Phone → "The phone didn't buzz" |
 
 ## Known limits
 
@@ -123,7 +127,8 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **A group's name is whatever its members set**, so Comms marks groups ("Book club (group)") everywhere you'd reply: one named like a contact can't pass for that contact.
 - **Only the Comms app's pairing reads and replies** (403 `tool_not_allowed` for any other; the unread count stays open). A Comms pairing from a stolen phone still can, until you remove it (above).
 - **No voice replies yet.** The phone's voice path always runs a Jess chat turn (the brain would see the reply), and there is no transcribe-only route.
-- **No banners for messages yet**: the phone polls every 15 minutes (no push) and shows the unread count. Message banners come with triage (slice 3).
+- **New-message notifications arrive at Jess's 15-minute check-in**, not within seconds: Jupiter asks for a wake on every new unread message, but LightOS gives sideloaded apps no push endpoint yet. They count only ("2 new messages"): never who, never the text. A message that arrives while Jess is muted never buzzes, even after.
+- **A run that stores messages and then fails** (a timeout or a BlueBubbles error in a later window) wakes nobody for them; they wait for the check-in.
 - **Contact names** depend on BlueBubbles' contact lookup reading the Mac's Contacts. Without that permission, threads show numbers and addresses.
 - **Plain http on the LAN** unless `BLUEBUBBLES_URL` is the Mac's tailnet address: BlueBubbles has one password for its whole API (read and send), and it crosses the network every 30 s.
 - **A lost phone** with its LIGHT_TOKEN can read 14 days of messages (2FA codes forwarded to the Mac included) and send as you until it's removed: `scripts/light_pair.py --remove <id8>` first (docs/LIGHT_PHONE.md → Rotating the token / losing the phone).

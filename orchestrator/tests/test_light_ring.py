@@ -278,6 +278,10 @@ class TestEstimate:
     def test_is_jess_device(self, name, jess):
         assert light_ring.is_jess_device({"name": name}) is jess
 
+    def test_stored_tool_decides_before_the_name(self):
+        assert light_ring.is_jess_device({"name": "TLP301", "tool": "workout"}) is False
+        assert light_ring.is_jess_device({"name": "TLP301 - Mine", "tool": "jess"}) is True
+
 
 # ===========================================================================
 # Routes

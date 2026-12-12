@@ -274,7 +274,7 @@ Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row
 | `bgw_light_devices_approved` | Gauge | | Approved phones, push or not: `LightPhoneSilent`'s gate (0 while the bridge is off) |
 | `bgw_light_last_seen_timestamp_seconds` | Gauge | | Newest approved phone's last `/light/v1` call (0 = none): `LightPhoneSilent` past 12h |
 | `bgw_light_auth_failures_total` | Counter | reason | Refused `/light/v1` calls (`missing\|bad_token\|bad_device\|locked_out\|rate_limited`); Funnel is public, so some is internet noise. Alert `LightAuthLockout` on `bgw_light_lockouts_total` |
-| `bgw_light_push_total` | Counter | result | Wake-ups; `debounced\|no_devices\|stale` = nothing sent. Alert `LightPushFailing` |
+| `bgw_light_push_total` | Counter | reason, result | Wake-ups by why (`inbox\|chat_reply\|messages`) and result; `debounced\|no_devices\|stale` = nothing sent (`messages` × `no_devices` = no Jess app has push, normal today). Alert `LightPushFailing` sums over reason |
 | `bgw_light_voice_turns_total` | Counter | kind, result | Voice turns / spoken replies by outcome (WARNING `[LIGHT] Voice job … ended <result> (<reason>)`) |
 | `bgw_light_photo_uploads_total` | Counter | result | Photos from the phone (`ok\|duplicate\|bad_image\|busy\|rate_limited…`; `expired` counts turns that named a gone photo). A stale light-edge refuses photos with no metric: diff `docker exec light-edge cat /etc/caddy/Caddyfile` against the checkout |
 

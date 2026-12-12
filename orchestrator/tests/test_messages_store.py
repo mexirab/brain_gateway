@@ -112,9 +112,43 @@ class TestAtRest:
 class TestIngest:
     def test_dedupe_and_counts(self, msg_store):
         first = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert first == {"new": 3, "incoming": 2, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
+        # 1 and 2 count as unread when stored; the owner's own message after them (3) then reads
+        # the thread (a known over-count: that poll's wake finds nothing new on the phone).
+        assert first == {
+            "new": 3,
+            "incoming": 2,
+            "unread": 2,
+            "matched": 0,
+            "confirmed": 0,
+            "old": 0,
+            "removed": 0,
+            "revived": 0,
+        }
         again = msg_store.ingest("imessage", [_item(1), _item(2), _item(3, from_me=True)])
-        assert again == {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
+        assert again == dict.fromkeys(first, 0)
+
+    def test_unread_counts_what_raises_the_phone_count(self, msg_store):
+        """``unread`` (the poll's reason to wake the phone) moves with unread_total: an
+        incoming message in an unmuted thread, dated after what was read. Never a muted
+        thread, the owner's own message, late history stored read, or an old one."""
+        muted = "iMessage;-;+15550001111"
+        msg_store.ingest("imessage", [_item(1, ref=muted)])
+        store.set_muted(store.thread_id("imessage", muted), True)
+        before = store.unread_total()
+        out = msg_store.ingest(
+            "imessage",
+            [_item(2), _item(3, ref=muted), _item(4, ref="iMessage;-;+15552223333", from_me=True)],
+        )
+        assert (out["incoming"], out["unread"]) == (2, 1)
+        assert store.unread_total() == before + 1
+
+        tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+        store.mark_read(tid)
+        older = msg_store.ingest("imessage", [_item(5, at=time.time() - 2000)])  # dated before what was read
+        late = msg_store.ingest("imessage", [_item(6, ref="iMessage;-;+15554445555")], history_before=time.time())
+        assert (older["incoming"], older["unread"]) == (1, 0)
+        assert (late["incoming"], late["unread"]) == (1, 0)
+        assert store.unread_total() == 0
 
     def test_body_capped_and_names_updated(self, msg_store):
         msg_store.ingest("imessage", [_item(1, text="x" * 9000)])
@@ -249,7 +283,9 @@ class TestReplies:
         row, _ = store.add_outgoing(tid, "client-0001", "on my way")
         out = msg_store.ingest("imessage", [_item(9, from_me=True, text="on my way", at=time.time())])
         # Still in flight: matched, not confirmed.
-        assert out == dict.fromkeys(("new", "incoming", "confirmed", "old", "removed", "revived"), 0) | {"matched": 1}
+        assert out == dict.fromkeys(("new", "incoming", "unread", "confirmed", "old", "removed", "revived"), 0) | {
+            "matched": 1
+        }
         assert store.get_outgoing(tid, "client-0001")["status"] == "sent"
         store.set_sent(row["id"], "imessage", "guid-9")  # same key: nothing changes
         assert [m["status"] for m in store.thread_messages(tid)["items"] if m["from_me"]] == ["sent"]

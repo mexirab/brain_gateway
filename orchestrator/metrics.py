@@ -2429,11 +2429,27 @@ LIGHT_EDGE_BLOCKED_TOTAL = Counter(
 #         unapproved or lost its push endpoint; a changed endpoint is still woken)
 LIGHT_PUSH_TOTAL = Counter(
     "bgw_light_push_total",
-    "Light Phone push wake-ups (debounced / no_devices / stale = nothing sent)",
-    ["result"],
+    "Light Phone push wake-ups by why (reason) and result (debounced / no_devices / stale = nothing sent)",
+    ["reason", "result"],
 )
-for _r in ("ok", "gone", "http_4xx", "http_5xx", "timeout", "redirect", "error", "stale", "debounced", "no_devices"):
-    LIGHT_PUSH_TOTAL.labels(result=_r)
+# Every wake reason (light_push.WAKE_REASONS is built from this) × result, pre-created. A caller's
+# reason outside the list counts as "other", created on first use (never expected).
+LIGHT_PUSH_REASONS = ("inbox", "chat_reply", "messages")
+LIGHT_PUSH_RESULTS = (
+    "ok",
+    "gone",
+    "http_4xx",
+    "http_5xx",
+    "timeout",
+    "redirect",
+    "error",
+    "stale",
+    "debounced",
+    "no_devices",
+)
+for _reason in LIGHT_PUSH_REASONS:
+    for _r in LIGHT_PUSH_RESULTS:
+        LIGHT_PUSH_TOTAL.labels(reason=_reason, result=_r)
 LIGHT_DEVICES = Gauge(
     "bgw_light_devices",
     "Approved Light Phone devices with a working push endpoint",

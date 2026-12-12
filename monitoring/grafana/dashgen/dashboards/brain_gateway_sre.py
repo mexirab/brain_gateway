@@ -2323,14 +2323,15 @@ def build() -> dict:
     light_edge = [
         timeseries(
             "Light Push Wake-ups (6h)",
-            [("sum by (result) (increase(bgw_light_push_total[6h])) > 0", "{{result}}")],
+            [("sum by (reason, result) (increase(bgw_light_push_total[6h])) > 0", "{{reason}} {{result}}")],
             unit="none",
             span_nulls=False,
-            description="One per device per wake. Sent: ok; gone = the endpoint was dropped "
-            "(404/410); http_4xx / http_5xx / timeout / redirect (refused) / error. Not a send: "
-            "debounced; no_devices (no phone has push: the live phone today); stale = during the "
-            "debounce the phone was removed, unapproved or lost its push endpoint. "
-            "LightPushFailing fires on failures with no ok in 6h.",
+            description="One per device per wake, by why: inbox (a new card), chat_reply (a reply "
+            "that missed its request), messages (a new unread iMessage; Jess apps only). Sent: ok; "
+            "gone = the endpoint was dropped (404/410); http_4xx / http_5xx / timeout / redirect "
+            "(refused) / error. Not a send: debounced; no_devices (no eligible phone has push, "
+            "messages: Jess apps only; the live phone today); stale = during the debounce the phone was removed, unapproved or lost "
+            "its push endpoint. LightPushFailing fires on failures with no ok in 6h.",
         ),
         timeseries(
             "Light Auth Refusals (1h)",
