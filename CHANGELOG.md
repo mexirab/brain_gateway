@@ -4,6 +4,26 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Messages: wake the Light Phone for new messages (2026-12-12)
+
+Branch `feat/messages-light-wake` (from main after PR #253), with Jess 1.5.2 in jess-light (`feat/jess-message-notify`, on top of jess-light main with Comms 1.1.0).
+
+### Why
+Nadim wants new messages to reach the Light Phone faster than Jess's 15-minute check-in, as a count-only notification ("2 new messages", never who) that buzzes once. Finding while building it: LightOS has never given the sideloaded apps a push endpoint (all six pairings register `push none`, 30 days of logs; light-sdk #343 / #420), so Jupiter can't wake the phone yet. Owner's choice: build the wake anyway, so it works the day LightOS hands out endpoints; the notification itself works now, at the check-in.
+
+### Changed
+- **New messages wake the Jess app** (`jobs_messages._wake_for_messages`): a poll that stores a message raising the unread count (`unread`, new in `messages_store.ingest` / `imessage_source.poll`: from someone else, unmuted thread, dated after what was read) calls `light_push.fire_wake("messages", jess_only=True)`. Never for muted threads, own messages, reply echoes, late history stored read or a backfill. At most one per 2 min (`MESSAGE_WAKE_MIN_SECONDS`) plus one trailing; none while Jess is muted (`shared.DND_ACTIVE`), so the phone never buzzes at night and Light's gateway sees no night-time wakes. The poll's INFO line now reads `… new (<i> incoming, <u> unread), …`.
+- **`light_push.is_jess_app`** (stored tool first, the ` - <Tool>` name only for pairings from before the tool field); `wake_all` / `fire_wake` take `jess_only`; `light_ring.is_jess_device` uses it, so a tool pairing whose name lacks the suffix no longer gets ring requests.
+- **`bgw_light_push_total{reason,result}`**: new `reason` label (`inbox`, `chat_reply`, `messages`; `other` never expected), 30 series pre-created from `metrics.LIGHT_PUSH_REASONS`. `LightPushFailing` sums over it, unchanged. Grafana "Light Push Wake-ups (6h)" is now by reason/result. Wake WARNINGs name the reason.
+- **`/light/v1/sync` → `dnd`** (Jess app only, `routes_light._jess_extras`, which also serves `ring`): Jess is muted, so the app posts no new-message notification.
+- Docs: `docs/MESSAGES.md` (Waking the phone, known limits, a "didn't buzz" row), `docs/LIGHT_PHONE.md` (Push, Find my phone, Known limits), `monitoring/README.md` (the reason label, the "phone didn't buzz" runbook), `TECHNICAL_REFERENCE.md`, `docs/PRIVACY.md` (a wake's time), `.claude/agents/prod-support.md`.
+
+### Upgrade actions
+None. After the deploy, `count(bgw_light_push_total)` should be 30, and a new iMessage shows `bgw_light_push_total{reason="messages",result="no_devices"}` going up (no endpoint yet). For the notification, install Jess 1.5.2 (jess-light `feat/jess-message-notify`). When LightOS gives an endpoint: add Light's push host to `LIGHT_PUSH_ALLOWED_HOSTS` and recreate the orchestrator.
+
+### Files
+`orchestrator/jobs_messages.py`, `orchestrator/messages_store.py`, `orchestrator/imessage_source.py`, `orchestrator/light_push.py`, `orchestrator/light_ring.py`, `orchestrator/routes_light.py`, `orchestrator/metrics.py`, `orchestrator/tests/test_imessage_source.py`, `orchestrator/tests/test_messages_store.py`, `orchestrator/tests/test_light_bridge.py`, `orchestrator/tests/test_light_ring.py`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ generated JSON), `.claude/agents/prod-support.md`, and the docs above.
+
 ## [Unreleased] — Comms: remove a conversation from the Light (2026-12-12)
 
 Branch `claude/sweet-bun-2d3fce`, on top of PR #252 (the entry below), with Comms 1.1.0 in jess-light (`feat/comms-remove`).

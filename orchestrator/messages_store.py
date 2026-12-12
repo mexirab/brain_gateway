@@ -356,14 +356,17 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
     source delivers late would otherwise sit on disk until the next prune and
     show as unread); messages older than ``history_before`` are stored read.
 
-    Returns ``{"new", "incoming", "matched", "confirmed", "old", "removed",
-    "revived"}``: rows added, how many of those came from someone else, echoes
-    of the phone's own replies matched to their reply row (``confirmed``: of
-    those, the ones not yet known as sent), old messages skipped, messages of a
-    thread the owner removed that the removal covers (``_removal_covers``),
-    skipped, and removed threads a newer message brought back.
+    Returns ``{"new", "incoming", "unread", "matched", "confirmed", "old",
+    "removed", "revived"}``: rows added, how many of those came from someone
+    else, how many of those raise the phone's unread count (``unread_total``:
+    an unmuted thread, dated after what was read; late history stored read
+    doesn't), echoes of the phone's own replies matched to their reply row
+    (``confirmed``: of those, the ones not yet known as sent), old messages
+    skipped, messages of a thread the owner removed that the removal covers
+    (``_removal_covers``), skipped, and removed threads a newer message brought
+    back.
     """
-    out = {"new": 0, "incoming": 0, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
+    out = {"new": 0, "incoming": 0, "unread": 0, "matched": 0, "confirmed": 0, "old": 0, "removed": 0, "revived": 0}
     now = time.time()
     oldest = now - settings.messages_keep_days * 86400
     with _db() as conn:
@@ -437,8 +440,17 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                     # thread up to here), or history that arrived late: read
                     # (but never at the cost of an older message still unread).
                     conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
+                elif _counts_as_unread(conn, tid, at):
+                    out["unread"] += 1
             conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
     return out
+
+
+def _counts_as_unread(conn: sqlite3.Connection, tid: str, at: float) -> bool:
+    """An incoming message just stored counts in ``unread_total`` (same test):
+    its thread isn't muted and it's dated after what the owner has read."""
+    row = conn.execute("SELECT muted, last_read_at FROM msg_threads WHERE id = ?", (tid,)).fetchone()
+    return row is not None and not row["muted"] and at > row["last_read_at"]
 
 
 def _count_match(out: Dict[str, int], was: Tuple[str, float], now: float) -> None:

@@ -765,6 +765,64 @@ class TestWake:
         with respx.mock:
             assert await light_push.wake_all("test") == 0
 
+    async def test_jess_only_skips_single_purpose_tools(self, tmp_db, light_on):
+        """A messages wake reaches the Jess app (an old pairing, tool ''), never a
+        single-purpose tool, whether it's told apart by name or by its stored tool."""
+        third = "2f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+        push_3 = f"https://{PUSH_HOST}/up/ghi789"
+        _pair()  # "Light", tool '': the Jess app before the tool field
+        light_push.open_pairing(600)
+        assert light_push.register_device(OTHER_DEVICE, "TLP301 - Shopping", "1.1", PUSH_URL_2)["device"]["approved"]
+        light_push.open_pairing(600)
+        assert light_push.register_device(third, "TLP301", "1.0", push_3, tool="workout")["device"]["approved"]
+        with respx.mock:
+            jess = respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            shopping = respx.post(PUSH_URL_2).mock(return_value=httpx.Response(201))
+            workout = respx.post(push_3).mock(return_value=httpx.Response(201))
+            assert await light_push.wake_all("messages", jess_only=True) == 1
+        assert (jess.call_count, shopping.call_count, workout.call_count) == (1, 0, 0)
+
+    async def test_push_counted_by_reason(self, tmp_db, light_on):
+        from orchestrator.tests._helpers import metric_value
+
+        def count(reason, result):
+            return metric_value(light_push.LIGHT_PUSH_TOTAL, reason=reason, result=result)
+
+        before = (count("messages", "no_devices"), count("messages", "ok"), count("other", "ok"))
+        assert await light_push.wake_all("messages", jess_only=True) == 0  # nothing paired yet
+        _pair()
+        with respx.mock:
+            respx.post(PUSH_URL).mock(return_value=httpx.Response(201))
+            await light_push.wake_all("messages", jess_only=True)
+            light_push.reset_for_tests()  # past the debounce
+            await light_push.wake_all("anything else")
+        after = (count("messages", "no_devices"), count("messages", "ok"), count("other", "ok"))
+        assert [a - b for a, b in zip(after, before, strict=True)] == [1, 1, 1]
+
+    def test_every_reason_and_result_pre_created(self):
+        """increase() sees a reason's first wake after a restart only if its series exist at 0."""
+        from orchestrator.metrics import LIGHT_PUSH_RESULTS
+
+        (family,) = light_push.LIGHT_PUSH_TOTAL.collect()
+        have = {(x.labels["reason"], x.labels["result"]) for x in family.samples if x.name.endswith("_total")}
+        assert {(r, res) for r in light_push.WAKE_REASONS for res in LIGHT_PUSH_RESULTS} <= have
+        callers = {"inbox", "chat_reply", "messages"}  # inbox.notify, light_chat / light_voice, jobs_messages
+        assert callers <= light_push.WAKE_REASONS
+
+    @pytest.mark.parametrize(
+        ("device", "jess"),
+        [
+            ({"name": "TLP301", "tool": ""}, True),
+            ({"name": "TLP301", "tool": None}, True),
+            ({"name": "TLP301 - Shopping", "tool": ""}, False),
+            ({"name": "TLP301 - Comms", "tool": "jess"}, True),  # the stored tool wins over the name
+            ({"name": "TLP301", "tool": "comms"}, False),
+            ({"name": "TLP301", "tool": "budget"}, False),
+        ],
+    )
+    def test_is_jess_app(self, device, jess):
+        assert light_push.is_jess_app(device) is jess
+
     async def test_inbox_notify_wakes_light(self, tmp_db, light_on, monkeypatch):
         calls = []
         monkeypatch.setattr(light_push, "fire_wake", lambda reason, device_id=None: calls.append(reason))
@@ -1472,6 +1530,21 @@ class TestRoutes:
         (card,) = body["cards"]
         assert card["kind"] == "selfcare" and card["actions"] == ["done", "dismiss"]
         assert "20mg" not in body["banner"]["text"]
+
+    def test_sync_says_when_do_not_disturb_is_on(self, light_client, admin_client, monkeypatch):
+        """The Jess app posts no new-message notification under Jess's DND (no night buzz).
+        Only the Jess app is told: a single-purpose tool's pairing learns nothing about sleep."""
+        from orchestrator import shared
+
+        _register_approved(light_client, admin_client)
+        monkeypatch.setattr(shared, "DND_ACTIVE", False)
+        assert light_client.get("/light/v1/sync", headers=_headers()).json()["dnd"] is False
+        monkeypatch.setattr(shared, "DND_ACTIVE", True)
+        assert light_client.get("/light/v1/sync", headers=_headers()).json()["dnd"] is True
+        light_push.open_pairing(600)
+        shopping = light_push.register_device(OTHER_DEVICE, "TLP301", "1.2", None, tool="shopping")
+        assert shopping["device"]["approved"]
+        assert "dnd" not in light_client.get("/light/v1/sync", headers=_headers(device=OTHER_DEVICE)).json()
 
     def test_self_audit_card_stays_off_the_phone(self, light_client, admin_client):
         _register_approved(light_client, admin_client)

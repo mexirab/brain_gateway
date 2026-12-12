@@ -11,6 +11,28 @@ stamps ``bgw_messages_last_prune_timestamp_seconds`` (alert
 ``MessagesPruneStale``: other people's messages must not outlive
 ``MESSAGES_KEEP_DAYS``).
 
+**Waking the phone.** A run that stored a message raising the phone's unread
+count (``unread``: from someone else, in an unmuted thread, unread; never the
+owner's own messages, echoes of the phone's replies, late history stored
+read or a backfill) wakes the paired Jess apps once (``light_push.fire_wake("messages",
+jess_only=True)``): an empty UnifiedPush POST, after which the app fetches
+``/light/v1/sync`` and its ``messages_unread``. No text, sender, thread or
+count goes through Light's push servers: only the time of a wake does, so
+Light could see when messages arrive. At most one messages wake per
+``MESSAGE_WAKE_MIN_SECONDS``; what arrives in between gets one trailing wake
+on the first run after it (a busy group chat would otherwise wake, and buzz,
+the phone every run and show Light the conversation's rhythm). None while
+Jess is muted (Do Not Disturb: sleep mode or a timed mute): the app doesn't
+buzz then, its 15-minute check-in brings the count, and Light sees no wakes
+at night. Only the Jess app asks LightOS for push (Comms doesn't),
+and LightOS gives sideloaded apps no endpoint yet, so until it does this
+counts ``bgw_light_push_total{reason="messages",result="no_devices"}`` and the
+count waits for the check-in. A reply from the iPhone in the same run can read
+a counted message: the wake then finds nothing new (the app buzzes only when
+the count rises). A run that stores messages and then fails (a timeout or a
+BlueBubbles error in a later window) wakes nobody for them: the next run
+doesn't see them as new, so they wait for the check-in.
+
 Source health feeds ``bgw_messages_source_up{source}`` and
 ``bgw_messages_last_ok_timestamp_seconds`` (alert ``MessagesSourceDown``), the
 owner's ``GET /api/messages/status`` and the phone's Comms app. A source
@@ -33,7 +55,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from orchestrator import imessage_source, messages_store
+from orchestrator import imessage_source, light_push, messages_store
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
@@ -53,6 +75,7 @@ logger = logging.getLogger(__name__)
 
 POLL_JOB_NAME = "Poll message sources"
 REASON_LOG_INTERVAL = 600  # while down, a new reason is logged at most this often
+MESSAGE_WAKE_MIN_SECONDS = 120  # at most one messages wake per this many seconds (then one trailing)
 SEND_RESULTS = (
     "sent",
     "confirmed",
@@ -78,6 +101,8 @@ SKIP_REASONS = ("tapback", "event", "empty", "malformed", "old", "cursor_reset",
 # source → {"up": bool | None, "last_ok": epoch | 0, "error": reason | None, "down_since": epoch | 0,
 #           "logged_at": monotonic of the last state log}
 _health: Dict[str, Dict[str, Any]] = {}
+_last_message_wake = float("-inf")  # monotonic
+_message_wake_due = False  # messages came in since the last wake, inside MESSAGE_WAKE_MIN_SECONDS
 
 
 def enabled_sources() -> List[str]:
@@ -155,6 +180,7 @@ async def poll_messages() -> None:
     if not messages_store.is_ready():
         return
     run_deadline = time.monotonic() + _run_budget()
+    unread = 0
     for source in enabled_sources():
         started = time.monotonic()
         remaining = run_deadline - started
@@ -176,6 +202,42 @@ async def poll_messages() -> None:
             MESSAGES_POLL_DURATION.labels(source=source).observe(time.monotonic() - started)
         _record_ok(source)
         _count(source, result)
+        unread += result.get("unread", 0)
+    _wake_for_messages(unread)
+
+
+def _wake_for_messages(unread: int) -> None:
+    """One wake per run that raised the unread count (the app reads the count
+    itself), at most one per MESSAGE_WAKE_MIN_SECONDS, then one trailing wake
+    for what came in meanwhile; none while Jess is muted. Never raises."""
+    global _last_message_wake, _message_wake_due
+    if not (unread or _message_wake_due):
+        return
+    if _do_not_disturb():
+        _message_wake_due = False  # the app's check-in brings it; no buzz now, none later
+        return
+    now = time.monotonic()
+    if now - _last_message_wake < MESSAGE_WAKE_MIN_SECONDS:
+        _message_wake_due = True
+        return
+    _last_message_wake, _message_wake_due = now, False
+    try:
+        light_push.fire_wake("messages", jess_only=True)
+    except Exception as e:  # noqa: BLE001 — a wake must never break the poll
+        logger.warning("[MESSAGES] Light wake failed: %s", type(e).__name__)
+
+
+def _do_not_disturb() -> bool:
+    """Jess's Do Not Disturb (sleep_mode); False if it can't be read. Imported
+    here: ``shared`` loads the embedding model, which this module doesn't
+    otherwise need."""
+    try:
+        from orchestrator import shared
+
+        return bool(shared.DND_ACTIVE)
+    except Exception as e:  # noqa: BLE001 — never break the poll
+        logger.warning("[MESSAGES] Do Not Disturb unreadable: %s", type(e).__name__)
+        return False
 
 
 def _count(source: str, result: Dict[str, int]) -> None:
@@ -201,10 +263,12 @@ def _count(source: str, result: Dict[str, int]) -> None:
         logger.info("[MESSAGES] %s: first start, %d recent messages stored as read", source, result["backfill"])
     elif result.get("new") or result.get("matched") or result.get("named") or result.get("removed"):
         logger.info(
-            "[MESSAGES] %s: %d new (%d incoming), %d replies confirmed, %d threads named, %d kept out (removed)",
+            "[MESSAGES] %s: %d new (%d incoming, %d unread), %d replies confirmed, %d threads named,"
+            " %d kept out (removed)",
             source,
             result.get("new", 0),
             incoming,
+            result.get("unread", 0),
             result.get("matched", 0),
             result.get("named", 0),
             result.get("removed", 0),
@@ -286,4 +350,6 @@ def quiet_scheduler_lines() -> None:
 
 
 def reset_for_tests() -> None:
+    global _last_message_wake, _message_wake_due
     _health.clear()
+    _last_message_wake, _message_wake_due = float("-inf"), False

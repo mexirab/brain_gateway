@@ -414,9 +414,10 @@ async def status(request: Request):
 @router.get("/sync")
 async def sync(request: Request, ack: str = ""):
     """Everything the phone needs after a wake: open cards, chat replies it
-    hasn't acked, the one banner to show (null = clear it) and, for the Jess
-    app while one is open, the ring request (find my phone). ``ack`` =
-    comma-separated job ids the phone has shown since its last sync."""
+    hasn't acked, the one banner to show (null = clear it), the unread
+    messages count and, for the Jess app only (``_jess_extras``), ``dnd`` and
+    the ring request while one is open. ``ack`` = comma-separated job ids the
+    phone has shown since its last sync."""
     if err := await _paired(request):
         return err
     device_id = _device(request)
@@ -432,24 +433,33 @@ async def sync(request: Request, ack: str = ""):
         "banner": _banner(items, len(replies)),
         "messages_unread": await _messages_unread(),
     }
-    ring = await asyncio.to_thread(_ring_for, device_id)
-    if ring:
-        answer["ring"] = ring
+    answer.update(await asyncio.to_thread(_jess_extras, device_id))
     return JSONResponse(answer)
 
 
-def _ring_for(device_id: str) -> Optional[Dict[str, str]]:
-    """The open ring request, for the Jess app only (a single-purpose tool
-    can't ring). Never breaks a sync."""
+def _jess_extras(device_id: str) -> Dict[str, Any]:
+    """What only the Jess app gets in /sync: ``dnd`` (Jess is muted: Do Not
+    Disturb, i.e. sleep mode or a timed mute; the app then posts no
+    new-message notification, so a check-in never buzzes at night) and, while
+    one is open, ``ring`` (find my phone). A single-purpose tool can't ring,
+    and a leaked pairing of one learns nothing about the owner's sleep. Never
+    breaks a sync; if the device can't be read, neither is sent (the app then
+    takes ``dnd`` as off)."""
+    out: Dict[str, Any] = {}
     try:
+        from orchestrator import shared
+
         device = light_push.get_device(device_id)
         if not device or not light_ring.is_jess_device(device):
-            return None
-        return light_ring.deliver(device)
+            return out
+        out["dnd"] = bool(shared.DND_ACTIVE)
+        ring = light_ring.deliver(device)
+        if ring:
+            out["ring"] = ring
     except Exception as e:  # noqa: BLE001 — a ring must never break a sync
         LIGHT_RING_EVENTS_TOTAL.labels(event="error").inc()
         logger.warning("[LIGHT] Ring lookup failed: %s", type(e).__name__)
-        return None
+    return out
 
 
 # ---------------------------------------------------------------------------

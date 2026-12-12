@@ -725,3 +725,116 @@ class TestLateHistoryAndDeadlines:
             for _ in range(6):
                 await _poll(deadline=time.monotonic())
         assert "past the gap" in _texts()
+
+
+class TestPhoneWake:
+    """poll_messages wakes the paired Jess apps once per run that stored a message raising
+    the phone's unread count, and never for a backfill, a muted thread or the owner's own."""
+
+    @pytest.fixture
+    def wakes(self, bb_on, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            jobs_messages.light_push,
+            "fire_wake",
+            lambda reason, device_id=None, jess_only=False: calls.append((reason, device_id, jess_only)),
+        )
+        return calls
+
+    async def _run(self, fake):
+        with respx.mock(assert_all_called=False) as router:
+            fake.mount(router)
+            await jobs_messages.poll_messages()
+
+    async def test_new_messages_wake_jess_once_backfill_never(self, wakes, caplog):
+        fake = FakeBB([_msg(10), _msg(11)])
+        await self._run(fake)  # first run: history, not news
+        assert wakes == []
+        fake.messages += [_msg(12, text="one"), _msg(13, text="two")]
+        caplog.set_level(logging.INFO)
+        await self._run(fake)
+        assert wakes == [("messages", None, True)]  # one wake for the run, Jess apps only
+        assert any("2 new (2 incoming, 2 unread)" in r.getMessage() for r in caplog.records)
+        await self._run(fake)  # caught up: nothing new
+        assert len(wakes) == 1
+
+    async def test_no_wake_under_do_not_disturb(self, wakes, monkeypatch):
+        """The app doesn't buzz then anyway, and Light's push gateway sees no night-time wakes."""
+        from orchestrator import shared
+
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        monkeypatch.setattr(shared, "DND_ACTIVE", True)
+        fake.messages.append(_msg(11, text="late"))
+        await self._run(fake)
+        assert wakes == [] and store.unread_total() == 1  # stored; the 15-minute check-in brings it
+        monkeypatch.setattr(shared, "DND_ACTIVE", False)
+        fake.messages.append(_msg(12, text="morning"))
+        await self._run(fake)
+        assert wakes == [("messages", None, True)]
+
+    async def test_busy_chat_wakes_at_most_every_two_minutes_then_once_more(self, wakes):
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        fake.messages.append(_msg(11, text="one"))
+        await self._run(fake)
+        fake.messages.append(_msg(12, text="two"))
+        await self._run(fake)  # inside the floor: not now
+        await self._run(fake)  # nothing new
+        assert len(wakes) == 1
+        jobs_messages._last_message_wake -= jobs_messages.MESSAGE_WAKE_MIN_SECONDS
+        await self._run(fake)  # past it: one trailing wake for "two", nothing new needed
+        await self._run(fake)
+        assert len(wakes) == 2
+
+    async def test_pending_wake_still_goes_while_the_mac_is_down(self, wakes):
+        """What's stored is in the store: /sync reads it there, not from BlueBubbles."""
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        fake.messages.append(_msg(11, text="one"))
+        await self._run(fake)
+        fake.messages.append(_msg(12, text="two"))
+        await self._run(fake)  # inside the floor: due
+        jobs_messages._last_message_wake -= jobs_messages.MESSAGE_WAKE_MIN_SECONDS
+        with respx.mock() as router:
+            router.post(f"{BB}/api/v1/message/query").mock(side_effect=httpx.ConnectError("down"))
+            await jobs_messages.poll_messages()
+        assert jobs_messages.sources_status()["imessage"]["up"] is False
+        assert len(wakes) == 2 and jobs_messages._message_wake_due is False
+
+    async def test_muting_drops_a_pending_trailing_wake(self, wakes, monkeypatch):
+        from orchestrator import shared
+
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        fake.messages += [_msg(11, text="one"), _msg(12, text="two")]
+        await self._run(fake)
+        fake.messages.append(_msg(13, text="three"))
+        await self._run(fake)  # pending
+        monkeypatch.setattr(shared, "DND_ACTIVE", True)
+        await self._run(fake)
+        monkeypatch.setattr(shared, "DND_ACTIVE", False)
+        jobs_messages._last_message_wake -= jobs_messages.MESSAGE_WAKE_MIN_SECONDS
+        await self._run(fake)
+        assert len(wakes) == 1  # the check-in brings "three"; no buzz for it after the mute
+
+    async def test_a_failing_wake_never_breaks_the_poll(self, bb_on, monkeypatch, caplog):
+        def boom(*a, **kw):
+            raise RuntimeError("bug")
+
+        monkeypatch.setattr(jobs_messages.light_push, "fire_wake", boom)
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        fake.messages.append(_msg(11))
+        await self._run(fake)
+        assert any("Light wake failed: RuntimeError" in r.getMessage() for r in caplog.records)
+        assert jobs_messages.sources_status()["imessage"]["up"] is True
+
+    async def test_muted_thread_and_own_messages_never_wake(self, wakes):
+        fake = FakeBB([_msg(10)])
+        await self._run(fake)
+        store.set_muted(store.thread_id("imessage", DM), True)
+        fake.messages += [_msg(11, text="muted chatter"), _msg(12, chat=GROUP, style=43, from_me=True)]
+        await self._run(fake)
+        assert store.unread_total() == 0
+        assert wakes == []

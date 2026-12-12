@@ -486,6 +486,7 @@ async def _first_run(client: httpx.AsyncClient, read_before: Optional[float] = N
         "fetched": len(rows),
         "new": 0,
         "incoming": 0,
+        "unread": 0,  # history, not news: no wake (jobs_messages)
         "matched": 0,
         "removed": result.get("removed", 0),
         "revived": result.get("revived", 0),
@@ -514,6 +515,7 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
         "fetched": 0,
         "new": 0,
         "incoming": 0,
+        "unread": 0,
         "matched": 0,
         "confirmed": 0,
         "old": 0,
@@ -537,7 +539,7 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
             if rows:
                 result = await _store(client, rows, history_before)
                 out["fetched"] += len(rows)
-                for k in ("new", "incoming", "matched", "confirmed", "old", "removed", "revived"):
+                for k in ("new", "incoming", "unread", "matched", "confirmed", "old", "removed", "revived"):
                     out[k] = out.get(k, 0) + result.get(k, 0)
                 lo = max(lo, _max_rowid(rows) or lo)
                 size, recheck = PAGE, False

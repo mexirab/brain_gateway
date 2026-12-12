@@ -23,12 +23,14 @@ sync, or at once when Jess is opened), schedules an SDK alert, says so
 - **The phone sounds for SOUND_MINUTES** after it confirms, then stays on its
   alert screen until FOUND IT. A request it already has can't be recalled:
   ``stop`` only keeps it from a phone that hasn't checked in yet.
-- **Only the Jess app gets it.** Each single-purpose Light tool pairs as its own
-  device named ``<model> - <Tool>`` (jess-light ``Registration.name``); the Jess
-  app's name has no tool part. Only those devices get the request in ``/sync``,
-  and only their last check-in feeds the estimate. A routing convention, not a
-  control: the name is the phone's own, and every approved device is the
-  owner's.
+- **Only the Jess app gets it** (``light_push.is_jess_app``). Each Light app
+  pairs as its own device: a pairing stored with a tool is the Jess app only if
+  that tool is ``jess``; one from before the tool field (tool '') is judged by
+  its name, ``<model> - <Tool>`` for a single-purpose tool (jess-light
+  ``Registration.name``), no tool part for Jess. Only those devices get the
+  request in ``/sync``, and only their last check-in feeds the estimate. A
+  routing convention, not a control: an old pairing's name is the phone's own,
+  and every approved device is the owner's.
 - **The estimate is rough:** the app checks in every POLL_MINUTES, LightOS can
   stretch that while the phone is idle, and a phone that is off or has no
   signal never does.
@@ -57,7 +59,6 @@ RING_MINUTES = 180
 POLL_MINUTES = 15  # the Jess app's LightWork sync (LightOS minimum)
 SOUND_MINUTES = 2  # the Jess app's RingScreen stops the sound after this
 _ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
-_TOOL_NAME_RE = re.compile(r" - \w+\Z")
 _lock = threading.Lock()
 
 
@@ -66,8 +67,8 @@ def valid_id(value: Any) -> bool:
 
 
 def is_jess_device(device: Dict[str, Any]) -> bool:
-    """The Jess app itself, not a single-purpose tool (``<model> - Shopping``)."""
-    return not _TOOL_NAME_RE.search(str(device.get("name") or ""))
+    """The Jess app itself, not a single-purpose tool (``light_push.is_jess_app``)."""
+    return light_push.is_jess_app(device)
 
 
 def _now() -> datetime:
@@ -156,7 +157,7 @@ def has_phone() -> bool:
         return True
     LIGHT_RING_EVENTS_TOTAL.labels(event="no_phone").inc()
     approved = sum(1 for d in light_push.list_devices() if d.get("approved"))
-    # log-safe: a count; approved > 0 means is_jess_device read every name as a tool
+    # log-safe: a count; approved > 0 means no approved pairing is the Jess app (is_jess_device)
     logger.info("[LIGHT] Ring refused: no approved Jess app (%d approved devices)", approved)
     return False
 

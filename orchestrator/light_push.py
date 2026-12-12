@@ -17,8 +17,13 @@ push gateway drops payloads (they arrive as ``{}``) and has refused POSTs that
 carry a Content-Type (light-sdk issue #243). So a wake is an empty POST with
 no Content-Type, and all content travels over the authenticated /light/v1 API
 — nothing about a reminder or a reply passes through Light's servers. Wakes
-fire for every new inbox card (``inbox.notify``) and for a chat reply that
-missed its request (``light_chat``, that phone only).
+fire for every new inbox card (``inbox.notify``), for a chat reply that
+missed its request (``light_chat`` / ``light_voice``, that phone only) and for
+new messages that raise the unread count (``jobs_messages``, Jess apps only:
+``is_jess_app``; for those, only the wake's time reaches Light: when messages
+arrive, never what, from whom or how many). ``bgw_light_push_total`` counts
+each by ``reason`` (``WAKE_REASONS``; anything else is ``other``). The
+debounce below is per phone, shared by every reason.
 
 Safety:
 - The endpoint is a client-supplied URL the server POSTs to, so it goes
@@ -48,7 +53,13 @@ from urllib.parse import urlsplit
 import httpx
 
 from orchestrator.config import settings
-from orchestrator.metrics import LIGHT_DEVICES, LIGHT_DEVICES_APPROVED, LIGHT_LAST_SEEN, LIGHT_PUSH_TOTAL
+from orchestrator.metrics import (
+    LIGHT_DEVICES,
+    LIGHT_DEVICES_APPROVED,
+    LIGHT_LAST_SEEN,
+    LIGHT_PUSH_REASONS,
+    LIGHT_PUSH_TOTAL,
+)
 from orchestrator.state_store import get_db
 
 logger = logging.getLogger(__name__)
@@ -80,6 +91,12 @@ LOCKED_TOOLS = frozenset({"budget", "comms"})
 # pairing can re-register at the per-phone rate limit).
 _MISMATCH_LOG_EVERY_S = 600
 _mismatch_logged: Dict[str, float] = {}
+
+# Why a wake was sent: bgw_light_push_total's reason label (pre-created in metrics.py).
+WAKE_REASONS = frozenset(LIGHT_PUSH_REASONS)
+# A device name ending in " - <Tool>": a single-purpose tool's pairing (Shopping, Pantry, …).
+# Only tells apart pairings made before the tool field (tool ''): the Jess app's name has none.
+_TOOL_NAME_RE = re.compile(r" - \w+\Z")
 
 _last_sent: Dict[str, float] = {}
 _trailing: set[str] = set()
@@ -316,6 +333,15 @@ def approved_tool(device_id: str) -> str:
     return (row["tool"] or "") if row else ""
 
 
+def is_jess_app(device: Dict[str, Any]) -> bool:
+    """The Jess app itself, not a single-purpose tool: registered as ``jess``, or
+    (paired before the tool field, Jess ≤ 1.4) a name without a `` - <Tool>`` suffix."""
+    tool = device.get("tool") or ""
+    if tool:
+        return tool == "jess"
+    return not _TOOL_NAME_RE.search(str(device.get("name") or ""))
+
+
 def device_tool(device_id: str) -> str:
     """The app this pairing was registered as ("" = unknown / older app / no such device)."""
     with get_db() as conn:
@@ -385,9 +411,9 @@ def list_devices() -> List[Dict[str, Any]]:
     return out
 
 
-def _push_devices(device_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def _push_devices(device_id: Optional[str] = None, jess_only: bool = False) -> List[Dict[str, Any]]:
     sql = (
-        "SELECT id, push_endpoint FROM light_devices"
+        "SELECT id, push_endpoint, name, tool FROM light_devices"
         " WHERE approved = 1 AND push_state = 'ok' AND push_endpoint IS NOT NULL"
     )
     params: tuple = ()
@@ -396,7 +422,8 @@ def _push_devices(device_id: Optional[str] = None) -> List[Dict[str, Any]]:
         params = (device_id,)
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [dict(r) for r in rows]
+    devices = [dict(r) for r in rows]
+    return [d for d in devices if is_jess_app(d)] if jess_only else devices
 
 
 def has_reachable_device() -> bool:
@@ -507,13 +534,17 @@ async def _post_wake(endpoint: str) -> str:
     return "http_4xx" if r.status_code < 500 else "http_5xx"
 
 
-async def _wake_device(device: Dict[str, Any]) -> None:
+def _reason_label(reason: str) -> str:
+    return reason if reason in WAKE_REASONS else "other"
+
+
+async def _wake_device(device: Dict[str, Any], reason: str) -> None:
     device_id, endpoint = device["id"], device["push_endpoint"]
     interval = settings.light_push_min_interval_seconds
     wait = _last_sent.get(device_id, -1e9) + interval - time.monotonic()
     if wait > 0:
         if device_id in _trailing:
-            LIGHT_PUSH_TOTAL.labels(result="debounced").inc()
+            LIGHT_PUSH_TOTAL.labels(reason=reason, result="debounced").inc()
             return
         # One trailing wake per window, so the last card of a burst isn't lost.
         _trailing.add(device_id)
@@ -523,7 +554,7 @@ async def _wake_device(device: Dict[str, Any]) -> None:
             # wake whatever endpoint it has now, never the one captured earlier.
             current = await asyncio.to_thread(get_device, device_id)
             if not current or not current["approved"] or current["push_state"] != "ok":
-                LIGHT_PUSH_TOTAL.labels(result="stale").inc()
+                LIGHT_PUSH_TOTAL.labels(reason=reason, result="stale").inc()
                 return
             endpoint = current["push_endpoint"]
             _last_sent[device_id] = time.monotonic()
@@ -531,48 +562,49 @@ async def _wake_device(device: Dict[str, Any]) -> None:
             _trailing.discard(device_id)
     _last_sent[device_id] = time.monotonic()
     result = await _post_wake(endpoint)
-    LIGHT_PUSH_TOTAL.labels(result=result).inc()
+    LIGHT_PUSH_TOTAL.labels(reason=reason, result=result).inc()
     try:
         await asyncio.to_thread(_set_push_result, device_id, endpoint, result)
     except Exception as e:  # noqa: BLE001
         logger.warning("[LIGHT] Push bookkeeping failed: %s", type(e).__name__)
     if result != "ok":
         # log-safe: random device id prefix and the allow-list entry, not user content
-        logger.warning("[LIGHT] Wake for %s: %s (%s)", device_id[:8], result, _push_label(endpoint))
+        logger.warning("[LIGHT] Wake for %s (%s): %s (%s)", device_id[:8], reason, result, _push_label(endpoint))
 
 
-async def wake_all(reason: str, device_id: Optional[str] = None) -> int:
-    """Wake every approved phone with a push endpoint (or just ``device_id``).
-    Returns how many were tried."""
+async def wake_all(reason: str, device_id: Optional[str] = None, jess_only: bool = False) -> int:
+    """Wake every approved phone with a push endpoint (or just ``device_id``;
+    ``jess_only``: only Jess apps, ``is_jess_app``). Returns how many were tried."""
     if not settings.light_enabled:
         return 0
+    label = _reason_label(reason)
     try:
-        devices = await asyncio.to_thread(_push_devices, device_id)
+        devices = await asyncio.to_thread(_push_devices, device_id, jess_only)
     except Exception as e:  # noqa: BLE001
         logger.warning("[LIGHT] Device lookup failed: %s", type(e).__name__)
         return 0
     if not devices:
-        LIGHT_PUSH_TOTAL.labels(result="no_devices").inc()
+        LIGHT_PUSH_TOTAL.labels(reason=label, result="no_devices").inc()
         return 0
-    logger.debug("[LIGHT] Waking %d device(s) for %s", len(devices), reason)
-    results = await asyncio.gather(*(_wake_device(d) for d in devices), return_exceptions=True)
+    logger.debug("[LIGHT] Waking %d device(s) for %s", len(devices), label)
+    results = await asyncio.gather(*(_wake_device(d, label) for d in devices), return_exceptions=True)
     for r in results:
         if isinstance(r, BaseException):
-            LIGHT_PUSH_TOTAL.labels(result="error").inc()
-            logger.warning("[LIGHT] Wake task failed: %s", type(r).__name__)
+            LIGHT_PUSH_TOTAL.labels(reason=label, result="error").inc()
+            logger.warning("[LIGHT] Wake task failed (%s): %s", label, type(r).__name__)
     return len(devices)
 
 
-def fire_wake(reason: str, device_id: Optional[str] = None) -> None:
+def fire_wake(reason: str, device_id: Optional[str] = None, jess_only: bool = False) -> None:
     """Fire-and-forget ``wake_all`` (call on the event loop). Never raises."""
     if not settings.light_enabled:
         return
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        logger.debug("[LIGHT] No running loop for a %s wake", reason)
+        logger.debug("[LIGHT] No running loop for a %s wake", _reason_label(reason))
         return
-    task = asyncio.create_task(wake_all(reason, device_id))
+    task = asyncio.create_task(wake_all(reason, device_id, jess_only))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
 
