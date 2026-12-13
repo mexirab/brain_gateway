@@ -87,7 +87,7 @@ Matching ignores case (a macOS checkout folds `.Claude/` into `.claude/`).
 
    Check: `findmnt /srv/jess-coder` shows `nosuid,nodev` (`jess-coder` refuses to run without them).
 
-2. **Firewall backstop.** Nothing to add: the container firewall (`jess-docker-input`, PR #176, installed on Jupiter in observe mode) puts every `br-+` bridge, `br-jesscoder` included, through its INPUT allow-list once it enforces. coder-net needs no allow line, because boxes must reach nothing on the host. Until it enforces, the isolated gateway mode is the control (the self-test proves it).
+2. **Firewall backstop.** Nothing to add: the container firewall (`jess-docker-input`, PR #176, enforce on Jupiter since 2026-12-13) puts every `br-+` bridge, `br-jesscoder` included, through its INPUT allow-list. coder-net needs no allow line, because boxes must reach nothing on the host. The isolated gateway mode stays the first control (the self-test proves it).
 
 3. **Turn the gate on.** Add `CODER_ENABLED=true` to Jupiter's `.env`, then recreate the orchestrator:
 

@@ -1895,7 +1895,7 @@ groups:
           severity: warning
         annotations:
           summary: "Jupiter's container firewall watcher (jess-docker-input) last reported {{ $value | humanizeDuration }} ago"
-          description: "jess-docker-input.service rewrites jess_docker_input.prom every 60 s. Stale = the service stopped (containers reach every Jupiter host port again) or the watcher hung (chains frozen as they were). `systemctl status jess-docker-input`, `journalctl -u jess-docker-input -n 30`; fix with `sudo systemctl restart jess-docker-input`, then `sudo jess-docker-input status` lists both chains. Rolled back on purpose? `sudo rm /home/labadmin/node_exporter/textfile_collector/jess_docker_input.prom` clears this."
+          description: "jess-docker-input.service rewrites jess_docker_input.prom every 60 s. Stale = the service stopped (containers reach every Jupiter host port again, and the Signal / WhatsApp bridges the LAN) or the watcher hung (chains frozen as they were). `systemctl status jess-docker-input`, `journalctl -u jess-docker-input -n 30`; fix with `sudo systemctl restart jess-docker-input`, then `sudo jess-docker-input status` lists the chains. Rolled back on purpose? `sudo rm /home/labadmin/node_exporter/textfile_collector/jess_docker_input.prom` clears this."
 
       # The chains are left as they were on a failed sync, so a network recreated since
       # then has no allow rule. networks_missing only matters in enforce mode (observe
@@ -1910,20 +1910,34 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Jupiter's container firewall can't apply its rules, misses an allow-listed network, or can't see a bridge"
-          description: "One of: the last sync failed (bad /etc/jess-docker-input.conf, dockerd unreachable, iptables failed); in enforce mode an allow-listed network no longer exists (its containers' host traffic, e.g. orchestrator -> Home Assistant, is rejected); or a Docker bridge network is outside the jumps (bridge name not br-*/docker0, or IPv6 enabled). `journalctl -u jess-docker-input -n 30` names the cause; `sudo jess-docker-input render` shows what it would load; `docker network ls` for the real names. Fix the conf, then `sudo systemctl reload jess-docker-input` (the reload fails loudly on a bad config)."
+          summary: "Jupiter's container firewall can't apply its rules, misses a network it names, or can't see a bridge"
+          description: "One of: the last sync failed (bad /etc/jess-docker-input.conf, dockerd unreachable, iptables failed); in enforce mode a network the conf names no longer exists (allow-listed: its containers' host traffic, e.g. orchestrator -> Home Assistant, is rejected; isolated: harmless while it's gone, and a recreated one gets its rules within about a second of Docker's create event); or a Docker bridge network is outside the jumps (bridge name not br-*/docker0, or IPv6 enabled). `journalctl -u jess-docker-input -n 30` names the cause; `sudo jess-docker-input render` shows what it would load; `docker network ls` for the real names. Fix the conf, then `sudo systemctl reload jess-docker-input` (the reload fails loudly on a bad config)."
 
       # min_over_time keeps packets counted in observe mode just before a switch to
       # enforce from firing this. Expected once after a probe_host_ports.py run.
       - alert: ContainerFirewallRejecting
         expr: >-
-          sum by (instance, family) (increase(jess_docker_input_unmatched_packets_total[15m])) > 0
+          sum by (instance, family) (increase(jess_docker_input_unmatched_packets_total{family!="ipv4-fwd"}[15m])) > 0
           and on(instance) min_over_time(jess_docker_input_enforcing[15m]) == 1
         labels:
           severity: info
         annotations:
           summary: "Jupiter's container firewall blocked {{ $value | humanize }} {{ $labels.family }} packet(s) from containers to host ports in 15 min"
           description: "In enforce mode JESS-DOCKER-IN(6) blocked traffic from a container to a Jupiter host port. Either a container is poking at host services (SSH, SMB, ...) or a legitimate path is missing from the allow-list (then something is broken). `sudo jess-docker-input summary --hours 1` lists network, address and port; `docker network inspect <network>` shows its containers. Legitimate: add an `allow` line to /etc/jess-docker-input.conf and the repo copy, then `sudo systemctl reload jess-docker-input`."
+
+      # JESS-DOCKER-FWD counted traffic from an isolated network (signal-net,
+      # whatsapp-net) to a private address: the LAN or the tailnet. Neither bridge
+      # ever needs it, so outside the runbook's own probe this is the sign of a
+      # compromised bridge. Any mode (in observe the packets went through). Its own
+      # alert, not a ContainerFirewallRejecting family: the steps differ.
+      - alert: MessageBridgeReachedLAN
+        expr: sum by (instance) (increase(jess_docker_input_unmatched_packets_total{family="ipv4-fwd"}[15m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A message bridge (Signal or WhatsApp) tried to reach the LAN or tailnet: {{ $value | humanize }} packet(s) in 15 min"
+          description: "JESS-DOCKER-FWD rejected (enforce) or saw (observe) traffic from gateway_nerves_signal-net or gateway_nerves_whatsapp-net to a private address. Expected once after the probe in monitoring/README.md → Isolating the message bridges; otherwise neither bridge ever needs the LAN. `sudo jess-docker-input summary --hours 1` names the network, address and port. Contain: `docker compose stop signal-api` or `whatsapp-api`, unlink it on the iPhone (Signal → Linked devices → \"Jess on Jupiter\"; WhatsApp → Linked devices → the GOWA device), and check the image digest against docker-compose.yml. `docker logs <container>` on Jupiter shows what it did (it holds phone numbers: never paste it anywhere)."
 
       # Nudge so the rollout doesn't stall in observe mode (the plan is about a day of
       # observe logs with monitoring healthy). Drop this rule once enforce is on for good.
