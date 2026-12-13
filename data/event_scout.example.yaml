@@ -1,0 +1,123 @@
+# After 5 scout settings (orchestrator/event_scout.py, docs/EVENT_SCOUT.md).
+#
+# Copy to data/app/event_scout.yaml (the container reads /app/data/event_scout.yaml,
+# EVENT_SCOUT_CONFIG_PATH) and edit there: that copy is yours, not in git, and is
+# in the nightly state backup. Changes apply at the next run, no restart needed.
+#
+# Every source is a PUBLIC page the scout reads once a week (and when you ask Jess
+# to look again). Only list pages whose terms and robots.txt allow it. The URLs
+# below are placeholders: replace them with pages for your city.
+
+# When events may START. Weeknights = Mon-Fri, weekends = Sat-Sun. "off" skips one.
+weeknights: "17:00-21:00"
+weekends: "10:00-21:30"
+
+max_per_week: 6   # new picks per week on the After 5 calendar
+max_per_day: 1    # one plan per evening is plenty
+
+# Words or phrases that raise an event's rank (matched as whole words in the
+# title, venue and description; a title match counts double). Weight 1-5.
+interests:
+  museum: 3
+  exhibit: 2
+  concert: 2
+  orchestra: 2
+  theater: 2
+  theatre: 2
+  comedy: 2
+  live music: 2
+  trivia: 2
+  board games: 2
+  lecture: 2
+  workshop: 2
+  class: 1
+  dance: 1
+  run club: 2
+  hike: 1
+  volunteer: 1
+
+# Skip anything matching these (whole words or phrases, also in descriptions).
+avoid:
+  - kids
+  - children
+  - toddler
+  - online
+  - virtual
+  - webinar
+  - livestream
+
+sources:
+  # kind: ics — an iCal feed. Many venue, library, park and university calendars
+  # have one (WordPress "The Events Calendar": <site>/events/?ical=1 or
+  # /calendar/?ical=1; Meetup groups: https://www.meetup.com/<group>/events/ical/).
+  # boost 0 = only events that match an interest word count (good for big feeds).
+  - name: City events calendar
+    kind: ics
+    url: https://events.example.com/calendar/?ical=1
+    category: city
+    boost: 0
+
+  # A university calendar on LiveWhale: the category in the URL narrows the
+  # feed, and categories keeps only events tagged with all of these.
+  - name: University lectures
+    kind: ics
+    url: https://events.example.edu/live/ical/events/category/Lectures%20and%20Conferences
+    categories: ["Open to the Public"]
+    category: talks
+    boost: 2
+    max_picks: 1
+
+  # kind: jsonld — a listing page with schema.org Event data (many ticketing and
+  # social-dinner sites, Meetup's city pages).
+  - name: Social dinners
+    kind: jsonld
+    url: https://dinners.example.com/your-city/
+    category: social
+    boost: 2
+    max_picks: 1
+
+  # kind: eventbrite — an Eventbrite search page (its JSON-LD has no times, so
+  # the scout reads the page's embedded search data). organizers keeps only
+  # those organizer ids (the number in the organizer's Eventbrite URL).
+  - name: Talks in bars
+    kind: eventbrite
+    url: https://www.eventbrite.com/d/xx--your-city/your-keyword/
+    organizers: ["000000000000"]
+    category: talks
+    boost: 2
+    max_picks: 1
+
+  # kind: cards — a page of event cards sharing one CSS class (card_class).
+  # Either data-title / data-start-date / data-end-date / data-venue attributes
+  # (an orchestra's concerts page: dates only, so they go under "Playing this
+  # week"), or a heading plus a "Wednesday, Dec 23 - 7 pm" line.
+  - name: Orchestra
+    kind: cards
+    url: https://orchestra.example.org/concerts/
+    card_class: performance-card
+    category: shows
+    boost: 2
+
+  # kind: shopify — a Shopify ticket store selling one product per event, the
+  # date in the title ("Trivia Night, January 9th") and the time in the ticket
+  # option ("General (7-9PM)"). variant_match keeps only ticket options whose
+  # name holds all these words (whole words).
+  # - name: Ticketed socials
+  #   kind: shopify
+  #   url: https://store.example.com/collections/your-city
+  #   variant_match: ""
+  #   category: social
+  #   boost: 2
+  #   max_picks: 1
+
+  # kind: weekly — a standing thing with no feed.
+  # - name: Board game night
+  #   kind: weekly
+  #   weekday: thu
+  #   time: "19:00"
+  #   minutes: 180
+  #   title: Board game night at the café
+  #   venue: Some Café, 123 Main St
+  #   url: https://example.com/
+  #   note: Free; just show up.
+  #   category: games

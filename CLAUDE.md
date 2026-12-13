@@ -110,6 +110,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | query_budget | Budget history from the synced Actual dataset or old imports; `analyze` mode for synthesis. **[advanced]** |
 | helios_power | Wake, sleep or check the Helios GPU box via its HA smart plug. Hidden unless `HELIOS_WAKE_ENABLED`. |
 | find_phone | Rings the Light Phone at its next check-in (≤ ~15 min; no location), or reports / cancels that. Hidden unless the Light bridge serves. |
+| event_scout | After 5 scout: list / keep / skip the week's suggested events, or look again. Hidden unless `EVENT_SCOUT_ENABLED`. |
 | make_media | Picture or 1-5 s video from fixed ComfyUI graphs; arrives later as a chat inbox card. A picture from a photo: no people (brain check, fails closed). Hidden unless `COMFYUI_ENABLED`. |
 | make_music | Song on ACE-Step from lyrics Jess writes; arrives later as a chat inbox card. Hidden unless `MUSIC_ENABLED`. |
 
@@ -244,6 +245,7 @@ This is a **load-on-demand router**. Read the specific doc when the task touches
 | `docs/MESSAGES.md` | Light Phone messages (the Comms app): BlueBubbles, Signal and WhatsApp setup (ban risk), the store (encryption, retention), replies, what breaks |
 | `docs/SPREADSHEETS.md` | Self-hosted Grist on Jupiter: security model (forwarded-header trust, isolated networks), deploy order, least-privilege Jess user, rollback, known limits |
 | `docs/CALENDAR.md` | Self-hosted Radicale CalDAV on Jupiter: layout, network exposure, users/rights, client setup, backup/restore, monitoring |
+| `docs/EVENT_SCOUT.md` | After 5 scout: weekly things-to-do digest, its calendar, sources, settings |
 | `docs/HA.md` | Home Assistant on Jupiter: run/upgrade, the `homeassistant/` compose, backup/restore, Saturn failover, migration history |
 | `docs/CODER.md` | The coder box (`jess-coder`, sandboxed Qwen Code → patches): threat model, refused paths, setup, usage, self-test, monitoring, Qwen Code upgrades, lab testing |
 | `docs/BACKUP.md` | orchestrator state backup (`scripts/backup_state.py`), what's backed up, restore, off-box to Saturn |
@@ -358,7 +360,7 @@ ADHD-informed feature specs live in `jess-features/`. Each file is a self-contai
 
 ### Features
 
-- **Calendar (Radicale + `calendar_sources.py`):** every calendar read/write goes through `calendar_sources.py`, which merges Radicale CalDAV (own `radicale/` compose project, loopback-only; its logs stay out of Loki), the work Exchange push and Google (while `CALENDAR_GOOGLE_ENABLED`). Jess writes CalDAV (Google only if CalDAV is off), never Exchange. The Exchange push must carry `"source": "exchange"`; without it it's the ignored legacy push. A failed source is reported, never read as a clear day. Detail + runbook: `docs/CALENDAR.md`.
+- **Calendar (Radicale + `calendar_sources.py`):** every calendar read/write goes through `calendar_sources.py`, which merges Radicale CalDAV (own `radicale/` compose project, loopback-only; its logs stay out of Loki), the work Exchange push and Google (while `CALENDAR_GOOGLE_ENABLED`). Jess writes CalDAV (Google only if CalDAV is off), never Exchange. The Exchange push must carry `"source": "exchange"`; without it it's the ignored legacy push. A failed source is reported, never read as a clear day. `EVENT_SCOUT_CALENDAR`, when set, is hidden from every read/write (`docs/EVENT_SCOUT.md`). Detail + runbook: `docs/CALENDAR.md`.
 - **Evening shutdown ritual:** `jobs_calendar.evening_briefing()` (`EVENING_BRIEFING_*`) parks one unfinished thing in `app_state`; `morning_briefing` clears it only after a successful, non-suppressed announce. Daily jobs stamp heartbeats via `job_heartbeat.py`, so `*Stale` alerts survive restarts. Detail: `jess-features/F-006-routine-scaffolding.md` → Evening shutdown ritual.
 - **Sleep wind-down (`jobs_winddown.py`):** non-`scene.*` entries in `WIND_DOWN_SCENE` are dropped (a `.env` typo must not nightly-turn_on an arbitrary domain); both rungs skip under DND. `sleep_mode("on")` stamps `sleep_started_at` only for goodnight-intent mutes (indefinite, 20:00–05:00), so "mute, guests over" never softens the next morning. Detail: `jess-features/F-006-routine-scaffolding.md` → Sleep wind-down ladder.
 - **Routines + selfcare bridge (F-006):** `selfcare_log` advances a matching routine step, and a step marked `done` logs the matching selfcare action. That reverse bridge fires only on `done`, never on `skip` or an auto-end `stop` (skipped meds must not count as taken), and neither direction may block the primary write. A step's `ha_action` is skipped under DND; a non-skippable step (or any step with `ROUTINE_AUTO_SKIP` off) nudged past `ROUTINE_NUDGE_MAX` force-ends the routine. Detail: `jess-features/F-006-routine-scaffolding.md`.

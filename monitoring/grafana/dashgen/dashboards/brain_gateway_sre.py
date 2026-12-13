@@ -31,6 +31,7 @@ from ..panels import (
     LATENCY_THRESHOLDS_S,
     VOICE_LATENCY_THRESHOLDS_S,
     VOICE_TTS_THRESHOLDS_S,
+    bargauge,
     gauge,
     logs,
     piechart,
@@ -1235,6 +1236,34 @@ def build() -> dict:
         ),
     ]
     row, y = grid_row(calsrc_row_2, y, heights=[8, 8, 8, 8])
+    panels.extend(row)
+
+    # After 5 scout (event_scout.py): weekly digest of things to do after work,
+    # written to its own CalDAV calendar. Alert: EventScoutStale. docs/EVENT_SCOUT.md.
+    calsrc_row_3 = [
+        stat(
+            "After 5 scout last run",
+            "(time() - bgw_event_scout_last_run_timestamp_seconds) and bgw_event_scout_last_run_timestamp_seconds > 0",
+            unit="s",
+            thresholds=[(None, "green"), (648000, "orange"), (691200, "red")],
+            description="Age of the weekly After 5 digest job's last run (orange 7.5 d, red 8 d = EventScoutStale). "
+            "No data = EVENT_SCOUT_ENABLED is off.",
+        ),
+        # Weekly counts: instant bar gauges, not 7-day timeseries redrawn every refresh.
+        bargauge(
+            "After 5 scout runs by outcome (7d)",
+            "sum by (trigger, outcome) (increase(bgw_event_scout_runs_total[7d])) > 0",
+        ),
+        bargauge(
+            "After 5 source reads by result (7d)",
+            "sum by (kind, result) (increase(bgw_event_scout_source_fetch_total[7d])) > 0",
+        ),
+        bargauge(
+            "After 5 chat actions (7d)",
+            "sum by (action, result) (increase(bgw_event_scout_actions_total[7d])) > 0",
+        ),
+    ]
+    row, y = grid_row(calsrc_row_3, y, heights=[8, 8, 8, 8])
     panels.extend(row)
 
     # -------------------------------------------------------- Calendar + Gmail + Email→Cal

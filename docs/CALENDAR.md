@@ -142,6 +142,11 @@ which merges three sources into one list:
 - **Duplicates collapse.** Same title + start time = one event, preferring
   personal over work over Google, which matters while Google and Radicale both
   hold your history.
+- **The After 5 scout's calendar is invisible to Jess**: the calendar
+  `EVENT_SCOUT_CALENDAR` names (unset by default) holds suggestions, so it's
+  left out of every read (briefings, countdowns, busy time, the dashboard) and
+  is never a write target, with the scout on or off. Only `event_scout.py`
+  reaches it, through `find_calendar`. Detail: `docs/EVENT_SCOUT.md`.
 - **New events go to `CALDAV_DEFAULT_CALENDAR`** (an id or display name). If it's
   unset, they go to the first calendar alphabetically. If the configured name
   doesn't exist, Jess refuses rather than guessing. Email→calendar

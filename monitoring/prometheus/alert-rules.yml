@@ -1083,6 +1083,19 @@ groups:
         annotations:
           summary: "Evening briefing has not fired in over a day"
           description: "Last evening ritual was {{ $value | humanizeDuration }} ago - should run daily; orchestrator/scheduler may be down."
+      - alert: EventScoutStale
+        # After 5 scout (event_scout.py): the weekly digest job hasn't fired in
+        # 8 days. The gauge is seeded from the persisted last run at startup
+        # (job_heartbeat) and is 0 only before the first ever run, or when
+        # EVENT_SCOUT_ENABLED is off (its stamp is forgotten). Quiet: a missed
+        # week of suggestions is a comfort loss, not an outage.
+        expr: time() - bgw_event_scout_last_run_timestamp_seconds > 691200 and bgw_event_scout_last_run_timestamp_seconds > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "After 5 scout has not run in over a week"
+          description: "The weekly After 5 digest last fired {{ $value | humanizeDuration }} ago; orchestrator/scheduler may be down or EVENT_SCOUT_DAY/TIME changed."
       - alert: BudgetSyncFailing
         # Counter-based, not the last-success gauge: the gauge is 0 until the
         # first success after each restart, so a "gauge > 0" guard would never

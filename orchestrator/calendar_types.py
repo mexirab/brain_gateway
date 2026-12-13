@@ -39,6 +39,9 @@ class CalendarEvent:
     calendar_name: str = "primary"
     all_day: bool = False
     source: str = SOURCE_GOOGLE
+    # The event's web page (iCalendar URL property), http(s) only. Read from
+    # CalDAV and event feeds; only the After 5 scout uses it today.
+    url: str = ""
 
 
 @dataclass

@@ -383,6 +383,7 @@ _MESSAGE_BODY = {
     "media_failed": "A picture or video didn't work",
     "music_failed": "A song didn't work",
     "light_pairing": "A new Light Phone wants to pair",
+    "event_scout": "Your After 5 ideas for the week",
 }
 
 

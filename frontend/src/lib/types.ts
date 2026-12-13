@@ -593,7 +593,7 @@ export interface InboxItem {
   kind: InboxKind;
   /** reminder id, the selfcare kind (medication | meal | water | movement),
    *  the message kind (morning_briefing | evening_briefing | missed_recap | self_audit | media_failed
-   *  | music_failed), the media id (GET /api/media/{id}) or the music id (GET /api/music/{id}). */
+   *  | music_failed | light_pairing | event_scout), the media id (GET /api/media/{id}) or the music id (GET /api/music/{id}). */
   ref: string;
   text: string;
   created_at: string;

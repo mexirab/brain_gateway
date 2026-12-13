@@ -271,6 +271,18 @@ Read by `orchestrator/calendar_sources.py`, which merges CalDAV (Radicale), the 
 
 `config.py` `validate_caldav_config` disables CalDAV (logs an error, never raises) when only some of URL/username/password are set or the URL isn't http(s). Nothing set = simply not configured, no log.
 
+## After 5 scout (`event_scout` tool)
+
+Read by `orchestrator/event_scout.py`: a weekly digest of things to do after work, written to its own CalDAV calendar. Detail: `docs/EVENT_SCOUT.md`. Needs CalDAV. `.env` changes need `docker compose up -d --force-recreate orchestrator`; the settings file is read at every run.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `EVENT_SCOUT_ENABLED` | `false` | Schedules the weekly digest and shows the `event_scout` tool. A typo reads as off (ERROR line). |
+| `EVENT_SCOUT_CALENDAR` | (empty) | The scout's calendar (id or display name), created once by the owner; required to enable the scout. While set (scout on or off) it's left out of every other calendar read and write. Same as `CALDAV_DEFAULT_CALENDAR` → the scout stays off. Quote it in `.env` (`"After 5"`): `.env` is also bash-sourced. |
+| `EVENT_SCOUT_CONFIG_PATH` | `/app/data/event_scout.yaml` | Sources, interests, avoid words, time windows (example: `data/event_scout.example.yaml`). Host: `data/app/event_scout.yaml`, not in git. |
+| `EVENT_SCOUT_DAY` / `EVENT_SCOUT_TIME` | `sun` / `17:00` | When the weekly digest runs (local). Bad values fall back to the defaults with an ERROR line. A slot missed while the orchestrator was down (within 12 h) runs about 2 min after startup. |
+| `EVENT_SCOUT_SPEAK` | `true` | Also say a short version on the speakers (`_announce_voice` holds it back in sleep and vacation mode). |
+
 ## Weather (morning briefing)
 
 Morning briefing includes weather forecast from the National Weather Service API. Home address is geocoded via Nominatim (free, no API key). Override with env vars:

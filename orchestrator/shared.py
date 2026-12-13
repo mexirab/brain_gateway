@@ -382,6 +382,14 @@ CALDAV_DEFAULT_CALENDAR = settings.caldav_default_calendar
 CALENDAR_GOOGLE_ENABLED = settings.calendar_google_enabled
 CALENDAR_WEB_URL = settings.calendar_web_url
 
+# After 5 scout (event_scout.py)
+EVENT_SCOUT_ENABLED = settings.event_scout_enabled
+EVENT_SCOUT_CALENDAR = settings.event_scout_calendar
+EVENT_SCOUT_CONFIG_PATH = settings.event_scout_config_path
+EVENT_SCOUT_DAY = settings.event_scout_day
+EVENT_SCOUT_TIME = settings.event_scout_time
+EVENT_SCOUT_SPEAK = settings.event_scout_speak
+
 # Cached events from last phone sync (list of dicts)
 # Persisted to disk so they survive orchestrator restarts
 _phone_calendar_events: list = []

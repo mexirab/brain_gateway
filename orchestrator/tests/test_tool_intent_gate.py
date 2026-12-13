@@ -144,6 +144,14 @@ REQUESTS = [
     ("modify_workout", "push up my workout to 4pm"),
     ("log_set", "squats 3x10"),
     ("find_phone", "ring my phone"),
+    ("event_scout", "keep tuesday"),
+    ("event_scout", "keep the symphony one"),
+    ("event_scout", "skip the trivia one"),
+    ("event_scout", "keep both"),
+    ("event_scout", "keep tuesday and skip thursday"),
+    ("event_scout", "skip that one, not my thing"),
+    ("event_scout", "drop number 2"),
+    ("event_scout", "add the salsa class event to my calendar"),
     ("find_phone", "where's my phone?"),
     ("find_phone", "I lost my Light Phone, can you find it?"),
     ("find_phone", "I can't find my phone"),
@@ -193,6 +201,22 @@ NOT_REQUESTS = [
     ("routine_action", "what's the weather?"),
     ("helios_power", "check the system logs"),
     ("find_phone", "what's in the email about my phone bill?"),
+    ("event_scout", "what's on my after 5 list this week?"),
+    ("event_scout", "anything fun to do tonight?"),
+    ("event_scout", "what does the symphony page say about parking?"),
+    ("event_scout", "summarize the newsletter, keep it short"),
+    ("event_scout", "I'll do it later"),
+    ("event_scout", "I'm going to bed"),
+    ("event_scout", "no thanks, what's the weather?"),
+    ("event_scout", "pass on the message to Sam"),
+    ("event_scout", "I'll go to the trivia night"),
+    ("event_scout", "skip tonight's workout"),
+    ("event_scout", "keep friday free"),
+    ("event_scout", "drop 3 pounds"),
+    ("event_scout", "skip 2 songs"),
+    ("event_scout", "keep the dinner warm"),
+    ("event_scout", "keep that one in mind"),
+    ("event_scout", "keep the talk short"),
     ("find_phone", "call me on my phone if it's urgent"),
     ("find_phone", "add a phone charger to the list"),
     ("log_set", "what's the weather like for a run?"),
@@ -326,6 +350,7 @@ def test_yes_counts_only_after_jess_asks_about_that_change(tool, assistant, user
         ("sleep_mode", "Want me to turn on do not disturb?"),
         ("create_calendar_event", "The concert is on Friday. Should I book it?"),
         ("find_phone", "It last checked in 3 minutes ago. Want me to ring your phone?"),
+        ("event_scout", "Trivia is Tuesday at 7. Want me to put it on your calendar?"),
     ],
 )
 def test_offers_name_their_family(tool, offer):
@@ -1308,3 +1333,11 @@ def test_jess_asking_to_remove_a_list_item_confirms_the_list():
     # Workout move names don't count as another family's noun here.
     assert _via("shopping_list", "yes", "Want me to remove the dips?") == "confirmed"
     assert _via("shopping_list", "yes", "Want me to tick off the planks?") == "confirmed"
+
+
+@pytest.mark.parametrize(
+    "offer",
+    ["Want me to keep it short next time?", "Should I skip this one?", "Should I keep that in mind for later?"],
+)
+def test_jess_asking_to_keep_or_skip_something_else_opens_no_scout_write(offer):
+    assert _via("event_scout", "yes", offer) is None

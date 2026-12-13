@@ -4,6 +4,30 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — After 5 scout: things to do after work (2026-12-13)
+
+Default off (`EVENT_SCOUT_ENABLED`). **Owner steps after merge:** create the `After 5` calendar in Radicale, copy `data/event_scout.example.yaml` to `data/app/event_scout.yaml` on Jupiter, set `EVENT_SCOUT_ENABLED=true` and `EVENT_SCOUT_CALENDAR="After 5"`, recreate the orchestrator (`docs/EVENT_SCOUT.md` → Setup).
+
+### Why
+Working from home makes it easy to stay in every evening. Once a week Jess now finds a few things to do after work and on the weekend, puts them on a separate calendar the user can keep from or delete, and sends a Sunday digest.
+
+### Added
+- **`orchestrator/event_scout.py`**: weekly job (caught up at startup when its slot passed while the orchestrator was down; a failed run still posts a card) (`EVENT_SCOUT_DAY`/`EVENT_SCOUT_TIME`, default Sunday 17:00) that reads the public pages in `data/app/event_scout.yaml` (kinds `ics` with a `categories` filter, `jsonld`, `eventbrite`, `cards`, `shopify`, `weekly`), keeps events in the time windows that don't clash with the calendar and weren't suggested before, ranks them by interest words, writes up to `max_per_week` to the `After 5` CalDAV calendar and posts a digest (inbox card `event_scout` + Web Push + Telegram, short spoken `briefing` unless `EVENT_SCOUT_SPEAK=false` or sleep mode). Shows with dates but no times go under "Playing this week". Untouched past picks are deleted.
+- **`event_scout` tool** (list / keep / skip / find): keep re-creates a pick on the default calendar; skip deletes it for good. Gated in `tool_intent` (new family `scout`).
+- **`data/event_scout.example.yaml`**: a template with one placeholder source per kind; the owner's real sources live in `data/app/event_scout.yaml` (not in git).
+- Table `scout_suggestions`; metrics `bgw_event_scout_*`; alert `EventScoutStale` (quiet); Grafana "After 5" panels in the Calendar Sources row; dashboard inbox icon for the card.
+- **`docs/EVENT_SCOUT.md`**.
+
+### Changed
+- **`caldav_calendar.py`**: the calendar named by `EVENT_SCOUT_CALENDAR` (unset by default; required to enable the scout) is left out of `calendars()`, so of every read and of the write target, with the scout on or off. New `find_calendar`, `list_calendar_events`, `put_event`, `delete_event` (only resources directly inside the given calendar). Events read and written carry an http(s) `URL` (`clean_url`); `CalendarEvent.url`.
+- **`research_helper.py`**: `fetch_public_page` now calls the new `fetch_public_raw` (same guards; size, content types, Accept and User-Agent are parameters).
+- **`calendar_sources.create_event`**: optional `url` (CalDAV only, `clean_url`).
+
+### Upgrade
+Nothing for existing installs (both variables unset). In `.env`, quote `EVENT_SCOUT_CALENDAR` if it has a space (`.env` is also bash-sourced).
+
+---
+
 ## [Unreleased] — Container firewall: keep the message bridges off the LAN (2026-12-13)
 
 Branch `feat/isolate-message-bridges`.

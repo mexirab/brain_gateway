@@ -298,6 +298,16 @@ CREATE TABLE IF NOT EXISTS app_state (
     updated_at TEXT NOT NULL
 );
 
+-- After 5 scout (event_scout.py): every event it ever put on its calendar, so
+-- a pick the user deleted is never suggested again. The uid only (a hash of
+-- source + link + start); titles live in the calendar. Pruned after 180 days.
+CREATE TABLE IF NOT EXISTS scout_suggestions (
+    uid TEXT PRIMARY KEY,
+    starts_at TEXT NOT NULL,
+    suggested_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'suggested'
+);
+
 -- Pantry & meal prep (F-015). Created unconditionally (cheap, empty) so
 -- flipping PANTRY_ENABLED never needs a migration.
 CREATE TABLE IF NOT EXISTS pantry_items (

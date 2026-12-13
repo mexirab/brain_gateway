@@ -218,6 +218,13 @@ route:
         - alertname="MovementSensorFailing"
       receiver: "pushover-quiet"
       repeat_interval: 24h
+    # EventScoutStale: the weekly After 5 digest missed a week. It stays active
+    # until the next weekly run (or a restart's catch-up), so the default 4h
+    # repeat would notify ~35 times. Once a day.
+    - matchers:
+        - alertname="EventScoutStale"
+      receiver: "pushover-quiet"
+      repeat_interval: 24h
     # WebSearchFailing stays active until its failures age out of the 6h
     # window, so the default 4h repeat would re-notify after the fix.
     - matchers:
