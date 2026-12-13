@@ -34,9 +34,11 @@ store on (404 ``feature_off`` otherwise).
 ``admin_router``: ``GET /api/messages/status`` (API_TOKEN, tailnet only; the
 edge guard 404s /api for light-edge traffic): sources and counts, no content.
 
-**No model can send a message.** No LLM tool calls ``send``: only a request from
-an approved phone does, so text from someone else can't talk Jess into
-sending anything.
+**No model can send a message.** No LLM tool calls a source's ``send``
+(iMessage or Signal): only a request from an approved phone does, so text from
+someone else can't talk Jess into sending anything. A reply goes out through
+its thread's own source (``_SENDERS``), with the same ``client_msg_id`` /
+``resend`` rules for every source.
 
 Logs: thread / message id prefixes, lengths, result codes. Never text, names
 or addresses. The access log masks the thread id in these paths
@@ -59,7 +61,7 @@ from typing import Any, Deque, Dict, Iterator, Optional, Set, Tuple
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from orchestrator import imessage_source, jobs_messages, light_push, messages_store
+from orchestrator import imessage_source, jobs_messages, light_push, messages_store, signal_source
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL, MESSAGES_SENT_TOTAL
@@ -309,9 +311,17 @@ async def _imessage_send(ref: str, outgoing: str) -> Optional[str]:
         return await imessage_source.send(client, ref, outgoing, f"jess-{uuid.uuid4().hex}")
 
 
+async def _signal_send(ref: str, outgoing: str) -> Optional[str]:
+    async with signal_source.new_client() as client:
+        return await signal_source.send(client, ref, outgoing)
+
+
 # source → coroutine(ref, text) → the sent message's id (or None); raises the
 # source's error with a ``code`` (``definite`` says it certainly didn't go out).
-_SENDERS = {"imessage": (_imessage_send, imessage_source.BlueBubblesError, imessage_source.DEFINITE_SEND_FAILURES)}
+_SENDERS = {
+    "imessage": (_imessage_send, imessage_source.BlueBubblesError, imessage_source.DEFINITE_SEND_FAILURES),
+    "signal": (_signal_send, signal_source.SignalError, signal_source.DEFINITE_SEND_FAILURES),
+}
 SEND_DEADLINE_SECONDS = 60
 
 
@@ -344,7 +354,7 @@ async def _reply(tid: str, request: Request) -> Tuple[JSONResponse, Optional[str
         return _err("bad_client_msg_id", 400), "bad_client_msg_id"
     if not isinstance(raw, str):
         return _err("empty_message", 400), "empty_message"
-    outgoing = imessage_source.clean_outgoing(raw)
+    outgoing = messages_store.clean_outgoing(raw)
     if not outgoing:
         return _err("empty_message", 400), "empty_message"
     if len(outgoing) > settings.messages_reply_max_chars:
@@ -413,10 +423,13 @@ async def _send(device_id: str, message_id: str, source: str, ref: str, outgoing
     """Hand a reply to its source and record the outcome. Never raises.
 
     A definite failure marks it ``failed`` (the phone offers a retry). Anything
-    else (a timeout, a connection dropped mid-answer, a 5xx while Messages was
-    sending) leaves it ``sending``: it may have gone out, the poll's copy will
-    confirm it, and after 15 min it reads as failed. That keeps "tap to retry"
-    from sending a second copy.
+    else (a timeout, a connection dropped mid-answer, a 5xx while it was
+    sending) leaves it ``sending``: it may have gone out. iMessage: the poll's
+    copy confirms it. Signal: no copy ever comes back (signal-cli doesn't
+    receive its own sends; any 2xx already counts as sent), so after 15 min it
+    reads as failed and "send again" may deliver a second copy (a known limit,
+    docs/MESSAGES.md). Either way "tap to retry" never sends while it is
+    still ``sending``.
     """
     send, error_type, definite = _SENDERS[source]
     result = "error"
@@ -469,6 +482,9 @@ async def status():
         "sources": jobs_messages.sources_status(),
         "keep_days": settings.messages_keep_days,
     }
+    if "signal" in answer["sources"]:
+        # The listener in detail (connected for, last frame, account check): owner only, never the phone.
+        answer["sources"]["signal"]["listener"] = signal_source.status()
     if ready:
         try:
             answer["counts"] = await asyncio.to_thread(messages_store.counts)

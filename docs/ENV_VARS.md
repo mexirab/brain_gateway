@@ -27,7 +27,7 @@ These keys are written by `install.sh` Stage 2 onto a fresh box. Hand-installs (
 | `JESS_ADVANCED` | `false` | Master gate for owner-specific surface cut from the default shippable build. Two effects: (1) exposes 4 advanced tools to the LLM — `ask_expert`, `query_budget`, `finance_status`, `check_claude_activity` — via `tool_definitions.get_all_tools()` filtering (`code_agent` was removed 2026-10-21; leftover `CODE_AGENT_*` lines in `.env` are inert); (2) registers two background jobs in `orchestrator.py` startup — the F-014 self-audit (additionally gated by `SELF_AUDIT_ENABLED`) and the nightly training-corpus drain (privacy hazard for fresh installs — collects user conversations). Handlers / job functions stay imported, just unregistered when off. Flip to `true` in `.env` for the development stack. |
 | `WORKOUTS_ENABLED` | `false` | Gates the optional **Workouts** feature (adaptive gym plan generation + set logging). Off by default in the shippable build. When `true`: exposes the `generate_workout` / `workout_setup` / `log_set` / `workout_status` / `modify_workout` tools to the LLM (`tool_definitions.get_all_tools()`), mounts the `/api/workouts/*` routes (`api_routes.py`), and surfaces the dashboard Workouts page/nav + the Settings → Workouts tab. Off → tools hidden, routes 404, handlers early-return. Core `selfcare_log` (incl. movement) is independent and stays on. The exercises catalog still seeds at startup (upsert) so the feature is instant-on when flipped. After changing it: `docker compose up -d --force-recreate orchestrator`. See `docs/WORKOUTS_AND_MEALS.md`. |
 | `MEALS_ENABLED` | `false` | Gates the optional **Meals** feature (calorie/photo meal logging — `log_meal` tool + `/api/meals/*` routes). Off by default; same gating shape as `WORKOUTS_ENABLED`. NOTE: core self-care meal tracking via `selfcare_log` is unaffected and stays on regardless — this only gates the calorie-tracking surface. |
-| `COMPOSE_PROFILES` | _empty_ | Native Docker Compose profile selector. Comma-separated for multiple profiles. Two valid values: `advanced` brings up the operator/owner-specific services — `nebula-sync` (Pi-hole multi-instance config sync; the UPS `nut-exporter` moved to its own Helios compose project, `monitoring/nut-exporter/docker-compose.helios.yml`, 2026-10-21); `models` brings up the model layer — `vllm-primary` + `qwen-tts` + `parakeet-stt` (see Model layer below). Default-empty leaves only the core stack: orchestrator + redis + searxng + frontend + the two wyoming bridges. Independent of `JESS_ADVANCED` — that gates application-level features; this gates compose-service startup. |
+| `COMPOSE_PROFILES` | _empty_ | Native Docker Compose profile selector. Comma-separated for multiple profiles. `light` brings up `light-edge` (the Light Phone's Funnel proxy, `docs/LIGHT_PHONE.md`); `signal` brings up `signal-api` (Signal for the Comms app, `docs/MESSAGES.md`); `advanced` brings up the operator/owner-specific services — `nebula-sync` (Pi-hole multi-instance config sync; the UPS `nut-exporter` moved to its own Helios compose project, `monitoring/nut-exporter/docker-compose.helios.yml`, 2026-10-21); `models` brings up the model layer — `vllm-primary` + `qwen-tts` + `parakeet-stt` (see Model layer below). Default-empty leaves only the core stack: orchestrator + redis + searxng + frontend + the two wyoming bridges. Independent of `JESS_ADVANCED` — that gates application-level features; this gates compose-service startup. |
 
 ## Setup wizard overrides file
 
@@ -598,11 +598,12 @@ Metrics and alerts: `monitoring/README.md` → Light Phone bridge.
 
 ## Messages on the Light Phone
 
-The store and sources behind the phone's Comms app (`messages_store.py`, `imessage_source.py`, `jobs_messages.py`, `routes_light_messages.py`). Setup, what is stored and limits: `docs/MESSAGES.md`. Read once at start: change them, then `docker compose up -d --force-recreate orchestrator`.
+The store and sources behind the phone's Comms app (`messages_store.py`, `imessage_source.py`, `signal_source.py`, `jobs_messages.py`, `routes_light_messages.py`). Setup, what is stored and limits: `docs/MESSAGES.md`. Read once at start: change them, then `docker compose up -d --force-recreate orchestrator`.
 
 `validate_messages_config` in `config.py` (logs an ERROR, never raises; each refusal counts in `bgw_messages_config_problems`, alert `MessagesConfigInvalid`):
 - turns the store off when `MESSAGES_DB_PATH` isn't absolute or its directory isn't named `messages` (backups skip that directory by name, and the store makes it 0700);
-- turns iMessage off when `BLUEBUBBLES_URL` isn't `http(s)://<IP>[:port]` with an IP in 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7 (no hostname, user, path or query), or `BLUEBUBBLES_PASSWORD` isn't ≥ 16 characters of `A-Z a-z 0-9 . _ ~ -` or equals another secret.
+- turns iMessage off when `BLUEBUBBLES_URL` isn't `http(s)://<IP>[:port]` with an IP in 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7 (no hostname, user, path or query), or `BLUEBUBBLES_PASSWORD` isn't ≥ 16 characters of `A-Z a-z 0-9 . _ ~ -` or equals another secret;
+- turns Signal off when `SIGNAL_API_URL` isn't `http://<IP>:<port>` with the IP inside `SIGNAL_NET_SUBNET` (no name, user, path or query: the Signal API has no authentication, so it must be `signal-api`'s fixed address, never a name another device could answer to), or `SIGNAL_NUMBER` isn't E.164 (`+` and 7–15 digits). The refusal never echoes the number.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -615,6 +616,14 @@ The store and sources behind the phone's Comms app (`messages_store.py`, `imessa
 | `BLUEBUBBLES_URL` | — | BlueBubbles on the Mac, e.g. `http://10.0.0.50:1234`, or its tailnet address (encrypted on the wire). IP only, see above. |
 | `BLUEBUBBLES_PASSWORD` | — | BlueBubbles' server password (≥ 16 of `A-Z a-z 0-9 . _ ~ -`: it travels as a URL parameter, the only way BlueBubbles takes it, and is never logged). |
 | `IMESSAGE_BACKFILL_HOURS` | `48` | How much history the first poll reads (0–168): the newest 500 messages at most. It starts out read. |
+| `SIGNAL_ENABLED` | `false` | Receive and send Signal through the `signal-api` container (compose profile `signal`, linked to the iPhone: `docs/MESSAGES.md` → Signal: set up Jupiter). Needs `MESSAGES_ENABLED`. |
+| `SIGNAL_API_URL` | `http://10.213.252.2:8080` | Set by compose from `SIGNAL_API_ADDRESS` (the orchestrator's `environment`); leave it out of `.env`. |
+| `SIGNAL_API_ADDRESS` | `10.213.252.2` | `signal-api`'s fixed address on `signal-net` (compose). |
+| `SIGNAL_NET_SUBNET` | `10.213.252.0/29` | `signal-net`'s subnet (compose, and the orchestrator's check of `SIGNAL_API_URL`). |
+| `SIGNAL_NET_RANGE` | `10.213.252.4/30` | Where the orchestrator's address on `signal-net` comes from (never `SIGNAL_API_ADDRESS`). Change the three together, then recreate the network: `docker-compose.yml` → `signal-net`. |
+| `SIGNAL_NUMBER` | — | The linked account's number, E.164 (`+15551234567`). Personal: never logged (`redaction` scrubs it, URL-encoded too). |
+
+The `signal-api` container's own settings (`MODE=json-rpc`, `JSON_RPC_RECEIVE_MODE=manual`, `JSON_RPC_TRUST_NEW_IDENTITIES=always`, `JSON_RPC_IGNORE_*`) are fixed in `docker-compose.yml`, not `.env`: `test_signal_api_hardening.py` pins them. To run it, add `signal` to `COMPOSE_PROFILES`.
 
 Metrics and alerts: `monitoring/README.md` → Messages on the Light Phone.
 

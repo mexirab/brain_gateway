@@ -222,7 +222,7 @@ class StripQueryStringFilter(logging.Filter):
 # Third-party loggers that log full request URLs at INFO ("HTTP Request: GET
 # http://…/?query=<user text>"). httpx is the client for SearXNG, Paperless,
 # HA, Google… — the URL routinely carries the user's search words.
-_URL_LOGGING_LIBS = ("httpx", "httpcore")
+_URL_LOGGING_LIBS = ("httpx", "httpcore", "websockets")  # websockets: Signal's receive URL holds the number
 
 
 def quiet_url_logging_libs() -> None:

@@ -244,6 +244,10 @@ services:
       # uses, passed explicitly so the edge guard and the network can't drift.
       - LIGHT_EDGE_SUBNET=${LIGHT_EDGE_SUBNET:-10.213.251.0/29}
       - LIGHT_EDGE_ADDRESS=${LIGHT_EDGE_ADDRESS:-10.213.251.2}
+      # Signal (signal-api on signal-net): its fixed address and subnet, from the
+      # same variables as the network below, so the two can't drift.
+      - SIGNAL_API_URL=http://${SIGNAL_API_ADDRESS:-10.213.252.2}:8080
+      - SIGNAL_NET_SUBNET=${SIGNAL_NET_SUBNET:-10.213.252.0/29}
     networks:
       # host-access carries the default route (gw_priority), so the orchestrator's
       # traffic to Jupiter host services (HA, Pi-hole, VoxCPM) arrives on its bridge,
@@ -254,6 +258,8 @@ services:
       gateway-net: {}
       grist-net: {}
       searxng-net: {}
+      # signal-api (profile `signal`) only: the Messages hub's Signal source.
+      signal-net: {}
       # Light Phone bridge: the light-edge proxy's only neighbour. Requests that
       # arrive on this address, or from this subnet, may reach /light/v1/* and
       # nothing else (orchestrator/light_auth.py, which checks it at startup).
@@ -378,6 +384,77 @@ services:
     networks:
       - searxng-net
       - searxng-probe-net
+
+  # Signal for the Light Phone's Comms app (docs/MESSAGES.md → Signal): signal-cli
+  # linked to the iPhone at home as a secondary device. Profile `signal`: started
+  # only once COMPOSE_PROFILES in .env names it (CI then also updates it when this
+  # file changes). The orchestrator (signal_source.py) is its only client.
+  signal-api:
+    # Digest-pinned. Bump deliberately: Signal changes its protocol and refuses
+    # clients that fall far behind, so follow the releases (each names its
+    # signal-cli). 0.102 is the first with JSON_RPC_RECEIVE_MODE=manual. Check
+    # in the new image: signal_source.py's envelope mapping and /v2/send answer.
+    image: bbernhard/signal-cli-rest-api:0.102@sha256:6b35b3527459aec9c459398de33f4f229239b3f17b0989d4bceb5191ad71fca9
+    # Not brain-*: promtail ships only brain-* (and monitoring) containers to
+    # Loki, and this one's request log carries the account's phone number.
+    container_name: signal-api
+    profiles: ["signal"]
+    restart: unless-stopped
+    logging: *default-logging
+    # The image runs as uid 1000 under s6-overlay (S6_READ_ONLY_ROOT=1, its
+    # runtime in /tmp). /tmp is exec: libsignal unpacks its native library there.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The image's own user, set here too, so an image that ran as root would fail safe.
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,exec,size=256m
+      - /run:rw,size=16m
+    mem_limit: 1g
+    pids_limit: 512
+    # Ours, not only the image's: CI's deploy waits for it. /v1/health answers
+    # once the REST layer is up (signal-cli's own health is Jess's to judge:
+    # bgw_messages_source_up{source="signal"}).
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    environment:
+      # One signal-cli daemon (sends in ~1 s); receiving is a websocket only.
+      - MODE=json-rpc
+      # manual: signal-cli fetches only while the orchestrator's websocket is
+      # attached; otherwise messages wait on Signal's server. The default
+      # (on-start) drops whatever arrives while nobody listens: every deploy.
+      - JSON_RPC_RECEIVE_MODE=manual
+      # Owner's choice 2026-12-12: a contact's new safety number is accepted,
+      # as the iPhone does by default; replies keep working after a reinstall.
+      - JSON_RPC_TRUST_NEW_IDENTITIES=always
+      # Nothing is downloaded: Comms shows [attachment], no photo lands on Jupiter.
+      - JSON_RPC_IGNORE_ATTACHMENTS=true
+      - JSON_RPC_IGNORE_STORIES=true
+      - JSON_RPC_IGNORE_AVATARS=true
+      - JSON_RPC_IGNORE_STICKERS=true
+      - LOG_LEVEL=warn
+    # The account's identity keys (they can send as the owner) and contact list.
+    # A named volume, outside data/: backup_state.py never copies it and the
+    # orchestrator never mounts it. Not backed up on purpose: an old copy of
+    # Signal's session state breaks sessions, and losing it only means linking
+    # again (docs/MESSAGES.md → Signal: set up Jupiter, step 2).
+    volumes:
+      - signal-cli-data:/home/.local/share/signal-cli
+    # No ports: the API has no authentication at all. signal-net holds only
+    # this and the orchestrator, and is its way out to Signal's servers. A fixed
+    # address: the orchestrator calls it by IP (SIGNAL_API_URL below), never by
+    # name, so no other DNS answer (a LAN device called signal-api) can stand in.
+    networks:
+      signal-net:
+        ipv4_address: ${SIGNAL_API_ADDRESS:-10.213.252.2}
 
   # --------------------------------------------------------------------------
   # Model layer (compose profile: models)
@@ -756,6 +833,26 @@ networks:
   searxng-net:
     name: gateway_nerves_searxng-net
     driver: bridge
+  # Only the orchestrator + signal-api (profile `signal`). The Signal API has no
+  # authentication, so it gets the one neighbour that calls it, like searxng-net.
+  # Not internal: it is signal-cli's way out to Signal's servers. Not
+  # allow-listed in jess-docker-input: signal-api needs nothing on the host
+  # (and the orchestrator's default route stays host-access). Empty (harmless)
+  # while the profile is off.
+  # Fixed subnet: signal-api has a fixed address (the orchestrator calls it by
+  # IP), others get one from the upper half (ip_range), so nothing can take
+  # signal-api's. Changing it later: set SIGNAL_NET_SUBNET, SIGNAL_NET_RANGE and
+  # SIGNAL_API_ADDRESS together in .env, `docker compose stop signal-api`,
+  # `docker network disconnect gateway_nerves_signal-net brain-orchestrator`,
+  # `docker network rm gateway_nerves_signal-net`, then bring both back up.
+  signal-net:
+    name: gateway_nerves_signal-net
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${SIGNAL_NET_SUBNET:-10.213.252.0/29}
+          ip_range: ${SIGNAL_NET_RANGE:-10.213.252.4/30}
   # Light Phone bridge: light-edge (Caddy) + the orchestrator only. internal +
   # gateway_mode_ipv4=isolated, like coder-net: no host address on the bridge,
   # so the only peers in LIGHT_EDGE_SUBNET are these two containers. The
@@ -813,6 +910,8 @@ volumes:
   redis-data:
   brain-audio:
   searxng-data:
+  # signal-api's account (identity keys, contacts). Never backed up: see the service.
+  signal-cli-data:
   # HuggingFace model cache shared by the `models`-profile services (vLLM,
   # Qwen3-TTS, Parakeet STT). Content-addressed by repo id, so the three
   # services share it without collision.

@@ -1942,8 +1942,9 @@ groups:
   - name: light_messages
     rules:
       - alert: MessagesSourceDown
-        # Each enabled source (iMessage via BlueBubbles on the Mac mini) is
-        # polled every MESSAGES_POLL_SECONDS. source_up is 0 from startup until a
+        # Each enabled source (iMessage via BlueBubbles on the Mac mini; Signal's
+        # websocket listener, whose health the poll reports) is polled every
+        # MESSAGES_POLL_SECONDS. source_up is 0 from startup until a
         # poll works and while polls fail; last_ok (seeded from the store) also
         # catches a poller that stopped running (15 min + for: 30m). 30 min rides
         # out a Mac reboot.
@@ -1953,9 +1954,9 @@ groups:
           severity: warning
         annotations:
           summary: "Messages from {{ $labels.source }} aren't reaching Jess"
-          description: "Polls of {{ $labels.source }} have failed (or stopped) for 30+ minutes, so the Light Phone's Comms app is stale and replies can't go out. The reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`, Loki `{container=\"brain-orchestrator\"} |= \"[MESSAGES]\"`, or `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status`. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running? unreachable/timeout = Mac asleep or its IP changed; bad_password = BLUEBUBBLES_PASSWORD no longer matches; http_5xx = macOS reset Full Disk Access; poll_timeout = a BlueBubbles call slower than the run's budget (a slow or overloaded Mac; a backlog itself catches up window by window). docs/MESSAGES.md → What breaks."
+          description: "Polls of {{ $labels.source }} have failed (or stopped) for 30+ minutes, so the Light Phone's Comms app is stale and replies can't go out. The reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`, Loki `{container=\"brain-orchestrator\"} |= \"[MESSAGES]\"`, or `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status`. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running? unreachable/timeout = Mac asleep or its IP changed; bad_password = BLUEBUBBLES_PASSWORD no longer matches; http_5xx = macOS reset Full Disk Access; poll_timeout = a BlueBubbles call slower than the run's budget (a slow or overloaded Mac; a backlog itself catches up window by window). Signal: disconnected/unreachable/connecting = Jess's websocket to signal-api is down (`docker compose ps signal-api`, `docker compose up -d signal-api`; nothing is lost meanwhile, messages wait on Signal's server); not_linked = the iPhone unlinked Jupiter (or Signal dropped it after 30 days away): link it again (docs/MESSAGES.md → Signal: set up Jupiter, step 2); check_failed = signal-cli can't talk to Signal (too old: bump signal-api's pinned image; or Jupiter has no internet); flapping = 3 drops of the websocket within 10 min (`docker compose ps signal-api`, restarts?); store_failed = the message store refuses writes (see the [MESSAGES] ERROR): Jupiter stops fetching, so nothing more is lost until it works; details: /api/messages/status → sources.signal.listener. docs/MESSAGES.md → What breaks."
       - alert: MessagesConfigInvalid
-        # MESSAGES_ENABLED / IMESSAGE_ENABLED were set but refused by
+        # MESSAGES_ENABLED / IMESSAGE_ENABLED / SIGNAL_ENABLED were set but refused by
         # validate_messages_config, the store didn't come up at startup, or the
         # Light bridge is off: then the poller doesn't run, no source series
         # exist, and MessagesSourceDown stays silent (this alert names it).
@@ -1965,19 +1966,32 @@ groups:
           severity: warning
         annotations:
           summary: "Messages are switched on but can't run ({{ $value }} problem(s))"
-          description: "A messages setting was refused at startup, the message store didn't come up, or MESSAGES_ENABLED is on while the Light bridge is off, so the Light Phone's Comms app gets 404 feature_off. `docker logs brain-orchestrator 2>&1 | grep -E '\\[CONFIG\\].*(MESSAGES|IMESSAGE|BLUEBUBBLES)|\\[MESSAGES\\]'` names the reason (BLUEBUBBLES_URL must be http(s)://<LAN or tailnet IP>:<port>; BLUEBUBBLES_PASSWORD ≥ 16 of A-Z a-z 0-9 . _ ~ -; MESSAGES_DB_PATH inside a directory named messages). A store that won't open: `bash scripts/orchestrator_state_perms.sh`, or remove data/app/messages/ as a whole (a cache, apart from the mutes it holds; the next poll refills it). Fix .env, then `docker compose up -d --force-recreate orchestrator`. docs/MESSAGES.md."
+          description: "A messages setting was refused at startup, the message store didn't come up, or MESSAGES_ENABLED is on while the Light bridge is off, so the Light Phone's Comms app gets 404 feature_off. `docker logs brain-orchestrator 2>&1 | grep -E '\\[CONFIG\\].*(MESSAGES|IMESSAGE|BLUEBUBBLES|SIGNAL)|\\[MESSAGES\\]'` names the reason (BLUEBUBBLES_URL must be http(s)://<LAN or tailnet IP>:<port>; BLUEBUBBLES_PASSWORD ≥ 16 of A-Z a-z 0-9 . _ ~ -; SIGNAL_API_URL http://signal-api:8080; SIGNAL_NUMBER +<country><number>; MESSAGES_DB_PATH inside a directory named messages). A store that won't open: `bash scripts/orchestrator_state_perms.sh`, or remove data/app/messages/ as a whole (a cache, apart from the mutes it holds; the next poll refills it). Fix .env, then `docker compose up -d --force-recreate orchestrator`. docs/MESSAGES.md."
       - alert: MessagesSendFailing
         # Replies from the Light Phone fail while polls still work (Messages
         # signed out on the Mac, a send hung on a dialog, Automation lost). Same
         # shape as LightPushFailing; series are pre-seeded at startup. A timed-out
         # reply whose copy later came back counts as "confirmed", not a failure.
-        expr: (sum by (source) (increase(bgw_messages_sent_total{result=~"timeout|unreachable|bad_password|throttled|http_3xx|http_4xx|send_failed|http_5xx|transport_error|bad_response|error"}[6h])) > 0) unless (sum by (source) (increase(bgw_messages_sent_total{result=~"sent|confirmed"}[6h])) > 0)
+        expr: (sum by (source) (increase(bgw_messages_sent_total{result=~"timeout|unreachable|bad_password|throttled|http_3xx|http_4xx|send_failed|untrusted_identity|not_linked|http_5xx|transport_error|bad_response|error"}[6h])) > 0) unless (sum by (source) (increase(bgw_messages_sent_total{result=~"sent|confirmed"}[6h])) > 0)
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Replies via {{ $labels.source }} have not gone out in 6h"
-          description: "Every reply sent from the Light Phone through {{ $labels.source }} in the last 6h failed. iMessage: on the Mac mini, check that Messages is signed in (Apple may ask to re-verify the Apple ID) and that BlueBubbles still has Automation → Messages and Accessibility (a macOS update can reset them). `sum by (result) (increase(bgw_messages_sent_total[6h]))` shows how they failed. docs/MESSAGES.md → What breaks."
+          description: "Every reply sent from the Light Phone through {{ $labels.source }} in the last 6h failed. iMessage: on the Mac mini, check that Messages is signed in (Apple may ask to re-verify the Apple ID) and that BlueBubbles still has Automation → Messages and Accessibility (a macOS update can reset them). Signal: not_linked = link Jupiter again; throttled = Signal wants a captcha for this device (docs/MESSAGES.md → Signal, What breaks); send_failed after a Signal update = bump signal-api's pinned image. `sum by (result) (increase(bgw_messages_sent_total[6h]))` shows how they failed. docs/MESSAGES.md → What breaks."
+      - alert: MessagesLost
+        # Signal frames signal-cli had already handed over (and acknowledged to
+        # Signal) that the store refused twice: gone for good. A store refusing
+        # every write keeps the source down (MessagesSourceDown); this catches
+        # one that refuses only some (a damaged table, an envelope that trips a
+        # bug), where the source can look up between losses. Pre-seeded series.
+        expr: sum by (source) (increase(bgw_messages_skipped_total{reason="store_failed"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.source }} messages were lost: the message store refused them"
+          description: "Messages reached Jupiter but the message store refused them twice, so they are gone (signal-cli had already acknowledged them to Signal; the iPhone still has them). `docker logs brain-orchestrator 2>&1 | grep 'store refused'` names the exception and where; check the disk (`df -h`), the store's permissions (`bash scripts/orchestrator_state_perms.sh`), and `PRAGMA integrity_check` on data/app/messages/messages.db with the orchestrator stopped. If the store is damaged: stop the orchestrator, remove data/app/messages/ as a whole (a cache; mutes and removals go with it), start it. docs/MESSAGES.md → What breaks."
       - alert: MessagesPruneStale
         # Message text must not outlive MESSAGES_KEEP_DAYS: the prune runs at
         # startup and nightly at 03:30 and stamps this gauge (with the start time

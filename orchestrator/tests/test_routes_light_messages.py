@@ -850,3 +850,88 @@ class TestUnreadNeverBreaksSync:
             assert r.status_code == 200 and r.json()["messages_unread"] is None
         assert phone.get("/light/v1/status", headers=_h()).status_code == 200
         assert sum("Message store unreadable" in rec.getMessage() for rec in caplog.records) == 1
+
+
+SIGNAL_API = "http://signal-api:8080"
+SIGNAL_PEER = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture
+def signal_thread(monkeypatch):
+    """A Signal conversation, with Signal on (iMessage stays on too)."""
+    from orchestrator import signal_source
+
+    monkeypatch.setattr(settings, "signal_enabled", True)
+    monkeypatch.setattr(settings, "signal_api_url", SIGNAL_API)
+    monkeypatch.setattr(settings, "signal_number", "+15550001111")
+    signal_source.reset_for_tests()
+    ref = f"dm:{SIGNAL_PEER}"
+    messages_store.ingest(
+        "signal",
+        [
+            {
+                "thread_ref": ref,
+                "thread_name": "Mum",
+                "is_group": False,
+                "msg_id": f"{SIGNAL_PEER}:1",
+                "from_me": False,
+                "sender": None,
+                "text": "home soon?",
+                "at": time.time() - 60,
+                "expire_seconds": 0,
+            }
+        ],
+    )
+    yield messages_store.thread_id("signal", ref)
+    signal_source.reset_for_tests()
+
+
+class TestSignalReply:
+    """A reply goes out through its thread's own source, with the same client_msg_id / resend rules."""
+
+    async def test_sent_through_signal(self, aphone, signal_thread):
+        with respx.mock() as router:
+            route = router.post(f"{SIGNAL_API}/v2/send").mock(
+                return_value=httpx.Response(201, json=[{"timestamp": "1700000000123"}])
+            )
+            r = await aphone.post(
+                _reply_url(signal_thread), headers=_h(), json={"client_msg_id": "c-60000000", "text": "yes"}
+            )
+            assert r.status_code == 202
+            await drain_tasks()
+        body = route.calls[0].request.content
+        assert SIGNAL_PEER.encode() in body and b'"message":"yes"' in body.replace(b" ", b"")
+        assert await _mine(aphone, signal_thread) == [("yes", "sent")]
+        assert metric_value(routes_light_messages.MESSAGES_SENT_TOTAL, source="signal", result="sent") >= 1
+
+    async def test_refused_is_failed_then_resend_sends_the_stored_text(self, aphone, signal_thread):
+        body = {"client_msg_id": "c-60000001", "text": "running late"}
+        with respx.mock() as router:
+            router.post(f"{SIGNAL_API}/v2/send").mock(return_value=httpx.Response(400, json={"error": "nope"}))
+            await aphone.post(_reply_url(signal_thread), headers=_h(), json=body)
+            await drain_tasks()
+        assert await _mine(aphone, signal_thread) == [("running late", "failed")]
+        with respx.mock() as router:
+            route = router.post(f"{SIGNAL_API}/v2/send").mock(
+                return_value=httpx.Response(201, json=[{"timestamp": "9"}])
+            )
+            replay = await aphone.post(_reply_url(signal_thread), headers=_h(), json=body)
+            assert replay.status_code == 200 and route.call_count == 0  # an automatic replay sends nothing
+            await aphone.post(_reply_url(signal_thread), headers=_h(), json={**body, "text": "x", "resend": True})
+            await drain_tasks()
+        assert route.call_count == 1 and b"running late" in route.calls[0].request.content
+        assert await _mine(aphone, signal_thread) == [("running late", "sent")]
+
+    async def test_timeout_stays_sending(self, aphone, signal_thread):
+        with respx.mock() as router:
+            router.post(f"{SIGNAL_API}/v2/send").mock(side_effect=httpx.ReadTimeout("slow"))
+            await aphone.post(
+                _reply_url(signal_thread), headers=_h(), json={"client_msg_id": "c-60000002", "text": "x"}
+            )
+            await drain_tasks()
+        assert await _mine(aphone, signal_thread) == [("x", "sending")]
+
+    def test_signal_off_is_source_off(self, phone, signal_thread, monkeypatch):
+        monkeypatch.setattr(settings, "signal_enabled", False)
+        r = phone.post(_reply_url(signal_thread), headers=_h(), json={"client_msg_id": "c-60000003", "text": "x"})
+        assert r.status_code == 409 and r.json()["error"] == "source_off"
