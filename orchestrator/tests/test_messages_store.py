@@ -786,3 +786,162 @@ class TestConfig:
     def test_reserved_ranges_refused(self, url):
         s = _settings({"IMESSAGE_ENABLED": "true", "BLUEBUBBLES_URL": url, "BLUEBUBBLES_PASSWORD": BB_PASSWORD})
         assert s.imessage_enabled is False
+
+
+# ===========================================================================
+# Disappearing-message columns (Signal) on an older store; iMessage untouched
+# ===========================================================================
+
+
+def _old_schema() -> str:
+    old = store.SCHEMA_SQL.replace(
+        "created_at REAL NOT NULL,\n    expire_seconds INTEGER NOT NULL DEFAULT 0\n", "created_at REAL NOT NULL\n"
+    ).replace("    expire_seconds INTEGER NOT NULL DEFAULT 0,\n    expires_at REAL,\n", "")
+    assert "expire" not in old, "SCHEMA_SQL changed shape: update this test's pre-timer schema"
+    return old
+
+
+class TestTimerMigration:
+    def test_old_store_gains_the_columns_and_keeps_its_rows(self, tmp_path, monkeypatch):
+        path = tmp_path / "messages" / "messages.db"
+        monkeypatch.setattr(settings, "messages_db_path", str(path))
+        store.reset_for_tests()
+        store.init()  # makes the key
+        with store._db() as conn:
+            conn.execute("DROP TABLE msg_messages")
+            conn.execute("DROP TABLE msg_threads")
+            conn.executescript(_old_schema())
+            # A row as the previous version wrote it.
+            tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+            now = time.time()
+            conn.execute(
+                "INSERT INTO msg_threads (id, source, ref_enc, name_enc, last_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (tid, "imessage", store._enc("iMessage;-;+15551230000"), store._enc("Mom"), now, now),
+            )
+            conn.execute(
+                "INSERT INTO msg_messages (id, thread_id, source, msg_key, from_me, body_enc, at, status)"
+                " VALUES ('m1', ?, 'imessage', 'k1', 0, ?, ?, 'received')",
+                (tid, store._enc(SECRET_WORDS), now),
+            )
+        store.reset_for_tests()
+        store.init()
+        with store._db() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(msg_messages)")}
+            tcols = {r["name"] for r in conn.execute("PRAGMA table_info(msg_threads)")}
+            index = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'msg_messages_by_expiry'").fetchone()
+        assert {"expire_seconds", "expires_at"} <= cols and "expire_seconds" in tcols and index
+        tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+        assert store.thread_messages(tid)["items"][0]["text"] == SECRET_WORDS
+        assert store.prune_expired() == {}
+        store.reset_for_tests()
+
+    def test_imessage_items_carry_no_timer(self, msg_store):
+        msg_store.ingest("imessage", [_item(1), _item(2, from_me=True)])
+        tid = store.thread_id("imessage", "iMessage;-;+15551230000")
+        assert store.mark_read(tid)
+        with store._db() as conn:
+            rows = conn.execute("SELECT expire_seconds, expires_at FROM msg_messages").fetchall()
+            thread = conn.execute("SELECT expire_seconds FROM msg_threads").fetchone()
+        assert all(r["expire_seconds"] == 0 and r["expires_at"] is None for r in rows) and thread[0] == 0
+
+    @pytest.mark.parametrize("value", [-5, True, "60", 10**9, 3.5])
+    def test_garbage_timer_is_no_timer(self, msg_store, value):
+        msg_store.ingest("signal", [{**_item(1, ref="dm:x"), "expire_seconds": value}])
+        with store._db() as conn:
+            assert conn.execute("SELECT expire_seconds FROM msg_messages").fetchone()[0] == 0
+
+    def test_mark_all_read_starts_timers(self, msg_store):
+        msg_store.ingest("signal", [{**_item(1, ref="dm:x"), "expire_seconds": 60}])
+        store.mark_all_read("signal")
+        with store._db() as conn:
+            assert conn.execute("SELECT expires_at FROM msg_messages").fetchone()[0] == pytest.approx(
+                time.time() + 60, abs=5
+            )
+
+
+class TestNameRank:
+    @pytest.mark.parametrize(
+        ("name", "rank"),
+        [(None, 0), ("", 0), (store.UNREADABLE, 0), ("~Mum", 1), ("+15551230000", 2), ("a@b.c", 2), ("Mum", 3)],
+    )
+    def test_rank(self, name, rank):
+        assert store.name_rank(name) == rank
+
+    def test_a_profile_name_never_replaces_a_number(self, msg_store):
+        msg_store.ingest("signal", [_item(1, ref="dm:x", name="+15551230000")])
+        msg_store.ingest("signal", [_item(2, ref="dm:x", name="~Mum")])
+        assert store.get_thread(store.thread_id("signal", "dm:x"))["name"] == "+15551230000"
+        msg_store.ingest("signal", [_item(3, ref="dm:x", name="Mum")])
+        assert store.get_thread(store.thread_id("signal", "dm:x"))["name"] == "Mum"
+
+    def test_group_names_follow_their_members(self, msg_store):
+        msg_store.ingest("signal", [_item(1, ref="group:g", name="Book club", is_group=True)])
+        msg_store.ingest("signal", [_item(2, ref="group:g", name="~fun", is_group=True)])
+        assert store.get_thread(store.thread_id("signal", "group:g"))["name"] == "~fun"
+
+
+SIGNAL_NUMBER = "+15550001111"
+
+
+class TestSignalConfig:
+    def test_good(self):
+        s = _settings({"MESSAGES_ENABLED": "true", "SIGNAL_ENABLED": "true", "SIGNAL_NUMBER": SIGNAL_NUMBER})
+        assert s.signal_enabled is True and s.signal_api_url == "http://10.213.252.2:8080"
+        assert s.messages_config_problems == 0
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("http://signal-api:8080", id="a-name-dns-answers"),
+            pytest.param("http://signal-api.example.com:8080", id="dotted-hostname"),
+            pytest.param("https://10.213.252.2:8080", id="https"),
+            pytest.param("http://8.8.8.8:8080", id="public-ip"),
+            pytest.param("http://10.0.0.5:8080", id="lan-ip-outside-signal-net"),
+            pytest.param("http://user@10.213.252.2:8080", id="userinfo"),
+            pytest.param("http://10.213.252.2:8080/v1", id="path"),
+            pytest.param("http://10.213.252.2:8080?x=1", id="query"),
+            pytest.param("", id="empty"),
+        ],
+    )
+    def test_bad_url_refused(self, url):
+        env = {
+            "MESSAGES_ENABLED": "true",
+            "SIGNAL_ENABLED": "true",
+            "SIGNAL_NUMBER": SIGNAL_NUMBER,
+            "SIGNAL_API_URL": url,
+        }
+        s = _settings(env)
+        assert s.signal_enabled is False and s.messages_config_problems == 1
+
+    @pytest.mark.parametrize("url", ["http://10.213.252.2:8080/", "http://10.213.252.3:8080"])
+    def test_good_urls(self, url):
+        env = {
+            "MESSAGES_ENABLED": "true",
+            "SIGNAL_ENABLED": "true",
+            "SIGNAL_NUMBER": SIGNAL_NUMBER,
+            "SIGNAL_API_URL": url,
+        }
+        assert _settings(env).signal_enabled is True
+
+    def test_a_moved_subnet_moves_the_rule(self):
+        env = {
+            "MESSAGES_ENABLED": "true",
+            "SIGNAL_ENABLED": "true",
+            "SIGNAL_NUMBER": SIGNAL_NUMBER,
+            "SIGNAL_NET_SUBNET": "192.168.77.0/29",
+            "SIGNAL_API_URL": "http://192.168.77.2:8080",
+        }
+        assert _settings(env).signal_enabled is True
+        assert _settings({**env, "SIGNAL_API_URL": "http://10.213.252.2:8080"}).signal_enabled is False
+
+    @pytest.mark.parametrize("number", ["15550001111", "+0123456789", "+1 555 000 1111", "", "+1555"])
+    def test_bad_number_refused_and_never_logged(self, number, caplog):
+        caplog.set_level("ERROR")
+        s = _settings({"MESSAGES_ENABLED": "true", "SIGNAL_ENABLED": "true", "SIGNAL_NUMBER": number})
+        assert s.signal_enabled is False
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert "SIGNAL_NUMBER must be" in logged and (not number or number not in logged)
+
+    def test_refusal_not_a_problem_while_messages_are_off(self):
+        s = _settings({"SIGNAL_ENABLED": "true", "SIGNAL_NUMBER": "nope"})
+        assert s.signal_enabled is False and s.messages_config_problems == 0

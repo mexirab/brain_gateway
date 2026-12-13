@@ -325,3 +325,10 @@ def test_log_ring_stores_scrubbed_lines(configured_secrets):
     assert SECRET not in entry["message"]
     assert "[PROBE] failed with <redacted>" in entry["message"]
     assert "RuntimeError: token <redacted>" in entry["message"]
+
+
+def test_redact_secrets_scrubs_the_signal_number(monkeypatch):
+    """Not a secret, but personal and in every Signal API path (also URL-encoded there)."""
+    monkeypatch.setattr(settings, "signal_number", "+15550001111", raising=False)
+    out = redaction.redact_secrets("GET /v1/receive/%2B15550001111 for +15550001111")
+    assert "15550001111" not in out and out.count(redaction.REDACTED) == 2

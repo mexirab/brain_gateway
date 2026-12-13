@@ -582,6 +582,43 @@ jobs:
             echo "::endgroup::"
           fi
 
+          # Signal (signal-api, profile `signal`, docs/MESSAGES.md → Signal): only
+          # where the owner turned the profile on (`config --services` lists a
+          # profiled service only while COMPOSE_PROFILES in .env names it), so
+          # a signal-cli bump deploys on merge. Last, after monitoring: an
+          # optional sidecar must not hold up the rest. The orchestrator step
+          # created signal-net. A plain `up` recreates only on a changed config;
+          # a restart costs nothing (manual receive mode: what arrives meanwhile
+          # waits on Signal's server). Not healthy in 90 s is a warning only
+          # (MessagesSourceDown covers it at runtime); a neighbour on signal-net
+          # fails the deploy (the API has no auth). Never print its logs: they
+          # carry the account's phone number, and this repo's CI logs are public.
+          if grep -qE "^docker-compose\.yml$" <<<"$CHANGED" \
+              && docker compose config --services 2>/dev/null | grep -qx signal-api; then
+            echo "::group::Updating signal-api"
+            docker compose up -d signal-api || echo "::warning::docker compose up -d signal-api failed (an image pull?): Signal messages wait on Signal's server until it runs."
+            signal_ok=false
+            for i in $(seq 1 45); do
+              if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' signal-api 2>/dev/null)" = healthy ]; then signal_ok=true; break; fi
+              sleep 2
+            done
+            if [ "$signal_ok" != true ]; then
+              echo "::warning::signal-api not healthy after 90s: Signal messages wait on Signal's server until it is. Read 'docker logs signal-api' on Jupiter (not here: it holds the phone number)."
+              docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' signal-api || true
+            fi
+            # Runtime twin of test_signal_api_hardening.py: the API has no auth,
+            # so nothing but the orchestrator may share its network. Only
+            # extras fail the deploy: a signal-api that isn't running (crash
+            # loop, pull error) is the warning above, not a networking error.
+            sg_extra="$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' gateway_nerves_signal-net | xargs -n1 | grep -vxE 'brain-orchestrator|signal-api' | xargs || true)"
+            sg_other_nets="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' signal-api 2>/dev/null | xargs -n1 | grep -vx gateway_nerves_signal-net | xargs || true)"
+            if [ -n "$sg_extra" ] || [ -n "$sg_other_nets" ]; then
+              echo "::error::Unexpected Signal networking: gateway_nerves_signal-net also holds [$sg_extra]; signal-api is also on [$sg_other_nets]. Expected brain-orchestrator and signal-api alone on gateway_nerves_signal-net, and signal-api on nothing else. Remove the extra with docker network disconnect <network> <container>."
+              exit 1
+            fi
+            echo "::endgroup::"
+          fi
+
           # Record what we just deployed so the next run diffs from here.
           echo "$HEAD_SHA" > "$MARKER"
           echo "Deploy complete at $(date -Iseconds)"

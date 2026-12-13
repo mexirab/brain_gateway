@@ -1,13 +1,13 @@
 # Messages on the Light Phone
 
-The **Comms** app on the Light Phone (jess-light `comms/`, its own tool next to Jess) shows recent conversations from iMessage (and later Signal and WhatsApp) and answers them by typing. Jess's Home shows how many are unread. Jupiter collects them into one local store; the phone reads it through the Light bridge (`/light/v1/messages/*`, docs/LIGHT_PHONE.md).
+The **Comms** app on the Light Phone (jess-light `comms/`, its own tool next to Jess) shows recent conversations from iMessage and Signal (WhatsApp later) and answers them by typing. Jess's Home shows how many are unread. Jupiter collects them into one local store; the phone reads it through the Light bridge (`/light/v1/messages/*`, docs/LIGHT_PHONE.md).
 
-Default off: `MESSAGES_ENABLED=false`, `IMESSAGE_ENABLED=false`.
+Default off: `MESSAGES_ENABLED=false`, `IMESSAGE_ENABLED=false`, `SIGNAL_ENABLED=false` (and the `signal-api` container only runs with the compose profile `signal`).
 
 | Source | How Jupiter reaches it | Status |
 |---|---|---|
 | iMessage | BlueBubbles Server on an always-on Mac (LAN), polled every 30 s | Built (slice 1) |
-| Signal | `signal-cli-rest-api` on Jupiter, linked to the iPhone at home | Planned |
+| Signal | `signal-cli-rest-api` (container `signal-api`) on Jupiter, linked to the iPhone at home as a secondary device; one websocket kept open | Built |
 | WhatsApp | whatsmeow REST bridge on Jupiter, linked to the iPhone at home | Planned |
 
 Triage by the local brain and digests are planned (slice 3). Until then, the phone shows an unread count (`messages_unread` in `/status` and `/sync`) and, from Jess 1.5.2, a count-only notification ("2 new messages", never who) that buzzes when the count rises (**Waking the phone**, below).
@@ -25,8 +25,10 @@ Triage by the local brain and digests are planned (slice 3). Until then, the pho
 - **Losing the key:** a new key is made and the old rows are wiped (their ids and ciphertext belong to the old key); the next poll backfills. To start over, remove `data/app/messages/` as a whole and restart. Never delete the key alone.
 - **Not quite only a cache:** the store also holds your mutes and the record of conversations you removed from the Light (no content, gone after `MESSAGES_KEEP_DAYS` + 1 day). A new key or a removed store forgets both (a removed conversation can come back with the last 48 h of the backfill) (Jess's Home count jumps) and gives every conversation a new id, so replies still waiting on the phone come back there as "Not sent: that conversation is gone" (tap to edit and send again). A thread pruned after 90 days idle loses its mute too.
 - **On the phone (Comms):** replies waiting for signal, notes about replies Jupiter refused (with your text, kept 14 days) and a map of sent replies' ids, in the app's private storage, wiped with its pairing. Conversations and other people's text stay in memory while the screen is open. A reply that waited 24 h isn't sent on its own: it becomes a note to send by hand.
-- **Not stored at all:** attachments (shown as `[attachment]`), tapbacks, group events (renamed, added, left).
-- **Never in logs:** logs carry thread / message id prefixes, counts and error codes. Never names, addresses or text.
+- **Disappearing messages (Signal):** Jupiter deletes its copy when Signal would (owner's choice 2026-12-12). Someone else's message starts its timer once you've read it (opened on the Light, answered, or read on the iPhone); yours start when sent, a reply from the Light included. They go within 30 s of the timer running out (`bgw_messages_expired_total`), and never outlive `MESSAGES_KEEP_DAYS` anyway. A message deleted for everyone by its sender goes at once; an edited one is replaced.
+- **Signal's account** (its identity keys, which can send as you, and the contact list) lives in the `signal-api` container's own volume `signal-cli-data`, outside `data/`. Never backed up, on purpose: an old copy of Signal's session state breaks sessions, and losing it only means linking again (below). The orchestrator doesn't mount it.
+- **Not stored at all:** attachments (shown as `[attachment]`; Signal's are never even downloaded), tapbacks and reactions, group events (renamed, added, left), Signal stories, calls and typing.
+- **Never in logs:** logs carry thread / message id prefixes, counts and error codes. Never names, addresses or text, nor the Signal account's number (it is in every Signal API path: `redaction` scrubs it as a backstop). `signal-api`'s own container log holds that number and stays on Jupiter: promtail never ships it to Loki (only `brain-*` containers go there).
 - **No model sees messages** in this slice, and no LLM tool can send one: only an explicit reply from an approved phone sends.
 
 ## iMessage: set up the Mac
@@ -52,7 +54,7 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
    ```
    It should answer `{"status":200,"message":"Ping received!","data":"pong"}`.
 
-## Turn it on (Jupiter)
+## iMessage: turn it on (Jupiter)
 
 1. In `.env`:
    ```
@@ -77,6 +79,44 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
    - Sideload Comms, run `python3 scripts/light_pair.py …` once and scan its code with Comms (docs/LIGHT_PHONE.md → Setup). A pairing window never approves Comms (like Budget): the script prints the waiting device and the `light_pair.py --approve <id>` to run; check the id matches the app. `light_pair.py --list` then shows `tool=comms`. Paired against an older deploy, the app only says "Jupiter didn't understand that." and Jupiter logs `[LIGHT] Device <id8> refused: bad_tool`: deploy, then run `light_pair.py` again.
    - Send a first reply to a conversation you control: `docker logs brain-orchestrator --since 5m 2>&1 | grep '\[MESSAGES\] Reply'` shows `via imessage: sent`, and `sum by (result) (bgw_messages_sent_total)` shows `sent`, then `confirmed` within ~30 s. `send_failed` = BlueBubbles needs Automation → Messages on the Mac.
 
+## Signal: set up Jupiter
+
+Signal runs in its own container, `signal-api` (signal-cli-rest-api, pinned in `docker-compose.yml`), linked to the Signal account on the iPhone at home as a **secondary device**, like Signal Desktop. The iPhone stays the primary: keep it on Wi-Fi and signed in to Signal. Do these in order; each step says how to check it.
+
+1. **Start the container.** On Jupiter, in `/home/labadmin/gateway_nerves`, add `signal` to `COMPOSE_PROFILES` in `.env` (comma-separated, e.g. `COMPOSE_PROFILES=advanced,light,signal`: check what is there first with `grep '^COMPOSE_PROFILES=' .env`), then:
+   ```
+   docker compose up -d signal-api
+   docker inspect -f '{{.State.Health.Status}} read_only={{.HostConfig.ReadonlyRootfs}}' signal-api
+   ```
+   Within a minute it says `healthy read_only=true`. It publishes no port: the API has no password, so only the orchestrator (on `signal-net`) reaches it. CI keeps it up to date from then on (a merge that changes `docker-compose.yml` runs `docker compose up -d signal-api`).
+2. **Link it to the iPhone. The QR code is a secret** (whoever scans it first links Jupiter to *their* account): open it yourself, in your own terminal, and delete it after. On your Mac:
+   ```
+   mkdir -m 700 -p ~/signal-link && ssh labadmin@jupiter-amds "cd /home/labadmin/gateway_nerves && docker compose exec -T signal-api curl -sf 'http://127.0.0.1:8080/v1/qrcodelink?device_name=Jess%20on%20Jupiter'" > ~/signal-link/qr.png && open ~/signal-link/qr.png
+   ```
+   On the iPhone: Signal → Settings → Linked devices → **Link new device** (+), scan the code, confirm. If Signal offers to transfer your message history, choose not to (signal-cli can't take it). Each run makes a new code; one not scanned within a minute or two expires: run it again. Then:
+   ```
+   rm -r ~/signal-link
+   ssh labadmin@jupiter-amds "cd /home/labadmin/gateway_nerves && docker compose restart signal-api && sleep 20 && docker compose exec -T signal-api curl -s http://127.0.0.1:8080/v1/accounts"
+   ```
+   The last line lists your number: Jupiter is linked. The iPhone's Linked devices shows "Jess on Jupiter".
+3. **Switch Signal on in Jess.** In `.env` (messages are already on for iMessage):
+   ```
+   SIGNAL_ENABLED=true
+   SIGNAL_NUMBER=+1XXXXXXXXXX
+   ```
+   - `SIGNAL_NUMBER` is the iPhone's Signal number in E.164 form (`+`, country code, number; no spaces). Leave `SIGNAL_API_URL` out: compose sets it to `signal-api`'s fixed address on `signal-net` (`10.213.252.2`, `SIGNAL_API_ADDRESS`). Jess calls it by that IP, never by name, so nothing else answering to "signal-api" on the network can stand in.
+   - Then `docker compose up -d --force-recreate orchestrator`.
+   - A refused setting turns Signal off with one `[CONFIG]` ERROR line naming the reason, and `MessagesConfigInvalid` fires.
+4. **Check.** `curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(grep '^API_TOKEN=' .env | cut -d= -f2-)") localhost:8888/api/messages/status`: `sources.signal.up` turns `true` within a minute. What arrived between linking and now is stored as read (`[MESSAGES] signal: first start, N recent messages stored as read`). Then one check, so Jess can later tell when Signal stops talking to this device (`check_failed`), from your Mac:
+   ```
+   ssh labadmin@jupiter-amds "cd /home/labadmin/gateway_nerves && docker compose exec -T signal-api curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/v1/devices/\$(grep '^SIGNAL_NUMBER=' .env | cut -d= -f2- | sed 's/+/%2B/')"
+   ```
+   `200` = the device list works for a linked device (Jess then also catches an outdated signal-cli). Anything else: tell Claude; Jess still catches an unlink, but not an outdated client, until that is solved.
+5. **Test.** Have someone send you a Signal message (one you send yourself lands as your own "Note to Self", not as new):
+   - within 30 s `[MESSAGES] signal: 1 new (1 incoming, 1 unread)` appears in `docker logs brain-orchestrator`;
+   - Comms lists the conversation; from Comms 1.2.0, rows say "Signal · …" when the list mixes services;
+   - reply from Comms: the reply shows on the iPhone in that chat, `[MESSAGES] Reply … via signal: sent` is logged, and `sum by (result) (bgw_messages_sent_total{source="signal"})` shows `sent`.
+
 ## How it works
 
 - **Poll** (`jobs_messages.poll_messages`, every `MESSAGES_POLL_SECONDS`): BlueBubbles always sorts its answers by date, while only chat.db's row id grows with arrival. So Jupiter asks for complete row-id windows (`ROWID > a AND ROWID <= a + 100`) and moves its cursor to the highest row id stored. A message that arrives late with an old date (a Mac catching up on a backlog) is never skipped, and a gap of deleted messages is stepped over.
@@ -84,6 +124,13 @@ BlueBubbles Server runs on a Mac that stays on, signed in to your Apple ID in Me
   - Jupiter refuses an answer with rows outside the window it asked for (`bad_response`): a BlueBubbles that ignored the filter would otherwise pour old history into the store.
   - History that arrives late (a Mac still syncing iCloud): messages older than `MESSAGES_KEEP_DAYS` aren't stored at all, and ones dated before both the backfill window and the last time a poll stored something are stored as read (never at the cost of an older message still unread). So Home doesn't show hundreds of old "new" messages, while a backlog after the Mac was down overnight still shows as new.
   - Photos and other attachments show as `[attachment]`; nothing is downloaded.
+- **Signal** (`signal_source.py`): a forever task keeps one websocket open to `signal-api` (`/v1/receive/<number>`, json-rpc mode with `JSON_RPC_RECEIVE_MODE=manual`). In manual mode signal-cli fetches from Signal only while that websocket is attached; otherwise messages wait on Signal's server, so a deploy or a restart loses nothing (the default mode would drop what arrives while nobody listens). Frames are stored as they come, in batches of up to half a second; the 30 s poll reports the listener's health and hands over its counts (so the INFO line, the unread count and the wake work as for iMessage). Reconnects back off from 2 to 60 s.
+  - **First start:** what queued on Signal's server before Jupiter first connected (between linking and switching Signal on) is stored as read and wakes nothing. Later, a backlog after an outage counts as new, as for iMessage.
+  - **Threads** are one per contact (their Signal id, not their number: Signal often hides numbers) or per group; a message's key is its sender plus Signal's sent time, so only its sender can delete or edit it.
+  - **Your own messages** sent from the iPhone arrive as sync messages (stored as yours, read). Reading a conversation on the iPhone marks it read here too (Signal's read sync), which iMessage can't do.
+  - **Names:** the name you gave the contact (a Signal nickname, else your address-book name as the iPhone syncs it), else their number, else `~` and the name they chose for their Signal profile: anyone can call themselves anything there, so a stranger named "Mum" shows as "~Mum". A thread never trades a better kind of name for a worse one. Groups: the group's name (Comms marks groups). Contacts and groups are read from `signal-api` every 10 min, and at once for an unknown sender (at most once a minute).
+  - **Every 10 min** the poll also checks Jupiter is still linked: the account is in signal-cli and Signal still accepts this device (`not_linked` otherwise).
+  - **Replies** go out through `POST /v2/send` (to the contact's id, or the group), with the same `client_msg_id` / `resend` rules as iMessage. signal-cli applies the chat's disappearing timer itself. A reply can't be confirmed by a later copy as iMessage's echo does (signal-cli doesn't receive its own sends), so a send whose answer was lost stays `sending` and reads as failed after 15 min. A group reply some members didn't get counts as sent (WARNING with the count). The iPhone shows the reply in the chat (Signal syncs it).
 - **Waking the phone** (`jobs_messages._wake_for_messages`): a poll that stores a message raising the unread count (from someone else, in a thread you haven't muted, dated after what you've read: `unread` in the poll's INFO line) asks for one push wake of the Jess app (`light_push.fire_wake("messages", jess_only=True)`, an empty POST: docs/LIGHT_PHONE.md → Push). Never for a muted thread, your own messages, the phone's reply echoes, late history stored read or a backfill. At most one wake per 2 min (`MESSAGE_WAKE_MIN_SECONDS`), then one trailing wake for what came in meanwhile, so a busy group chat doesn't buzz the phone every 30 s. None while Jess is muted (Do Not Disturb: sleep mode or a timed mute).
   - **Today it reaches nothing:** LightOS gives sideloaded apps no push endpoint, so every wake counts `bgw_light_push_total{reason="messages",result="no_devices"}` and the count arrives at Jess's 15-minute check-in. It needs no change on Jupiter the day an endpoint appears, but `LIGHT_PUSH_ALLOWED_HOSTS` must name Light's push host (docs/LIGHT_PHONE.md → Push).
   - **On the phone** (Jess 1.5.2, jess-light `Notice.kt`): Jess's one notification is Jupiter's banner plus "N new messages". Every post buzzes (LightOS gives a tool no silent post), so it is posted only for news: a new banner, or a count above what the last post covered. A lower count (you read some in Comms) never buzzes: without a card the notification just clears; with one it stays as posted, so a reminder never disappears because you read a message. While Jess is muted (`dnd: true` in `/sync`, sent to the Jess app only) a rise is taken as seen: no buzz then, and none for it afterwards; Home still shows the count. The first check-in after installing 1.5.2 takes the waiting count as seen.
@@ -108,7 +155,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 
 | What | Effect | Signal |
 |---|---|---|
-| The Mac sleeps, shuts down or loses the network | No new iMessages; replies fail | `MessagesSourceDown` after 30 min (quiet Pushover); `[MESSAGES] imessage not reachable (unreachable)` once in the logs; `/api/messages/status` |
+| The Mac sleeps, shuts down or loses the network | No new iMessages; replies fail | `MessagesSourceDown` after 30 min (quiet Pushover); `[MESSAGES] imessage not answering (unreachable)` once in the logs; `/api/messages/status` |
 | Messages signs out (Apple asks to re-verify the Apple ID) | BlueBubbles answers, but nothing new arrives and sends fail | `MessagesSendFailing` once a reply fails and none goes out in 6 h; replies show `failed`. Check Messages on the Mac |
 | A macOS update resets Full Disk Access / Automation | Polls fail or sends fail | `MessagesSourceDown` (polls, often `http_5xx`), `MessagesSendFailing` (sends). Re-grant the permissions |
 | BlueBubbles loses the Contacts permission | Threads show numbers instead of names | One WARNING `[MESSAGES] iMessage contact lookup failed`; `bgw_messages_contact_lookups_total{result="error"}` |
@@ -117,6 +164,14 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 | The Mac's IP changed | Polls fail (`unreachable`) | `MessagesSourceDown`; give the Mac a DHCP reservation or use its tailnet address |
 | The Mac or its Messages database is replaced | Its row ids start again below Jupiter's cursor | Detected within ~25 min (a message dated 15+ min after the cursor last moved, below it, never seen before; a Send Later or fast-clock message dated ahead doesn't count): one ERROR `cursor … is past the Mac's newest row`, then a fresh 48 h backfill in which what arrived since the swap stays unread (`bgw_messages_skipped_total{reason="cursor_reset"}`) |
 | SMS (green bubbles) | Reach the Mac only while the iPhone is on and forwards texts to it | — |
+| `signal-api` stopped or restarting | No new Signal messages (they wait on Signal's server and arrive when it's back); replies fail (`unreachable`) | `MessagesSourceDown` after 30 min, reason `disconnected` / `unreachable` / `connecting`: `docker compose ps signal-api`, `docker compose up -d signal-api` |
+| `signal-api` crash-looping, or the websocket dropping again and again | Messages arrive late or not at all | Reason `flapping` (3 drops of a live websocket within 10 min; it clears after 10 min without one) → `MessagesSourceDown`; `bgw_messages_reconnects_total{source="signal"}` |
+| The iPhone unlinked Jupiter (or Signal dropped it after about 30 days without Jupiter connecting) | Nothing arrives; replies fail | Reason `not_linked` at the next 10-minute check, `MessagesSourceDown` 30 min later; replies fail `not_linked` (`MessagesSendFailing`). Link again (Signal: set up Jupiter, step 2); the old link's queue is gone |
+| signal-cli too old for Signal (Signal changes its protocol now and then and refuses old clients) | Receiving or sending fails after a Signal update | Reason `check_failed` (3 account checks in a row failed, a minute apart; `signal-api` itself being down doesn't count, and the device check counts once it has worked, remembered across restarts) → `MessagesSourceDown`; replies fail (`MessagesSendFailing`). Jupiter's internet down causes it too. Otherwise bump `signal-api`'s pinned image (`docker-compose.yml`, a PR; CI recreates it). Check its releases every month or two anyway |
+| The message store refuses Signal messages (disk full, permissions) | The batch in hand is lost; then Jupiter stops fetching (the rest waits on Signal's server) and checks the store with a test write before every reconnect | ERROR `[MESSAGES] Signal: the store refused … receiving paused until it works` (once per 10 min), `bgw_messages_skipped_total{reason="store_failed"}` → `MessagesLost` at once; a store refusing every write also keeps the source down (`store_failed` → `MessagesSourceDown`) |
+| CI's deploy says "Unexpected Signal networking" | That deploy and every later one stop at that step (the deploy marker isn't written) | Something else joined `gateway_nerves_signal-net`: `docker network disconnect` it, re-run the job. "signal-api not healthy" is only a warning (the deploy goes on) |
+| Signal asks this device for a captcha (rate limit, rare) | Replies fail `throttled` | `MessagesSendFailing`. Send from the iPhone for a while; it lifts. signal-cli-rest-api's `/v1/accounts/{number}/rate-limit-challenge` can answer it |
+| Signal contacts can't be read | Threads show numbers (or `~` profile names) | One WARNING `[MESSAGES] Signal contact lookup failed`; `bgw_messages_contact_lookups_total{source="signal",result="error"}` |
 | The phone didn't buzz for a new message | Today expected until the check-in (no push endpoint); otherwise see the runbook | monitoring/README.md → Messages on the Light Phone → "The phone didn't buzz" |
 
 ## Known limits
@@ -133,10 +188,23 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **Plain http on the LAN** unless `BLUEBUBBLES_URL` is the Mac's tailnet address: BlueBubbles has one password for its whole API (read and send), and it crosses the network every 30 s.
 - **A lost phone** with its LIGHT_TOKEN can read 14 days of messages (2FA codes forwarded to the Mac included) and send as you until it's removed: `scripts/light_pair.py --remove <id8>` first (docs/LIGHT_PHONE.md → Rotating the token / losing the phone).
 - **Removing is the Light's copy only**, by design: nothing is deleted on the iPhone or the Mac. For about 15 days after a removal the store keeps its record: the conversation's opaque id, two times and the mute (and the removed replies' random phone ids). With the key, someone who tries every phone number could tell that a conversation with that number was removed, and when (less than the store itself shows them); `rm -r data/app/messages/` is the full wipe. A message from the other side delivered to the Mac late, dated before the newest one Jupiter had when you removed the conversation, stays off the Light (the iPhone has it). After a new store key (the key file lost, or `data/app/messages/` removed) the 48 h backfill can bring a removed conversation back with its last 48 h: the removal records went with the old key. A removal is a whole conversation; single messages can't be removed.
-- **Edits and unsends** made after a message was stored aren't picked up (the store keeps what arrived first).
+- **Edits and unsends** of iMessages made after a message was stored aren't picked up (the store keeps what arrived first). Signal's are.
+- **Signal history starts at linking:** nothing older reaches Jupiter (signal-cli can't take Signal's history transfer).
+- **Signal: read state doesn't go back** to the iPhone (Comms sends no read receipts). Reading on the iPhone does reach Jess.
+- **Signal: replying to a message request** (someone not in your contacts) from the Light shares your Signal profile with them, as accepting the request on the iPhone would.
+- **Signal: a burst while Jupiter is stalled** can lose messages: `signal-api` keeps 64 frames for a slow reader and drops the rest (logged only at its debug level). Jupiter reads frames as they come; the risk is an event loop stalled for seconds during a burst. A message signal-cli handed over just as the orchestrator stopped is lost too (Signal already counted it delivered).
+- **Signal: a quiet link that stopped receiving** (signal-cli's subscription failing without closing the websocket or sending errors) looks healthy until the account check fails (`check_failed`, or `not_linked`) or a send fails. `bgw_messages_last_frame_timestamp_seconds` (Grafana "Signal Last Frame": receipts and typing count too) and `/api/messages/status` → `sources.signal.listener` show how long it has been quiet.
+- **Signal: a reply whose answer was lost** (a timeout or a 5xx from `signal-api`) can't be confirmed later as iMessage's are (signal-cli never receives its own sends): it reads failed after 15 min, and "send again" may deliver a second copy. Any 2xx counts as sent.
+- **Signal: a backlog read on the iPhone** while Jupiter was away still wakes the phone once (the batch is counted before the iPhone's reads in it are applied).
+- **Signal: group names and members' timers** are what members set: Comms marks groups; a group's disappearing timer on Jupiter follows your own messages only (a member's message can't shorten it for your replies). So until you've written in a group from the iPhone since its timer was set, your Light replies there stay on Jupiter up to 14 days (Signal still deletes them everywhere else on time).
+- **Signal: `signal-api` can reach the LAN** (its network isn't internal: it needs Signal's servers); Jupiter's own ports are closed to it once `jess-docker-input` enforces.
+- **Signal: a changed safety number** (a contact reinstalled Signal) is accepted without asking, as the iPhone does by default (owner's choice 2026-12-12: `JSON_RPC_TRUST_NEW_IDENTITIES=always`). One difference: for a contact you marked *verified*, the iPhone blocks sending after a change; Jupiter sends anyway, and the Light shows nothing. Check on the iPhone if that matters for someone.
+- **Signal: a lost `signal-cli-data` volume** (or `docker compose down -v`) unlinks Jupiter: link again.
 - **Messages with no chat** in BlueBubbles' answer (orphans in chat.db) are stepped over. If Messages ever wrote a message's chat link after the message itself and a poll fell in between, that message would be passed for good; Messages is believed to write both at once.
 - **AppleScript escaping** of a reply's text is BlueBubbles' own; Jupiter only removes control characters. Only an approved phone can send.
 
 ## Turning it off
 
 Set `MESSAGES_ENABLED=false` and recreate the orchestrator. The store stays on disk and keeps being pruned (a startup WARNING says so) until you remove it: `docker compose stop orchestrator`, `rm -r data/app/messages/`, `docker compose up -d orchestrator`. Removing the directory is also how to wipe everything Jess holds of your conversations (mutes included; see "Not quite only a cache" above).
+
+**Signal alone:** set `SIGNAL_ENABLED=false` and recreate the orchestrator, then unlink "Jess on Jupiter" on the iPhone (Signal → Settings → Linked devices), stop the container and delete its account: `docker compose stop signal-api && docker compose rm -f signal-api && docker volume rm gateway_nerves_signal-cli-data`, and take `signal` out of `COMPOSE_PROFILES`. Signal threads already in the store age out like any other (or remove the store as above).

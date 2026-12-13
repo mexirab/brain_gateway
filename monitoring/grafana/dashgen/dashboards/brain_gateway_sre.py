@@ -1581,8 +1581,9 @@ def build() -> dict:
 
     # ------------------------------------------------- Light Phone Messages
     # The store behind the Light Phone's Comms app (jobs_messages.py,
-    # docs/MESSAGES.md, off by default): each source (iMessage = BlueBubbles on
-    # the Mac mini) polled every MESSAGES_POLL_SECONDS. No data = MESSAGES_ENABLED
+    # docs/MESSAGES.md, off by default): iMessage (BlueBubbles on the Mac mini,
+    # polled window by window) and Signal (signal-api on Jupiter, a websocket the
+    # poll checks), both every MESSAGES_POLL_SECONDS. No data = MESSAGES_ENABLED
     # is off. Alerts: MessagesSourceDown, MessagesSendFailing, MessagesConfigInvalid,
     # MessagesPruneStale (monitoring/README.md → Messages on the Light Phone).
     r, y = row_divider("Light Phone Messages", y)
@@ -1603,7 +1604,11 @@ def build() -> dict:
                     },
                 }
             ],
-            description="Last poll worked (UP) or failed / not run yet (DOWN). No data = messages are off.",
+            description=(
+                "Last poll worked (UP) or failed / not run yet (DOWN). No data = messages are off. Signal UP = its "
+                "websocket to signal-api is open, not dropping every run, and Jupiter is still linked (checked every "
+                "10 min): not proof a message arrived (see Signal Last Frame)."
+            ),
         ),
         stat(
             "Since Last Good Poll",
@@ -1619,8 +1624,8 @@ def build() -> dict:
             "sum by (kind) (bgw_messages_stored)",
             legend="{{kind}}",
             graph_mode="none",
-            description="Threads and messages in the store; refreshed at start, after the nightly prune "
-            "and after a conversation is removed from the phone.",
+            description="Threads and messages in the store; refreshed at start, after the nightly prune, "
+            "after disappearing messages expire and after a conversation is removed from the phone.",
         ),
         stat(
             "Since Last Prune",
@@ -1640,7 +1645,20 @@ def build() -> dict:
             description="Messages asked for but not running: a refused setting, a store that didn't open, or Light off (MessagesConfigInvalid).",
         )
     )
-    row, y = grid_row(messages_stats, y, heights=[5, 5, 5, 5, 5])
+    messages_stats.append(
+        stat(
+            "Signal Last Frame",
+            "time() - max by (source) (bgw_messages_last_frame_timestamp_seconds)",
+            legend="{{source}}",
+            unit="s",
+            graph_mode="none",
+            description=(
+                "When signal-api last delivered anything (a message, a receipt, typing). Hours on an active "
+                "account with Signal UP: check /api/messages/status → sources.signal.listener. No data = Signal off."
+            ),
+        )
+    )
+    row, y = grid_row(messages_stats, y, heights=[5, 5, 5, 5, 5, 5])
     panels.extend(row)
     messages_graphs = [
         timeseries(
@@ -1648,9 +1666,13 @@ def build() -> dict:
             [("sum by (source, reason) (increase(bgw_messages_poll_errors_total[1h])) > 0", "{{source}} {{reason}}")],
             unit="none",
             description=(
-                "timeout/unreachable: Mac asleep or its IP changed. bad_password: BLUEBUBBLES_PASSWORD changed. "
-                "http_5xx: macOS reset Full Disk Access. bad_response: BlueBubbles' API changed. poll_timeout: "
-                "a backlog (it catches up window by window). error: Jupiter side, see the [MESSAGES] ERROR line."
+                "iMessage: timeout/unreachable: Mac asleep or its IP changed. bad_password: BLUEBUBBLES_PASSWORD "
+                "changed. http_5xx: macOS reset Full Disk Access. bad_response: BlueBubbles' API changed. "
+                "poll_timeout: a backlog (it catches up window by window). Signal: disconnected/unreachable/"
+                "connecting: the websocket to signal-api is down; flapping: 3 drops within 10 min; not_linked: "
+                "link again; check_failed: signal-cli can't reach Signal (no internet, or too old: bump the image); "
+                "store_failed: the store refuses writes (nothing is fetched). error: Jupiter side, see the "
+                "[MESSAGES] ERROR line."
             ),
         ),
         timeseries(
@@ -1676,11 +1698,13 @@ def build() -> dict:
         ),
         timeseries(
             "Light Replies by Result (1d)",
-            [("sum by (result) (increase(bgw_messages_sent_total[1d])) > 0", "{{result}}")],
+            [("sum by (source, result) (increase(bgw_messages_sent_total[1d])) > 0", "{{source}} {{result}}")],
             unit="none",
             description=(
-                "sent = out. timeout/transport_error/http_5xx/bad_response = may have gone out (left 'sending' "
-                "until the poll sees it). busy/rate_limited = refused by the phone's limits."
+                "sent = out. timeout/transport_error/http_5xx/bad_response = may have gone out (left 'sending'; "
+                "iMessage: until the poll sees its copy; Signal: no copy ever comes, so it reads failed after 15 "
+                "min). untrusted_identity/not_linked/throttled (Signal) = refused. busy/rate_limited = the "
+                "phone's limits."
             ),
         ),
     ]
@@ -1688,14 +1712,27 @@ def build() -> dict:
         timeseries(
             "Skipped / Contact Lookups (1d)",
             [
-                ("sum by (reason) (increase(bgw_messages_skipped_total[1d])) > 0", "skipped {{reason}}"),
-                ("sum by (result) (increase(bgw_messages_contact_lookups_total[1d])) > 0", "lookups {{result}}"),
+                (
+                    "sum by (source, reason) (increase(bgw_messages_skipped_total[1d])) > 0",
+                    "{{source}} skipped {{reason}}",
+                ),
+                (
+                    "sum by (source, result) (increase(bgw_messages_contact_lookups_total[1d])) > 0",
+                    "{{source}} lookups {{result}}",
+                ),
+                ("sum by (source) (increase(bgw_messages_expired_total[1d])) > 0", "{{source}} expired"),
+                (
+                    "sum by (source) (increase(bgw_messages_reconnects_total[1d])) > 0",
+                    "{{source}} reconnects",
+                ),
             ],
             unit="none",
             description=(
-                "skipped: tapbacks and group events are normal; a jump in malformed/empty means BlueBubbles' "
+                "skipped: tapbacks and group events are normal; a jump in malformed/empty means the source's "
                 "answers changed; removed = copies of a conversation the owner removed from the Light (a jump = "
-                "a re-backfill). lookups error: BlueBubbles can't read the Mac's Contacts (threads show numbers)."
+                "a re-backfill); store_failed (Signal) = received but lost. lookups error: the source can't read "
+                "contacts (threads show numbers). expired = disappearing messages deleted on time. reconnects "
+                "(Signal's websocket): a few a day is normal (deploys)."
             ),
         )
     )

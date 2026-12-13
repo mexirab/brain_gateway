@@ -726,6 +726,14 @@ async def _shutdown_logic():
     except Exception as e:
         logger.debug("[LIGHT] Shutdown job count failed: %s", type(e).__name__)
 
+    # Signal's websocket listener (messages wait on Signal's server meanwhile).
+    try:
+        from orchestrator import signal_source
+
+        await signal_source.stop()
+    except Exception as e:  # noqa: BLE001 — shutdown goes on
+        logger.debug("[MESSAGES] Signal listener stop failed: %s", type(e).__name__)
+
     satellite_task = getattr(shared, "voice_satellite_task", None)
     if satellite_task is not None:
         import contextlib
@@ -873,7 +881,7 @@ async def _startup_logic():
                 logger.info(
                     "[MESSAGES] Store ready; sources: %s",
                     ", ".join(jobs_messages.enabled_sources())
-                    or "none (IMESSAGE_ENABLED off or refused: see [CONFIG])",
+                    or "none (IMESSAGE_ENABLED / SIGNAL_ENABLED off or refused: see [CONFIG])",
                 )
     jobs_messages.preseed_metrics(polling=_cfg.messages_enabled and _cfg.light_enabled and messages_store.is_ready())
     if _cfg.comfyui_enabled:
@@ -1780,13 +1788,18 @@ async def _startup_logic():
         )
         logger.info(f"[SCHEDULER] Closet temperature check every 10 min ({shared.profile.closet_temp_sensor})")
 
-    # Messages on the Light Phone: poll each source (iMessage via BlueBubbles)
-    # while the Light bridge (their one reader so far) is on; prune the store
-    # at startup and nightly whenever it's open, whatever else is on.
-    from orchestrator import jobs_messages, messages_store
+    # Messages on the Light Phone: poll each source (iMessage via BlueBubbles,
+    # Signal's listener health) while the Light bridge (their one reader so
+    # far) is on; prune the store at startup and nightly whenever it's open,
+    # whatever else is on.
+    from orchestrator import jobs_messages, messages_store, signal_source
 
     if messages_store.is_ready():
         polling = _cfg.messages_enabled and _cfg.light_enabled and bool(jobs_messages.enabled_sources())
+        if polling and "signal" in jobs_messages.enabled_sources():
+            # Signal: a websocket kept open (forever task, cancelled in _shutdown_logic).
+            # Messages wait on Signal's server while it is closed (receive mode manual).
+            signal_source.start()
         if polling:
             jobs_messages.quiet_scheduler_lines()
             scheduler.add_job(
@@ -1799,6 +1812,18 @@ async def _startup_logic():
                 coalesce=True,
                 replace_existing=True,
             )
+        # Disappearing messages (Signal) go on time whatever else is on.
+        jobs_messages.quiet_scheduler_lines()
+        scheduler.add_job(
+            jobs_messages.expire_messages,
+            trigger="interval",
+            seconds=jobs_messages.EXPIRE_SECONDS,
+            id="messages_expire",
+            name=jobs_messages.EXPIRE_JOB_NAME,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
         scheduler.add_job(
             jobs_messages.prune_messages,
             trigger="cron",

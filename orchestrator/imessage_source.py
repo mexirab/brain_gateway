@@ -577,14 +577,8 @@ async def poll(client: httpx.AsyncClient, soft_deadline: Optional[float] = None)
 # Send
 # ---------------------------------------------------------------------------
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-
-
-def clean_outgoing(value: str) -> str:
-    """The reply as sent and stored: control characters (but newlines and
-    tabs) removed, then the store's own cleaning (``messages_store.clean_text``,
-    NFC), so the reply and the echo the poll brings back compare equal."""
-    return messages_store.clean_text(_CONTROL.sub("", value)).strip()
+# The reply as sent and stored (moved to the store: every source cleans alike).
+clean_outgoing = messages_store.clean_outgoing
 
 
 async def send(client: httpx.AsyncClient, ref: str, body: str, temp_guid: str) -> Optional[str]:

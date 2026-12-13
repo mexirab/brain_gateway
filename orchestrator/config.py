@@ -12,7 +12,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Callable, Dict, List
 
 from dotenv import load_dotenv
 from pydantic import PrivateAttr, ValidationInfo, field_validator, model_validator
@@ -683,6 +683,15 @@ class Settings(BaseSettings):
     bluebubbles_url: str = ""  # e.g. http://10.0.0.50:1234
     bluebubbles_password: str = ""  # BlueBubbles' server password (≥ 16 of A-Z a-z 0-9 . _ ~ -, no other secret's)
     imessage_backfill_hours: int = 48  # first start reads this much history (marked read)
+    # Signal via signal-cli-rest-api (compose service signal-api, profile
+    # `signal`), linked to the iPhone as a secondary device (signal_source.py).
+    # The API has no auth: the URL must be signal-api's fixed address on
+    # signal-net (an IP in SIGNAL_NET_SUBNET, never a name DNS could answer),
+    # plain http, no user / path / query. Compose passes both.
+    signal_enabled: bool = False
+    signal_api_url: str = "http://10.213.252.2:8080"
+    signal_net_subnet: str = "10.213.252.0/29"
+    signal_number: str = ""  # the linked account's number, E.164 (+15551234567). Personal: never logged
     # Set by validate_messages_config: settings that asked for messages but were
     # refused (exported as bgw_messages_config_problems, alert MessagesConfigInvalid).
     messages_config_problems: int = 0
@@ -1182,6 +1191,8 @@ class Settings(BaseSettings):
             not os.path.isabs(db_path) or os.path.basename(os.path.dirname(os.path.normpath(db_path))) != "messages"
         ):
             refuse("messages_enabled", "MESSAGES_DB_PATH must be an absolute path inside a directory named messages")
+        if self.signal_enabled:
+            self._validate_signal_config(refuse)
         if not self.imessage_enabled:
             return self
         if not self.messages_enabled:
@@ -1223,6 +1234,59 @@ class Settings(BaseSettings):
         if reason:
             refuse("imessage_enabled", reason)
         return self
+
+    def _validate_signal_config(self, refuse: Callable[[str, str], None]) -> None:
+        """Signal's half of ``validate_messages_config``. signal-cli-rest-api has
+        no authentication and gets message text and the owner's number, so its
+        URL must be signal-api's fixed address on signal-net: an IP inside
+        ``SIGNAL_NET_SUBNET`` (a name would let any DNS answer stand in, e.g. a
+        LAN device called signal-api via a search domain; a LAN IP would invite
+        publishing the API), plain http, nothing but scheme, host and port. The
+        number is the linked account's (E.164); it is never logged, nor echoed
+        in the refusal."""
+        import ipaddress
+        import logging
+        import re
+        from urllib.parse import urlsplit
+
+        if not self.messages_enabled:
+            logging.getLogger(__name__).warning(
+                "[CONFIG] SIGNAL_ENABLED=true does nothing while MESSAGES_ENABLED is off."
+            )
+        reason = None
+        try:
+            url = urlsplit(self.signal_api_url)
+            host = url.hostname or ""
+            port_ok = url.port is None or 0 < url.port < 65536
+        except ValueError:
+            url, host, port_ok = None, "", False
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            address = None
+        try:
+            subnet = ipaddress.ip_network(self.signal_net_subnet)
+        except ValueError:
+            subnet = None
+        ip_ok = (
+            address is not None
+            and subnet is not None
+            and address.version == subnet.version
+            and address in subnet
+            and any(address in net for net in _MESSAGES_NETWORKS if net.version == address.version)
+        )
+        if url is None or url.scheme != "http" or not port_ok:
+            reason = "SIGNAL_API_URL must be http://<signal-api's address on signal-net>:<port>"
+        elif url.username or url.password or "@" in url.netloc:
+            reason = "SIGNAL_API_URL must not carry a user or password"
+        elif not ip_ok:
+            reason = "SIGNAL_API_URL must be signal-api's IP inside SIGNAL_NET_SUBNET (a private range), not a name"
+        elif url.query or url.fragment or url.path not in ("", "/"):
+            reason = "SIGNAL_API_URL must be just http://host:port"
+        elif not re.fullmatch(r"\+[1-9][0-9]{6,14}", self.signal_number):
+            reason = "SIGNAL_NUMBER must be the linked account's number in E.164 form (+ and 7-15 digits)"
+        if reason:
+            refuse("signal_enabled", reason)
 
     @model_validator(mode="after")
     def validate_voice_satellite_config(self) -> "Settings":

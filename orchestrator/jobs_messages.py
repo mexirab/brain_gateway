@@ -1,8 +1,12 @@
 """Messages for the Light Phone: the poll and prune jobs, and each source's health.
 
 ``poll_messages`` runs every ``MESSAGES_POLL_SECONDS`` (``max_instances=1``,
-coalesced) and asks each enabled source what's new (only iMessage so far:
-``imessage_source``). All sources share one deadline per run
+coalesced) and asks each enabled source what's new: iMessage
+(``imessage_source``, polled window by window) and Signal (``signal_source``,
+whose websocket listener stores messages as they arrive: its poll reports the
+listener's health and hands over its counts). ``expire_messages`` (its own
+30 s job whenever a store is open) deletes disappearing messages whose timer
+ran out (``messages_store.prune_expired``, ``bgw_messages_expired_total``). All sources share one deadline per run
 (``_run_budget()``, 80 % of the interval): a source gets a soft deadline (it
 starts no new window after it, and keeps what it stored) and a hard one
 (``asyncio.wait_for``), so a hung source can't hold the job past its next turn.
@@ -55,16 +59,18 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from orchestrator import imessage_source, light_push, messages_store
+from orchestrator import imessage_source, light_push, messages_store, signal_source
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     MESSAGES_CONFIG_PROBLEMS,
+    MESSAGES_EXPIRED_TOTAL,
     MESSAGES_INGESTED_TOTAL,
     MESSAGES_LAST_OK,
     MESSAGES_LAST_PRUNE,
     MESSAGES_POLL_DURATION,
     MESSAGES_POLL_ERRORS_TOTAL,
+    MESSAGES_RECONNECTS_TOTAL,
     MESSAGES_SENT_TOTAL,
     MESSAGES_SKIPPED_TOTAL,
     MESSAGES_SOURCE_UP,
@@ -89,6 +95,8 @@ SEND_RESULTS = (
     "http_3xx",
     "http_4xx",
     "send_failed",
+    "untrusted_identity",
+    "not_linked",
     "busy",
     "rate_limited",
     "error",
@@ -96,7 +104,18 @@ SEND_RESULTS = (
 
 # bgw_messages_skipped_total reasons, pre-created per polling source so increase() sees the first
 # one after a restart (for "removed", the only trace of a message a removal kept out).
-SKIP_REASONS = ("tapback", "event", "empty", "malformed", "old", "cursor_reset", "removed")
+SKIP_REASONS = (
+    "tapback",
+    "event",
+    "empty",
+    "malformed",
+    "old",
+    "cursor_reset",
+    "removed",
+    "undecryptable",
+    "stream_error",
+    "store_failed",
+)
 
 # source → {"up": bool | None, "last_ok": epoch | 0, "error": reason | None, "down_since": epoch | 0,
 #           "logged_at": monotonic of the last state log}
@@ -109,7 +128,9 @@ def enabled_sources() -> List[str]:
     """Sources configured to run."""
     if not settings.messages_enabled:
         return []
-    return [s for s, on in (("imessage", imessage_source.configured()),) if on]
+    # Signal first: its poll does no I/O but the 10-minute check, so a slow Mac (iMessage's
+    # windows) can't use up the shared budget and mark a healthy Signal poll_timeout.
+    return [s for s, on in (("signal", signal_source.configured()), ("imessage", imessage_source.configured())) if on]
 
 
 def available() -> bool:
@@ -145,7 +166,10 @@ def _record_error(source: str, reason: str, exc: Optional[BaseException] = None)
             logger.error("[MESSAGES] %s poll failed: %s at %s", source, exc_brief(exc), exc_where(exc))
         elif going_down:
             logger.warning(
-                "[MESSAGES] %s not answering (%s); retrying every %ds", source, reason, settings.messages_poll_seconds
+                "[MESSAGES] %s not answering (%s); checked again every %ds",
+                source,
+                reason,
+                settings.messages_poll_seconds,
             )
         else:
             logger.warning("[MESSAGES] %s still not answering, now %s", source, reason)
@@ -172,7 +196,12 @@ async def _poll_imessage(soft_deadline: float) -> Dict[str, int]:
         return await imessage_source.poll(client, soft_deadline)
 
 
-_POLLERS = {"imessage": _poll_imessage}
+async def _poll_signal(soft_deadline: float) -> Dict[str, int]:
+    return await signal_source.poll(soft_deadline)
+
+
+_POLLERS = {"imessage": _poll_imessage, "signal": _poll_signal}
+_SOURCE_ERRORS = (imessage_source.BlueBubblesError, signal_source.SignalError)
 
 
 async def poll_messages() -> None:
@@ -189,7 +218,7 @@ async def poll_messages() -> None:
             continue
         try:
             result = await asyncio.wait_for(_POLLERS[source](started + remaining * 0.6), timeout=remaining)
-        except imessage_source.BlueBubblesError as e:
+        except _SOURCE_ERRORS as e:
             _record_error(source, e.code)
             continue
         except TimeoutError:
@@ -204,6 +233,30 @@ async def poll_messages() -> None:
         _count(source, result)
         unread += result.get("unread", 0)
     _wake_for_messages(unread)
+
+
+EXPIRE_JOB_NAME = "Expire disappearing messages"
+EXPIRE_SECONDS = 30
+
+
+async def expire_messages() -> None:
+    """Disappearing messages whose timer ran out go now, not at the nightly
+    prune: every EXPIRE_SECONDS whenever a store is open (messages or the
+    Light bridge off included), and at each prune. Never raises."""
+    if not messages_store.is_ready():
+        return
+    try:
+        expired = await asyncio.to_thread(messages_store.prune_expired)
+    except Exception as e:  # noqa: BLE001 — never break the poll
+        logger.error("[MESSAGES] Expiring disappearing messages failed: %s at %s", exc_brief(e), exc_where(e))
+        return
+    for source, n in expired.items():
+        MESSAGES_EXPIRED_TOTAL.labels(source=source).inc(n)
+    if expired:
+        try:
+            await refresh_gauges()  # bgw_messages_stored, else stale until the nightly prune
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[MESSAGES] Store counts unavailable: %s", exc_brief(e))
 
 
 def _wake_for_messages(unread: int) -> None:
@@ -259,6 +312,14 @@ def _count(source: str, result: Dict[str, int]) -> None:
     if result.get("revived"):
         # log-safe: a source name and a count. No thread id, like the removal's own line.
         logger.info("[MESSAGES] %s: %d removed conversations came back (a newer message)", source, result["revived"])
+    if result.get("edited") or result.get("deleted"):
+        # log-safe: a source name and counts
+        logger.info(
+            "[MESSAGES] %s: %d edited, %d deleted for everyone by their sender",
+            source,
+            result.get("edited", 0),
+            result.get("deleted", 0),
+        )
     if result.get("backfill"):
         logger.info("[MESSAGES] %s: first start, %d recent messages stored as read", source, result["backfill"])
     elif result.get("new") or result.get("matched") or result.get("named") or result.get("removed"):
@@ -279,6 +340,7 @@ async def prune_messages() -> Optional[Dict[str, int]]:
     """Retention (at startup and nightly) + the stored-count gauges. Never raises."""
     if not messages_store.is_ready():
         return None
+    await expire_messages()
     try:
         removed = await asyncio.to_thread(messages_store.prune)
     except Exception as e:  # noqa: BLE001
@@ -322,6 +384,10 @@ def preseed_metrics(polling: bool) -> None:
             MESSAGES_SENT_TOTAL.labels(source=source, result=result)
         for reason in SKIP_REASONS:
             MESSAGES_SKIPPED_TOTAL.labels(source=source, reason=reason)
+        MESSAGES_EXPIRED_TOTAL.labels(source=source)
+        if source == "signal":
+            for reason in ("disconnected", "unreachable", "timeout", "bad_response", "store_failed", "error"):
+                MESSAGES_RECONNECTS_TOTAL.labels(source=source, reason=reason)
         seen = messages_store.cursor_updated_at(source)
         if seen:
             MESSAGES_LAST_OK.labels(source=source).set(seen)
@@ -329,13 +395,14 @@ def preseed_metrics(polling: bool) -> None:
 
 
 class _QuietPollRuns(logging.Filter):
-    """Drop APScheduler's per-run INFO lines for the poll job (warnings stay)."""
+    """Drop APScheduler's per-run INFO lines for the poll and expiry jobs (warnings stay)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.levelno > logging.INFO:
             return True
         try:
-            return POLL_JOB_NAME not in record.getMessage()
+            message = record.getMessage()
+            return POLL_JOB_NAME not in message and EXPIRE_JOB_NAME not in message
         except Exception:  # noqa: BLE001 — never lose a line over a filter
             return True
 

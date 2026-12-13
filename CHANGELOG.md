@@ -4,6 +4,34 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Messages: Signal, the second source (2026-12-12)
+
+Branch `claude/magical-northcutt-7df1ba` (from main after PR #254), with Comms 1.2.0 in jess-light (`feat/comms-signal`).
+
+### Why
+Nadim moved to the Light Phone and decided (2026-12-11) that iMessage, Signal and WhatsApp all go through the Messages hub, with the old iPhone at home as the Signal primary. This adds Signal; WhatsApp is a later task. Owner's choices 2026-12-12: disappearing messages keep their timer on Jupiter too, and a contact's changed safety number doesn't block replies (as on the iPhone).
+
+### Added
+- **`signal-api` container** (`bbernhard/signal-cli-rest-api:0.102`, digest-pinned, compose profile `signal`): signal-cli linked to the iPhone as a secondary device, json-rpc mode with `JSON_RPC_RECEIVE_MODE=manual` (messages wait on Signal's server while Jupiter isn't listening; the default mode drops them). No published port (the API has no auth), its own `signal-net` with the orchestrator only (fixed subnet `10.213.252.0/29`; signal-api at `10.213.252.2`, called by IP so no DNS answer can stand in), uid 1000, no capabilities, read-only root, our own healthcheck, attachments never downloaded, account in the named volume `signal-cli-data` (never backed up; the orchestrator doesn't mount it). CI's deploy updates it last where the profile is on (not healthy = a warning) and fails on any other container on `signal-net`.
+- **`orchestrator/signal_source.py`**: a forever websocket listener stores messages as they arrive (batches of up to 0.5 s; backoff 2–60 s, reset only after a stable connection; a batch the store refuses twice pauses receiving); `poll()` reports its health to `jobs_messages` (down, `flapping` = 3 drops within 10 min, `stream_error`, `store_failed`: a test write before every connection, so a broken store fetches nothing), checks every 10 min that Jupiter is still linked (`not_linked`; 3 failed checks in a row with signal-api answering = `check_failed`, the device list remembered across restarts), refreshes names, and hands over the counts (unread → the existing phone wake). Sync messages are accepted only from the own account; a group's timer only from the owner; message times never later than now. Owner-only listener detail in `/api/messages/status`. Maps signal-cli's envelopes: messages, your own from the iPhone, read syncs (reading on the iPhone reads here too), delete for everyone, edits, timer changes; skips reactions, group events, undecryptable frames. Names: your contact name or Signal nickname, else the number, else `~` + the sender's self-chosen profile name. Sends through `/v2/send` with the same reply rules as iMessage.
+- **Disappearing messages** (`messages_store`): `expire_seconds` / `expires_at` columns (migrated in place), timers start when read (someone else's) or sent (yours, Light replies included), `prune_expired()` from a 30 s job whenever a store is open (and at each prune), `bgw_messages_expired_total{source}`.
+- **Metrics** `bgw_messages_reconnects_total{source,reason}`, `bgw_messages_last_frame_timestamp_seconds{source}`; skip reasons `undecryptable`, `stream_error`, `store_failed`; send results `untrusted_identity`, `not_linked`. Grafana "Light Phone Messages" now splits replies, skips and lookups by source and adds a Signal Last Frame stat.
+- **Settings** `SIGNAL_ENABLED` (default off), `SIGNAL_NUMBER` (E.164), `SIGNAL_API_URL` (set by compose from `SIGNAL_API_ADDRESS`; must be an IP inside `SIGNAL_NET_SUBNET`), refused with `MessagesConfigInvalid` otherwise; compose-only `SIGNAL_NET_SUBNET`, `SIGNAL_NET_RANGE`, `SIGNAL_API_ADDRESS`.
+
+### Changed
+- `messages_store`: one-to-one Signal threads never trade a better kind of name for a worse one (`name_rank`: contact > number > `~profile`; iMessage unchanged); `clean_outgoing` moved here (an alias stays in `imessage_source`); new `mark_read_upto`, `delete_message`, `replace_text`, `set_thread_timer`, `thread_names`.
+- `jobs_messages`: Signal in `enabled_sources()` (polled first: a slow Mac can't use up its budget) / `_POLLERS`; the "not answering" WARNING says "checked again every N s".
+- `messages_store`: WAL-truncate WARNINGs at most one per kind every 10 min.
+- `routes_light_messages`: replies go out through their thread's source (`_SENDERS["signal"]`).
+- `redaction` also scrubs `SIGNAL_NUMBER` (raw and URL-encoded); `log_config` quiets the `websockets` logger (Signal's receive URL holds the number).
+- Alerts `MessagesSourceDown`, `MessagesSendFailing`, `MessagesConfigInvalid`: Signal reasons and hints; the send-failing regex has the new codes. New quiet alert **`MessagesLost`** (any `store_failed` frame in the last hour: messages that reached Jupiter and are gone), on the messages route.
+
+### Upgrade actions
+Nothing changes until you choose to: the deploy recreates the orchestrator (it joins `signal-net`), Signal stays off. To turn it on, follow `docs/MESSAGES.md` → Signal: set up Jupiter (profile + container, link with the QR, which is a secret, then `SIGNAL_ENABLED` + `SIGNAL_NUMBER` and a recreate). Sideload Comms 1.2.0 (`/tmp/jess-apk/comms-1.2.0.apk`) for the "Signal ·" row label and "Reply to … on Signal".
+
+### Files
+`docker-compose.yml`, `.github/workflows/ci.yml`, `orchestrator/signal_source.py`, `orchestrator/messages_store.py`, `orchestrator/jobs_messages.py`, `orchestrator/routes_light_messages.py`, `orchestrator/imessage_source.py`, `orchestrator/config.py`, `orchestrator/orchestrator.py`, `orchestrator/metrics.py`, `orchestrator/redaction.py`, `orchestrator/log_config.py`, `monitoring/prometheus/alert-rules.yml`, tests (`test_signal_source.py`, `test_signal_api_hardening.py`, additions to `test_messages_store.py`, `test_routes_light_messages.py`, `test_redaction.py`), docs.
+
 ## [Unreleased] — Messages: wake the Light Phone for new messages (2026-12-12)
 
 Branch `feat/messages-light-wake` (from main after PR #253), with Jess 1.5.2 in jess-light (`feat/jess-message-notify`, on top of jess-light main with Comms 1.1.0).

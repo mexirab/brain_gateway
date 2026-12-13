@@ -10,7 +10,8 @@ later turn.
 
 ``redact_secrets`` replaces every configured setting whose name ends in
 ``_token``, ``_key``, ``_password`` or ``_secret`` (read at call time, so a
-rotated value is covered), the ``api_key`` the profile YAML gave a model or TTS
+rotated value is covered; also URL-encoded), ``SIGNAL_NUMBER`` (personal, and in
+every Signal API path), the ``api_key`` the profile YAML gave a model or TTS
 backend (``shared.init_backends``: a raw key, or a ``${ENV}`` it resolved, that
 no setting holds), and drops the userinfo part of any URL. It is a backstop:
 handlers should still return class-only error text, as ``helios_power`` and
@@ -36,6 +37,7 @@ import logging
 import re
 import sys
 from typing import List, Tuple
+from urllib.parse import quote
 
 from orchestrator.config import settings as _settings
 from orchestrator.metrics import LOG_LINES_WITHHELD_TOTAL
@@ -45,6 +47,9 @@ REDACTED = "<redacted>"
 _SECRET_SUFFIXES = ("_token", "_key", "_password", "_secret")
 # Settings whose names match but whose values are not secret (a file path).
 _NOT_SECRET = frozenset({"model_ssh_key"})
+# Not secrets, but personal values that sit in URLs (Signal's API paths carry the
+# account's number): scrubbed too, also in their URL-encoded form.
+_PERSONAL = ("signal_number",)
 # Shorter values are skipped: replacing a 3-letter test value would mangle
 # ordinary words, and no real token is this short.
 _MIN_SECRET_LEN = 8
@@ -66,7 +71,7 @@ def _secret_names() -> Tuple[str, ...]:
     # log filter calls this for every record, so the ~300-field scan runs once.
     return tuple(
         name for name in type(_settings).model_fields if name not in _NOT_SECRET and name.endswith(_SECRET_SUFFIXES)
-    )
+    ) + tuple(name for name in _PERSONAL if name in type(_settings).model_fields)
 
 
 def _backend_api_keys() -> List[object]:
@@ -85,7 +90,7 @@ def _secret_values() -> List[str]:
     for value in [getattr(_settings, name, None) for name in _secret_names()] + _backend_api_keys():
         if not isinstance(value, str):
             continue
-        for candidate in (value, value.strip()):
+        for candidate in (value, value.strip(), quote(value.strip(), safe="")):
             if len(candidate) >= _MIN_SECRET_LEN:
                 values.add(candidate)
     # Longest first, so a secret that contains another is replaced whole.

@@ -61,6 +61,16 @@ removal waits while a reply is still on its way (``remove_thread``). A new
 store key wipes them too (the ids change), so a re-backfill can bring back the
 last ``IMESSAGE_BACKFILL_HOURS``.
 
+**Disappearing messages** (Signal; owner's choice 2026-12-12: honor the
+timer). A message carries its chat's timer (``expire_seconds``); ``expires_at``
+is when it goes. The owner's own messages and Light replies tick from sending;
+someone else's from when the owner reads the thread (on the phone, by
+answering, or on the iPhone: a read sync), Signal's own rule
+(``_start_timers``). ``prune_expired`` deletes them every poll run; the
+14-day cap applies as to everything. A message its author deleted for
+everyone (``delete_message``) goes at once, and an edit replaces the stored
+text (``replace_text``). iMessage items carry no timer: nothing changes for them.
+
 Sync SQLite, called through ``asyncio.to_thread`` (same as ``inbox.py``).
 Logs carry id prefixes and counts, never names, addresses or text.
 """
@@ -107,7 +117,8 @@ CREATE TABLE IF NOT EXISTS msg_threads (
     muted INTEGER NOT NULL DEFAULT 0,
     last_at REAL NOT NULL DEFAULT 0,
     last_read_at REAL NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    expire_seconds INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS msg_threads_by_last ON msg_threads (muted, last_at DESC);
 
@@ -122,9 +133,15 @@ CREATE TABLE IF NOT EXISTS msg_messages (
     at REAL NOT NULL,
     status TEXT NOT NULL,
     client_msg_id TEXT,
+    expire_seconds INTEGER NOT NULL DEFAULT 0,
+    expires_at REAL,
     UNIQUE (thread_id, client_msg_id)
 );
 CREATE INDEX IF NOT EXISTS msg_messages_by_thread ON msg_messages (thread_id, at);
+
+-- One row, rewritten by write_probe: a live source checks the store takes writes before it
+-- fetches anything it can't give back (Signal acknowledges what it hands over).
+CREATE TABLE IF NOT EXISTS msg_write_probe (id INTEGER PRIMARY KEY CHECK (id = 1), at REAL NOT NULL);
 
 CREATE TABLE IF NOT EXISTS msg_cursors (
     source TEXT PRIMARY KEY,
@@ -151,6 +168,7 @@ CREATE TABLE IF NOT EXISTS msg_removed_replies (
 
 _cipher: Any = None
 _id_key: bytes = b""
+_wal_warned: Dict[str, float] = {}  # _truncate_wal's last WARNING per kind (monotonic)
 _cipher_lock = threading.Lock()
 _ready = False
 _key_was_new = False
@@ -202,6 +220,8 @@ def init() -> None:
     with contextlib.suppress(OSError):
         os.chmod(directory, 0o700)
     init_db(_db_path(), SCHEMA_SQL, foreign_keys=True)
+    with _db() as conn:
+        _migrate(conn)
     for path in (_db_path(), _db_path() + "-wal", _db_path() + "-shm"):
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
@@ -224,6 +244,24 @@ def init() -> None:
                     removals,
                 )
     _ready = True
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Columns added after a store may already exist on disk (``CREATE TABLE
+    IF NOT EXISTS`` leaves an old table as it is): the disappearing-message
+    timers (Signal). Then their index, which needs the column."""
+    added = {
+        "msg_threads": (("expire_seconds", "INTEGER NOT NULL DEFAULT 0"),),
+        "msg_messages": (("expire_seconds", "INTEGER NOT NULL DEFAULT 0"), ("expires_at", "REAL")),
+    }
+    for table, columns in added.items():
+        have = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS msg_messages_by_expiry ON msg_messages (expires_at) WHERE expires_at IS NOT NULL"
+    )
 
 
 def is_ready() -> bool:
@@ -328,6 +366,16 @@ def clean_text(value: Optional[str]) -> str:
     return unicodedata.normalize("NFC", _UNSAFE.sub("", _LINE_SEPARATORS.sub("\n", value or "")))
 
 
+_OUTGOING_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def clean_outgoing(value: str) -> str:
+    """A reply as sent and stored, whatever its source: control characters
+    (but newlines and tabs) removed, then ``clean_text`` (NFC), so the reply and
+    an echo the source brings back compare equal."""
+    return clean_text(_OUTGOING_CONTROL.sub("", value)).strip()
+
+
 def _clip(value: Optional[str], limit: int) -> str:
     return clean_text(value).strip()[:limit]
 
@@ -404,6 +452,12 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                 out["revived"] += tid in removed
             if conn.execute("SELECT 1 FROM msg_messages WHERE msg_key = ?", (key,)).fetchone():
                 continue
+            expire = _expire_seconds(item)
+            if expire is not None and item.get("thread_timer", True):
+                # The chat's current timer, from its newest message (a Light reply carries it).
+                conn.execute(
+                    "UPDATE msg_threads SET expire_seconds = ? WHERE id = ? AND last_at <= ?", (expire, tid, at)
+                )
             if from_me and (was := _match_reply(conn, tid, key, body, at)):
                 # The echo of a reply sent from the Light: it says nothing about
                 # what the owner has read (a message from the other side may
@@ -415,8 +469,9 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                 # lock); if the key is taken anyway, it's already stored.
                 inserted = conn.execute(
                     "INSERT OR IGNORE INTO msg_messages"
-                    " (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " (id, thread_id, source, msg_key, from_me, sender_enc, body_enc, at, status,"
+                    " expire_seconds, expires_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         uuid.uuid4().hex,
                         tid,
@@ -427,6 +482,10 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                         _enc(body),
                         at,
                         "sent" if from_me else "received",
+                        expire or 0,
+                        # The owner's own message: its timer runs from sending. Someone
+                        # else's: from when it is read (_start_timers).
+                        at + expire if from_me and expire else None,
                     ),
                 ).rowcount
                 if not inserted:
@@ -442,8 +501,35 @@ def ingest(source: str, items: Iterable[Dict[str, Any]], history_before: Optiona
                     conn.execute("UPDATE msg_threads SET last_read_at = MAX(last_read_at, ?) WHERE id = ?", (at, tid))
                 elif _counts_as_unread(conn, tid, at):
                     out["unread"] += 1
+                if expire is not None:  # a source with timers (Signal): what is read now starts ticking
+                    _start_timers(conn, tid, now)
             conn.execute("UPDATE msg_threads SET last_at = MAX(last_at, ?) WHERE id = ?", (at, tid))
     return out
+
+
+MAX_EXPIRE_SECONDS = 400 * 86400  # longer timers than Signal offers are garbage, not a timer
+
+
+def _expire_seconds(item: Dict[str, Any]) -> Optional[int]:
+    """A message's disappearing timer in seconds (0: none), or None when its
+    source has no timers (iMessage items don't carry the key)."""
+    if "expire_seconds" not in item:
+        return None
+    value = item["expire_seconds"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_EXPIRE_SECONDS:
+        return 0
+    return value
+
+
+def _start_timers(conn: sqlite3.Connection, tid: str, now: float) -> None:
+    """Disappearing messages from someone else start their timer once read
+    (Signal's rule): every one in ``tid`` the owner has now read, not yet ticking."""
+    conn.execute(
+        "UPDATE msg_messages SET expires_at = ? + expire_seconds WHERE thread_id = ? AND from_me = 0"
+        " AND expire_seconds > 0 AND expires_at IS NULL"
+        " AND at <= (SELECT last_read_at FROM msg_threads WHERE id = ?)",
+        (now, tid, tid),
+    )
 
 
 def _counts_as_unread(conn: sqlite3.Connection, tid: str, at: float) -> bool:
@@ -516,8 +602,14 @@ def _upsert_thread(
     stored = _dec(row["name_enc"]) if row["name_enc"] else None
     stored_is_name = bool(stored) and stored != UNREADABLE and not looks_like_address(stored)
     # Never replace a contact's name with a bare number (a contact lookup that
-    # failed this time); a new real name, or a first name, is taken.
-    if name and stored != name and not (stored_is_name and looks_like_address(name)):
+    # failed this time); a new real name, or a first name, is taken. One-to-one:
+    # never a worse kind of name at all (a number for a profile name: name_rank).
+    if (
+        name
+        and stored != name
+        and not (stored_is_name and looks_like_address(name))
+        and (is_group or source == "imessage" or name_rank(name) >= name_rank(stored))
+    ):
         conn.execute("UPDATE msg_threads SET name_enc = ? WHERE id = ?", (_enc(name), tid))
     if bool(row["is_group"]) != is_group:
         conn.execute("UPDATE msg_threads SET is_group = ? WHERE id = ?", (int(is_group), tid))
@@ -538,6 +630,13 @@ def _match_reply(conn: sqlite3.Connection, tid: str, key: str, body: str, at: fl
             conn.execute("UPDATE msg_messages SET msg_key = ?, status = 'sent' WHERE id = ?", (key, row["id"]))
             return row["status"], row["at"]
     return None
+
+
+def write_probe() -> None:
+    """A real committed write (a WAL frame), so a full disk or a read-only
+    store fails here, before a live source takes messages. Raises on failure."""
+    with _db() as conn:
+        conn.execute("INSERT OR REPLACE INTO msg_write_probe (id, at) VALUES (1, ?)", (time.time(),))
 
 
 def get_cursor(source: str) -> Optional[str]:
@@ -604,6 +703,43 @@ def looks_like_address(value: str) -> bool:
     """A phone number or an email address rather than a contact's name."""
     value = value.strip()
     return bool(value) and ("@" in value or (set(value) <= _PHONE_CHARS and any(c.isdigit() for c in value)))
+
+
+PROFILE_NAME_MARK = "~"  # a self-chosen profile name (Signal), not one the owner gave
+
+
+def clean_name(name: str) -> str:
+    """A name as the store keeps it (``_clip``): compare with what it holds."""
+    return _clip(name, MAX_NAME_CHARS)
+
+
+def name_rank(name: Optional[str]) -> int:
+    """How much a one-to-one thread's name says about who it is: 3 a name the
+    owner gave (a contact), 2 an address (number, email), 1 a name the person
+    chose for themselves (``~Name``: anyone can call themselves anything), 0 none."""
+    name = (name or "").strip()
+    if not name or name == UNREADABLE:
+        return 0
+    if name.startswith(PROFILE_NAME_MARK):
+        return 1
+    return 2 if looks_like_address(name) else 3
+
+
+def thread_names(source: str, limit: int = 500) -> List[Tuple[str, str, Optional[str], bool]]:
+    """``(thread_id, ref, name, is_group)`` of a source's most recent threads
+    (readable ones only), for a rename sweep."""
+    out: List[Tuple[str, str, Optional[str], bool]] = []
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, ref_enc, name_enc, is_group FROM msg_threads WHERE source = ? ORDER BY last_at DESC LIMIT ?",
+            (source, limit),
+        ).fetchall()
+    for row in rows:
+        ref = _dec(row["ref_enc"])
+        if ref and ref != UNREADABLE:
+            name = _dec(row["name_enc"]) if row["name_enc"] else None
+            out.append((row["id"], ref, name, bool(row["is_group"])))
+    return out
 
 
 def set_thread_name(tid: str, name: str) -> None:
@@ -748,7 +884,7 @@ def counts() -> Dict[str, Any]:
 
 def mark_read(tid: str) -> bool:
     with _db() as conn:
-        return (
+        found = (
             conn.execute(
                 "UPDATE msg_threads SET last_read_at = MAX(last_read_at,"
                 " COALESCE((SELECT MAX(at) FROM msg_messages WHERE thread_id = ? AND from_me = 0), 0)) WHERE id = ?",
@@ -756,14 +892,107 @@ def mark_read(tid: str) -> bool:
             ).rowcount
             > 0
         )
+        if found:
+            _start_timers(conn, tid, time.time())
+        return found
 
 
 def mark_all_read(source: str) -> int:
     """Every thread of a source read up to its newest message (after a backfill)."""
     with _db() as conn:
-        return conn.execute(
+        changed = conn.execute(
             "UPDATE msg_threads SET last_read_at = MAX(last_read_at, last_at) WHERE source = ?", (source,)
         ).rowcount
+        conn.execute(
+            "UPDATE msg_messages SET expires_at = ? + expire_seconds WHERE source = ? AND from_me = 0"
+            " AND expire_seconds > 0 AND expires_at IS NULL"
+            " AND at <= (SELECT last_read_at FROM msg_threads t WHERE t.id = msg_messages.thread_id)",
+            (time.time(), source),
+        )
+        return changed
+
+
+def mark_read_upto(source: str, source_msg_ids: Iterable[str]) -> int:
+    """The owner read these messages on another device (Signal's read sync from
+    the iPhone): each one's thread is read up to it, and its timers start.
+    Messages the store doesn't have are passed over. Returns threads changed."""
+    now = time.time()
+    changed = 0
+    with _db() as conn:
+        for source_msg_id in source_msg_ids:
+            row = conn.execute(
+                "SELECT thread_id, at FROM msg_messages WHERE msg_key = ?", (msg_key(source, source_msg_id),)
+            ).fetchone()
+            if row is None:
+                continue
+            changed += conn.execute(
+                "UPDATE msg_threads SET last_read_at = ? WHERE id = ? AND last_read_at < ?",
+                (row["at"], row["thread_id"], row["at"]),
+            ).rowcount
+            _start_timers(conn, row["thread_id"], now)
+    return changed
+
+
+def set_thread_timer(source: str, ref: str, seconds: int) -> bool:
+    """A chat's disappearing timer changed (a message with no text of its own):
+    a Light reply carries it from now on. Only for a thread the store has."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 <= seconds <= MAX_EXPIRE_SECONDS:
+        return False
+    with _db() as conn:
+        return (
+            conn.execute(
+                "UPDATE msg_threads SET expire_seconds = ? WHERE id = ?", (seconds, thread_id(source, ref))
+            ).rowcount
+            > 0
+        )
+
+
+def delete_message(source: str, source_msg_id: str) -> int:
+    """Its author deleted it for everyone (Signal's remote delete): Jupiter's
+    copy goes too (overwritten: ``secure_delete``). The key includes the
+    author, so nobody else's delete can match it. Returns rows deleted."""
+    with _db() as conn:
+        deleted = conn.execute("DELETE FROM msg_messages WHERE msg_key = ?", (msg_key(source, source_msg_id),)).rowcount
+    if deleted:
+        _truncate_wal("a deleted message")
+    return deleted
+
+
+def replace_text(source: str, source_msg_id: str, text: str) -> int:
+    """Its author edited it (Signal): the stored text becomes the new one.
+    Returns rows changed (0: not stored, nothing to do)."""
+    body = _clip(text, MAX_BODY_CHARS)
+    if not body:
+        return 0
+    with _db() as conn:
+        changed = conn.execute(
+            "UPDATE msg_messages SET body_enc = ? WHERE msg_key = ?", (_enc(body), msg_key(source, source_msg_id))
+        ).rowcount
+    if changed:
+        _truncate_wal("an edited message")  # the old text must not linger in the WAL
+    return changed
+
+
+def prune_expired() -> Dict[str, int]:
+    """Disappearing messages whose timer ran out (Signal): deleted now, not at
+    the nightly prune. Every poll run; cheap (a partial index). Returns the
+    rows deleted per source."""
+    now = time.time()
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        due = {
+            row["source"]: row["n"]
+            for row in conn.execute(
+                "SELECT source, COUNT(*) AS n FROM msg_messages WHERE expires_at IS NOT NULL AND expires_at <= ?"
+                " GROUP BY source",
+                (now,),
+            )
+        }
+        if due:
+            conn.execute("DELETE FROM msg_messages WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+    if due:
+        _truncate_wal("expired messages")
+    return due
 
 
 def set_muted(tid: str, muted: bool) -> bool:
@@ -828,8 +1057,13 @@ def _truncate_wal(after: str) -> bool:
     with _db() as conn:
         busy, log, done = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     if busy or (log > 0 and done < log):
+        # At most one WARNING per kind every 10 min (expiries can come every poll run).
+        now = time.monotonic()
+        level = logging.WARNING if now - _wal_warned.get(after, float("-inf")) >= 600 else logging.DEBUG
+        if level == logging.WARNING:
+            _wal_warned[after] = now
         # log-safe: a fixed phrase and page counts, no content
-        logger.warning("[MESSAGES] WAL not truncated after %s (%d of %d pages; database busy)", after, done, log)
+        logger.log(level, "[MESSAGES] WAL not truncated after %s (%d of %d pages; database busy)", after, done, log)
         return False
     return True
 
@@ -854,9 +1088,10 @@ def add_outgoing(tid: str, client_msg_id: str, text: str) -> Tuple[Optional[Dict
             return None, False
         source = thread["source"]
         cur = conn.execute(
-            "INSERT OR IGNORE INTO msg_messages (id, thread_id, source, from_me, body_enc, at, status, client_msg_id)"
-            " VALUES (?, ?, ?, 1, ?, ?, 'sending', ?)",
-            (uuid.uuid4().hex, tid, source, _enc(text), now, client_msg_id),
+            "INSERT OR IGNORE INTO msg_messages"
+            " (id, thread_id, source, from_me, body_enc, at, status, client_msg_id, expire_seconds)"
+            " VALUES (?, ?, ?, 1, ?, ?, 'sending', ?, (SELECT expire_seconds FROM msg_threads WHERE id = ?))",
+            (uuid.uuid4().hex, tid, source, _enc(text), now, client_msg_id, tid),
         )
         created = cur.rowcount > 0
         row = conn.execute(
@@ -871,6 +1106,7 @@ def add_outgoing(tid: str, client_msg_id: str, text: str) -> Tuple[Optional[Dict
                 "(SELECT MAX(at) FROM msg_messages WHERE thread_id = ? AND from_me = 0), 0)) WHERE id = ?",
                 (now, tid, tid),
             )
+            _start_timers(conn, tid, now)
     status = row["status"]
     if status == "sending" and now - row["at"] > SENDING_EXPIRES_SECONDS:
         status = "failed"
@@ -918,8 +1154,14 @@ def retry_outgoing(tid: str, client_msg_id: str) -> Optional[str]:
 
 def set_sent(message_id: str, source: str, source_msg_id: Optional[str]) -> None:
     """The source accepted a reply. With its message id, an echo the poll
-    already stored for it is folded into this row."""
+    already stored for it is folded into this row. A reply in a chat with a
+    disappearing timer starts ticking now."""
     with _db() as conn:
+        conn.execute(
+            "UPDATE msg_messages SET expires_at = ? + expire_seconds WHERE id = ? AND expire_seconds > 0"
+            " AND expires_at IS NULL",
+            (time.time(), message_id),
+        )
         if not source_msg_id:
             conn.execute("UPDATE msg_messages SET status = 'sent' WHERE id = ? AND msg_key IS NULL", (message_id,))
             return
@@ -971,6 +1213,7 @@ def prune(keep_days: Optional[int] = None) -> Dict[str, int]:
 
 def reset_for_tests() -> None:
     global _cipher, _id_key, _ready, _key_was_new
+    _wal_warned.clear()
     _cipher = None
     _id_key = b""
     _ready = False

@@ -2660,13 +2660,13 @@ for _a, _results in (
     for _r in _results:
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="comms", action=_a, result=_r)
 
-# -- Messages for the Light Phone (messages_store.py, imessage_source.py, jobs_messages.py,
-#    routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
+# -- Messages for the Light Phone (messages_store.py, imessage_source.py, signal_source.py,
+#    jobs_messages.py, routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
 #    states only: never names or text. Series for an enabled source are created at 0 at startup
 #    (jobs_messages.preseed_metrics), so increase() sees the first failure after a restart.
 MESSAGES_SOURCE_UP = Gauge(
     "bgw_messages_source_up",
-    "1 when the last poll of a message source (imessage) worked, 0 when it failed or hasn't run yet",
+    "1 when the last poll of a message source (imessage, signal) worked, 0 when it failed or hasn't run yet",
     ["source"],
 )
 MESSAGES_LAST_OK = Gauge(
@@ -2676,6 +2676,11 @@ MESSAGES_LAST_OK = Gauge(
 )
 # reason: timeout | unreachable | transport_error | bad_password | throttled | http_3xx | http_4xx |
 #         http_5xx | bad_response | poll_timeout (the whole run over budget) | error (Jupiter side)
+#         Signal also: disconnected / connecting (its websocket is down) | not_linked (the iPhone
+#         unlinked Jupiter, or the account isn't in signal-cli) | check_failed (3 device checks in a
+#         row failed: signal-cli can't talk to Signal: too old, or no internet) | flapping (3 drops
+#         of a live websocket within 10 min) | stream_error (only error frames) | store_failed (the
+#         store refused writes: nothing is fetched) | stopped (shutdown)
 MESSAGES_POLL_ERRORS_TOTAL = Counter(
     "bgw_messages_poll_errors_total",
     "Failed polls of a message source",
@@ -2697,7 +2702,9 @@ MESSAGES_INGESTED_TOTAL = Counter(
 # reason: tapback | event (group renamed, added, left) | empty (no text, no attachment) | malformed |
 #   old (older than MESSAGES_KEEP_DAYS) | cursor_reset | removed (a copy of what the owner removed
 #   from the phone, or the echo of a reply sent just before: messages_store._removal_covers).
-#   Pre-created per polling source (jobs_messages.SKIP_REASONS).
+#   Signal also: undecryptable (signal-cli couldn't decrypt it) | stream_error (the API's own
+#   error frame) | store_failed (received but the store refused them: lost, signal-cli had
+#   already acknowledged them). Pre-created per polling source (jobs_messages.SKIP_REASONS).
 MESSAGES_SKIPPED_TOTAL = Counter(
     "bgw_messages_skipped_total",
     "Messages from a source that were not stored",
@@ -2705,8 +2712,8 @@ MESSAGES_SKIPPED_TOTAL = Counter(
 )
 # result: sent | timeout / transport_error / http_5xx / bad_response (may have gone out: left
 #   'sending' until the poll sees it) | unreachable | bad_password | throttled | http_3xx |
-#   http_4xx | send_failed (definite failures: 'failed') | busy | rate_limited (refused by the
-#   phone's limits) | error (Jupiter side)
+#   http_4xx | send_failed | untrusted_identity | not_linked (definite failures: 'failed') |
+#   busy | rate_limited (refused by the phone's limits) | error (Jupiter side)
 MESSAGES_SENT_TOTAL = Counter(
     "bgw_messages_sent_total",
     "Replies sent from the Light Phone",
@@ -2723,6 +2730,30 @@ MESSAGES_STORED = Gauge(
     "bgw_messages_stored",
     "Threads and messages in the message store (refreshed at start and after each prune)",
     ["source", "kind"],
+)
+# Signal's websocket listener (signal_source.py): each time the connection to signal-api failed
+# or dropped. reason: disconnected | unreachable | timeout | bad_response | store_failed (the store
+# refused writes: no connection until it takes them) | error (Jupiter side). A few a day are
+# normal (signal-api restarts with a deploy); 3 drops of a live connection within 10 min read as
+# "flapping" (bgw_messages_source_up 0 until 10 min without one, MessagesSourceDown).
+MESSAGES_RECONNECTS_TOTAL = Counter(
+    "bgw_messages_reconnects_total",
+    "Times a message source's live connection failed or dropped",
+    ["source", "reason"],
+)
+# When the source last delivered anything at all (a message, a receipt, typing): for a dashboard,
+# not an alert (a quiet account delivers nothing).
+MESSAGES_LAST_FRAME = Gauge(
+    "bgw_messages_last_frame_timestamp_seconds",
+    "When a live message source (signal) last delivered any frame",
+    ["source"],
+)
+# Disappearing messages (Signal) whose timer ran out, deleted by the 30 s expiry job
+# (jobs_messages.expire_messages → messages_store.prune_expired). Not the 14-day prune.
+MESSAGES_EXPIRED_TOTAL = Counter(
+    "bgw_messages_expired_total",
+    "Disappearing messages deleted when their timer ran out",
+    ["source"],
 )
 MESSAGES_LAST_PRUNE = Gauge(
     "bgw_messages_last_prune_timestamp_seconds",
