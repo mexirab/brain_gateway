@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Messages: WhatsApp, the third source (2026-12-13)
+
+Branch `feat/whatsapp-source` (from main after PR #256). The phone needs nothing new: Comms 1.2.0 (jess-light `feat/comms-signal`) already labels `whatsapp` threads.
+
+### Why
+The owner's 2026-12-11 decision: iMessage, Signal and WhatsApp all go through the Messages hub, with the old iPhone at home as the primary. This adds WhatsApp through GOWA (aldinokemal/go-whatsapp-web-multidevice, whatsmeow), the bridge named in that plan. Linking it can get a WhatsApp account banned: `docs/MESSAGES.md` → WhatsApp: before you link.
+
+### Added
+- **`whatsapp-api` container** (GOWA v10.2.0, tag + digest pinned, compose profile `whatsapp`, off by default): read-only, non-root (gowauser, the image's root entrypoint skipped), no capabilities, basic auth (`WHATSAPP_API_PASSWORD`; GOWA refuses to start without it), UI / MCP / presence / auto-read / auto-reply / number lookups / media downloads / debug off. GOWA's always-on plaintext chat history lives on a 256 MB tmpfs (RAM only). Session in the named volume `whatsapp-data` (never backed up), handed to gowauser by a one-shot `whatsapp-api-init` (`CAP_CHOWN` only, no network; a no-op once done). Its own `whatsapp-net` (10.213.253.0/29) with the orchestrator, both at fixed addresses; no published port.
+- **Webhook `POST /whatsapp/events`** (`orchestrator/whatsapp_hook.py`): reachable only over `whatsapp-net` (anything else from there gets 404; the route 404s from the LAN), only from `whatsapp-api`'s address to the orchestrator's hook address, HMAC-SHA256-signed over timestamp + body with `WHATSAPP_WEBHOOK_SECRET` (5 min leeway), ≤ 256 KB, no chunked bodies, request-id dedupe; a store failure answers 503 so GOWA retries (~17 min). Startup check that the orchestrator holds `WHATSAPP_HOOK_ADDRESS`. Accepted deliveries leave no access-log line.
+- **`orchestrator/whatsapp_source.py`**: events to the store (messages, the owner's own from the iPhone, edits, revokes by their author, delete-for-me, the owner's read receipts, disappearing timers; edits and deletes that overtake their message wait, a delete wins; LID fallback keys), names (contacts > number > `~push name`), device health (`not_linked`, `banned` kept across restarts, `store_failed`, `webhook_refused`, `disconnected`, `check_failed`), catch-up from GOWA's chat store from a persisted delivered-through mark when GOWA drops deliveries or at startup, and `send()` with the thread's timer and the reply's row id as GOWA's `Idempotency-Key`.
+- `messages_store`: `mark_thread_read_until`, `thread_timer`, `newest_at`. `redaction`: WhatsApp JIDs scrubbed. `scripts/whatsapp_link_qr.py`: the linking QR, made inside the orchestrator (no secret on a command line).
+- **Settings** `WHATSAPP_ENABLED`, `WHATSAPP_API_PASSWORD`, `WHATSAPP_WEBHOOK_SECRET`, `WHATSAPP_DEVICE_ID`, `WHATSAPP_API_URL` / `WHATSAPP_HOOK_ADDRESS` / `WHATSAPP_NET_SUBNET` (compose), refused with `MessagesConfigInvalid` when not IPs in the subnet, too short, equal or reused.
+- **Metrics** `bgw_messages_webhook_total{source,result}`, `bgw_whatsapp_guard_blocked_total`; skip reasons `webhook_dropped`, `status`, `call`, `poll`, `expired`, `catch_up_cut`, `waiting_full`; send results `disconnected`, `banned`, `timelock`. **Alerts** `WhatsAppDeliveriesDropped`, `WhatsAppNetProbing` (quiet, Messages route); `MessagesSourceDown` / `MessagesSendFailing` / `MessagesConfigInvalid` cover WhatsApp. Grafana: webhook results, "Last Frame / Event".
+- **CI**: `up -d whatsapp-api` where the profile is on (after waiting for the orchestrator + 70 s when its config changed, so GOWA's retry queue drains); the `whatsapp-net` neighbour check on every deploy.
+
+### Changed
+- `routes_light_messages`: every sender gets the reply's row id. The "only the reply route sends" guard covers WhatsApp, plus a test that only `whatsapp_source` builds GOWA requests.
+
+### Upgrade actions
+None to deploy (off by default). To use it: `docs/MESSAGES.md` → WhatsApp: before you link, then WhatsApp: set up Jupiter (firewall, secrets, profile, QR, `WHATSAPP_ENABLED=true`).
+
+### Files
+`docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml`, `orchestrator/{whatsapp_source,whatsapp_hook,config,jobs_messages,messages_store,metrics,orchestrator,redaction,routes_light_messages,log_config}.py`, `scripts/whatsapp_link_qr.py`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `monitoring/grafana/dashgen/dashboards/brain_gateway_sre.py` (+ JSON), tests `test_whatsapp_{source,hook,api_hardening,link_qr}.py` and additions to `test_messages_store.py`, `test_signal_api_hardening.py`, `test_redaction.py`, docs.
+
 ## [Unreleased] — Fix: signal-api crash-looped at start (2026-12-12)
 
 ### Fixed

@@ -945,3 +945,91 @@ class TestSignalConfig:
     def test_refusal_not_a_problem_while_messages_are_off(self):
         s = _settings({"SIGNAL_ENABLED": "true", "SIGNAL_NUMBER": "nope"})
         assert s.signal_enabled is False and s.messages_config_problems == 0
+
+
+WA_PASSWORD = "whatsapp-api-password-0123456789"  # nosec B105 — test-only constant
+WA_SECRET = "whatsapp-webhook-secret-0123456789-abcdef"  # nosec B105 — test-only constant
+
+
+def _wa(**overrides) -> dict:
+    env = {
+        "MESSAGES_ENABLED": "true",
+        "WHATSAPP_ENABLED": "true",
+        "WHATSAPP_API_PASSWORD": WA_PASSWORD,
+        "WHATSAPP_WEBHOOK_SECRET": WA_SECRET,
+    }
+    env.update(overrides)
+    return env
+
+
+class TestWhatsAppConfig:
+    def test_good(self):
+        s = _settings(_wa())
+        assert s.whatsapp_enabled is True and s.whatsapp_api_url == "http://10.213.253.2:3000"
+        assert s.whatsapp_hook_address == "10.213.253.3" and s.messages_config_problems == 0
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            pytest.param({"WHATSAPP_API_URL": "http://whatsapp-api:3000"}, id="a-name"),
+            pytest.param({"WHATSAPP_API_URL": "https://10.213.253.2:3000"}, id="https"),
+            pytest.param({"WHATSAPP_API_URL": "http://10.0.0.5:3000"}, id="outside-the-subnet"),
+            pytest.param({"WHATSAPP_API_URL": "http://jess:x@10.213.253.2:3000"}, id="userinfo"),
+            pytest.param({"WHATSAPP_API_URL": "http://10.213.253.2:3000/api"}, id="path"),
+            pytest.param({"WHATSAPP_HOOK_ADDRESS": "10.213.253.2"}, id="hook-is-the-api"),
+            pytest.param({"WHATSAPP_HOOK_ADDRESS": "10.0.0.248"}, id="hook-outside"),
+            pytest.param({"WHATSAPP_HOOK_ADDRESS": "jupiter"}, id="hook-a-name"),
+            pytest.param({"WHATSAPP_API_PASSWORD": "short"}, id="short-password"),
+            pytest.param({"WHATSAPP_API_PASSWORD": "has,a,comma-0123456789abcdef"}, id="comma-password"),
+            pytest.param({"WHATSAPP_WEBHOOK_SECRET": "x" * 20}, id="short-secret"),
+            pytest.param(
+                {"WHATSAPP_WEBHOOK_SECRET": "same-" + "a" * 40, "WHATSAPP_API_PASSWORD": "same-" + "a" * 40}, id="same"
+            ),
+            pytest.param({"WHATSAPP_API_PASSWORD": "test-api-token-0123456789-abcdefghij"}, id="reuses-api-token"),
+            pytest.param({"WHATSAPP_DEVICE_ID": "Bad Id"}, id="device-id"),
+        ],
+    )
+    def test_refused(self, overrides):
+        s = _settings(_wa(**overrides))
+        assert s.whatsapp_enabled is False and s.messages_config_problems == 1
+
+    def test_secrets_never_logged(self, caplog):
+        caplog.set_level("ERROR")
+        _settings(_wa(WHATSAPP_API_PASSWORD="tiny-secret"))
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert "WHATSAPP_API_PASSWORD must be" in logged and "tiny-secret" not in logged
+
+    def test_a_moved_subnet_moves_the_rule(self):
+        env = _wa(
+            WHATSAPP_NET_SUBNET="192.168.78.0/29",
+            WHATSAPP_API_URL="http://192.168.78.2:3000",
+            WHATSAPP_HOOK_ADDRESS="192.168.78.3",
+        )
+        assert _settings(env).whatsapp_enabled is True
+        assert _settings({**env, "WHATSAPP_HOOK_ADDRESS": "10.213.253.3"}).whatsapp_enabled is False
+
+    def test_refusal_not_a_problem_while_messages_are_off(self):
+        s = _settings({"WHATSAPP_ENABLED": "true", "WHATSAPP_API_PASSWORD": "nope"})
+        assert s.whatsapp_enabled is False and s.messages_config_problems == 0
+
+
+class TestWhatsAppHelpers:
+    def test_read_until_reads_up_to_then_and_never_back(self, msg_store):
+        now = time.time()
+        msg_store.ingest("whatsapp", [_item(1, ref="dm:a", at=now - 30), _item(2, ref="dm:a", at=now - 10)])
+        assert store.mark_thread_read_until("whatsapp", "dm:a", now - 20) == 1
+        assert store.unread_total() == 1
+        assert store.mark_thread_read_until("whatsapp", "dm:a", now - 25) == 0  # never back
+        assert store.mark_thread_read_until("whatsapp", "dm:missing", now) == 0
+
+    def test_read_until_starts_timers(self, msg_store):
+        now = time.time()
+        msg_store.ingest("whatsapp", [{**_item(1, ref="dm:a", at=now - 30), "expire_seconds": 60}])
+        store.mark_thread_read_until("whatsapp", "dm:a", now)
+        with store._db() as conn:
+            assert conn.execute("SELECT expires_at FROM msg_messages").fetchone()["expires_at"] is not None
+
+    def test_thread_timer(self, msg_store):
+        msg_store.ingest("whatsapp", [{**_item(1, ref="dm:a"), "expire_seconds": 86400}])
+        assert store.thread_timer("whatsapp", "dm:a") == 86400
+        assert store.thread_timer("whatsapp", "dm:none") == 0

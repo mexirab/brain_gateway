@@ -239,11 +239,14 @@ def test_only_the_reply_route_sends():
     for path in sorted(_ORCH.glob("*.py")):
         text = path.read_text(encoding="utf-8")
         if re.search(
-            r"\b(signal_source|imessage_source)\.send\(|from orchestrator\.(signal|imessage)_source import[^\n]*\bsend\b",
+            r"\b(signal_source|imessage_source|whatsapp_source)\.send\("
+            r"|from orchestrator\.(signal|imessage|whatsapp)_source import[^\n]*\bsend\b",
             text,
         ):
             callers.append(path.name)
     assert callers == ["routes_light_messages.py"], callers
     for name in ("tool_handlers.py", "tool_definitions.py", "tool_registry.py"):
         text = (_ORCH / name).read_text(encoding="utf-8")
-        assert "signal_source" not in text and "imessage_source" not in text, f"{name} must not reach a message source"
+        assert not any(src in text for src in ("signal_source", "imessage_source", "whatsapp_source")), (
+            f"{name} must not reach a message source"
+        )

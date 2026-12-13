@@ -332,3 +332,27 @@ def test_redact_secrets_scrubs_the_signal_number(monkeypatch):
     monkeypatch.setattr(settings, "signal_number", "+15550001111", raising=False)
     out = redaction.redact_secrets("GET /v1/receive/%2B15550001111 for +15550001111")
     assert "15550001111" not in out and out.count(redaction.REDACTED) == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("chat 15551234567@s.whatsapp.net gone", id="person"),
+        pytest.param("from 123456789012345@lid", id="lid"),
+        pytest.param("group 15551234567-1600000000@g.us", id="old-group"),
+        pytest.param("user_15551234567@s.whatsapp.net", id="glued-to-a-word"),
+        pytest.param("x15551234567@lid", id="glued-to-a-letter"),
+        pytest.param("device 15551234567:12@s.whatsapp.net", id="device-suffix"),
+    ],
+)
+def test_redact_secrets_scrubs_whatsapp_jids(text):
+    """WhatsApp JIDs carry phone numbers (or the per-person LID): the digits go, the server stays."""
+    out = redaction.redact_secrets(text)
+    assert not re.search(r"[0-9]{5}", out) and redaction.REDACTED in out
+
+
+def test_whatsapp_jid_scrub_stays_linear():
+    text = "1" * 200_000 + "@" + "x" * 10
+    started = time.perf_counter()
+    redaction.redact_secrets(text)
+    assert time.perf_counter() - started < 1.0

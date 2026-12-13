@@ -283,7 +283,7 @@ Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row
 |--------|------|--------|---------|
 | `bgw_messages_source_up` | Gauge | source | 1 = last poll worked; 0 = failing or not run since start (`MessagesSourceDown`). Absent while the poller doesn't run (see `config_problems`) |
 | `bgw_messages_last_ok_timestamp_seconds` | Gauge | source | Last good poll (seeded from the store's cursor); catches a stalled poller |
-| `bgw_messages_poll_errors_total` | Counter | source, reason | `timeout\|unreachable\|transport_error\|bad_password\|throttled\|http_3xx\|http_4xx\|http_5xx\|bad_response\|poll_timeout\|error` |
+| `bgw_messages_poll_errors_total` | Counter | source, reason | `timeout\|unreachable\|transport_error\|bad_password\|throttled\|http_3xx\|http_4xx\|http_5xx\|bad_response\|poll_timeout\|error`; WhatsApp also `not_linked\|banned\|store_failed\|webhook_refused\|disconnected\|check_failed` (`monitoring/README.md` → Messages) |
 | `bgw_messages_poll_duration_seconds` | Histogram | source | One poll; budget 80 % of `MESSAGES_POLL_SECONDS` |
 | `bgw_messages_ingested_total` | Counter | source, direction | `in` (others) / `out` (owner, from the iPhone or Mac) |
 | `bgw_messages_skipped_total` | Counter | source, reason | `tapback\|event\|empty\|malformed` (a jump = BlueBubbles' answers changed), `old` (late history past retention), `cursor_reset` (Mac database replaced → backfill), `removed` (copies of a conversation the owner removed from the Light; normal after a removal, a jump = a re-backfill). Pre-created at 0 per polling source |
@@ -292,6 +292,8 @@ Full list + runbooks: `monitoring/README.md` → Light Phone bridge; Grafana row
 | `bgw_messages_stored` | Gauge | source, kind | Threads / messages (at start, after each prune and after a removal from the phone) |
 | `bgw_messages_last_prune_timestamp_seconds` | Gauge | | Retention ran (`MessagesPruneStale` after 26 h); 0 = no store open |
 | `bgw_messages_config_problems` | Gauge | | Refused settings, a store that didn't open, or Light off (`MessagesConfigInvalid`) |
+| `bgw_messages_webhook_total` | Counter | source, result | WhatsApp's webhook: `ok\|duplicate\|wrong_peer\|bad_signature\|stale\|too_big\|bad_request\|off\|store_failed\|error`; `bad_signature` = the secrets differ (`webhook_refused`); pre-seeded |
+| `bgw_whatsapp_guard_blocked_total` | Counter | | Requests over whatsapp-net to anything but the webhook (404); with `wrong_peer`, alert `WhatsAppNetProbing` |
 
 ### Infrastructure
 | Metric | Type | Labels | Purpose |

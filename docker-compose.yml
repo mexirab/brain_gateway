@@ -248,6 +248,13 @@ services:
       # same variables as the network below, so the two can't drift.
       - SIGNAL_API_URL=http://${SIGNAL_API_ADDRESS:-10.213.252.2}:8080
       - SIGNAL_NET_SUBNET=${SIGNAL_NET_SUBNET:-10.213.252.0/29}
+      # WhatsApp (whatsapp-api on whatsapp-net): the API's fixed address, the
+      # orchestrator's own (its webhook arrives there, from the API's address
+      # only: orchestrator/whatsapp_hook.py) and the subnet, from the same
+      # variables as the network below, so they can't drift.
+      - WHATSAPP_API_URL=http://${WHATSAPP_API_ADDRESS:-10.213.253.2}:3000
+      - WHATSAPP_HOOK_ADDRESS=${WHATSAPP_HOOK_ADDRESS:-10.213.253.3}
+      - WHATSAPP_NET_SUBNET=${WHATSAPP_NET_SUBNET:-10.213.253.0/29}
     networks:
       # host-access carries the default route (gw_priority), so the orchestrator's
       # traffic to Jupiter host services (HA, Pi-hole, VoxCPM) arrives on its bridge,
@@ -260,6 +267,11 @@ services:
       searxng-net: {}
       # signal-api (profile `signal`) only: the Messages hub's Signal source.
       signal-net: {}
+      # whatsapp-api (profile `whatsapp`) only. Fixed: whatsapp-api's webhook
+      # is sent here, and a request that arrives on this address reaches the
+      # webhook route only, and only from whatsapp-api (whatsapp_hook.py).
+      whatsapp-net:
+        ipv4_address: ${WHATSAPP_HOOK_ADDRESS:-10.213.253.3}
       # Light Phone bridge: the light-edge proxy's only neighbour. Requests that
       # arrive on this address, or from this subnet, may reach /light/v1/* and
       # nothing else (orchestrator/light_auth.py, which checks it at startup).
@@ -459,6 +471,142 @@ services:
     networks:
       signal-net:
         ipv4_address: ${SIGNAL_API_ADDRESS:-10.213.252.2}
+
+  # WhatsApp for the Light Phone's Comms app (docs/MESSAGES.md → WhatsApp): GOWA
+  # (whatsmeow) linked to the iPhone at home as a secondary device. Profile
+  # `whatsapp`: started only once COMPOSE_PROFILES in .env names it (CI then also
+  # updates it when this file changes). The orchestrator (whatsapp_source.py) is
+  # its only client, and the only receiver of its webhook.
+  whatsapp-api:
+    # Tag + digest (the multi-arch index). Bump deliberately: GOWA releases often,
+    # and WhatsApp drops clients that fall far behind (logged out, "client
+    # outdated"). Check in the new image: whatsapp_source.py's event mapping
+    # (src/infrastructure/whatsapp/event_message.go), the send answer and the
+    # env names below (src/cmd/root.go). Unknown env names are ignored silently.
+    image: ghcr.io/aldinokemal/go-whatsapp-web-multidevice:v10.2.0@sha256:84a73f88d9a970b19c4d1b37c4cb19a90bff937f25559bbc74a52d8279a039f4
+    # Not brain-*: promtail ships only brain-* (and monitoring) containers to
+    # Loki, and this one's log carries JIDs (phone numbers) and push names.
+    container_name: whatsapp-api
+    profiles: ["whatsapp"]
+    restart: unless-stopped
+    logging: *default-logging
+    # The image's entrypoint runs as root to chown its folders, then drops to
+    # gowauser with su-exec (needs CAP_SETUID). Here it starts as gowauser
+    # directly, with every folder it writes a mount of its own: the session on a
+    # volume, everything else (its chat history included) in RAM.
+    entrypoint: ["/app/whatsapp"]
+    command: ["rest"]
+    user: "20001:20000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      # GOWA's chat history (storages/chatstorage.db, always on, plaintext, no
+      # retention: its path can't be changed) lives here, in RAM only, wiped at
+      # every restart. Capped: a full tmpfs only stops that history (the webhook
+      # doesn't depend on it). Its size counts against mem_limit.
+      - /app/storages:rw,noexec,nosuid,size=256m,uid=20001,gid=20000,mode=0700
+      # QR codes (linking) and send scratch; media is never downloaded.
+      - /app/statics:rw,noexec,nosuid,size=16m,uid=20001,gid=20000,mode=0700
+      - /tmp:rw,noexec,nosuid,size=64m,uid=20001,gid=20000,mode=0700
+    mem_limit: 768m
+    pids_limit: 256
+    # Ours: CI's deploy waits for it. /health answers once GOWA's storage is up;
+    # whether WhatsApp itself is connected is Jess's to judge
+    # (bgw_messages_source_up{source="whatsapp"}).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+    environment:
+      - APP_HOST=0.0.0.0
+      - APP_PORT=3000
+      # Debug turns on Fiber's request log and full app-state dumps (JIDs, names).
+      - APP_DEBUG=false
+      # Every route but /health. Empty password: GOWA refuses to start
+      # (APP_STATICS_REQUIRE_AUTH needs a complete APP_BASIC_AUTH).
+      - APP_BASIC_AUTH=jess:${WHATSAPP_API_PASSWORD:-}
+      - APP_STATICS_REQUIRE_AUTH=true
+      # No web UI (it would also fetch itself from GitHub every 3 h), no MCP.
+      - APP_UI_ENABLED=false
+      - APP_UI_AUTO_UPDATE=false
+      - MCP_ENABLED=false
+      # The session (identity keys: they can send as the owner). The volume below.
+      - DB_URI=file:/data/whatsapp.db
+      # Look like an ordinary linked device: announce no presence (none: the push
+      # name isn't registered either), mark nothing read, answer nothing, look
+      # nobody up (replies go only to chats that already exist), download nothing.
+      - WHATSAPP_PRESENCE_ON_CONNECT=none
+      - WHATSAPP_PRESENCE_PULSE_ENABLED=false
+      - WHATSAPP_AUTO_MARK_READ=false
+      - WHATSAPP_AUTO_REPLY=
+      - WHATSAPP_AUTO_REJECT_CALL=false
+      - WHATSAPP_ACCOUNT_VALIDATION=false
+      - WHATSAPP_AUTO_DOWNLOAD_MEDIA=false
+      - WHATSAPP_IGNORE_STATUS_MEDIA=true
+      - WHATSAPP_FULL_HISTORY_SYNC=false
+      - WHATSAPP_VOIP_ENABLED=false
+      - CHATWOOT_ENABLED=false
+      # Every event to the orchestrator's address on whatsapp-net, signed. Only
+      # these events; status updates never. Retried in memory for ~17 min
+      # (5 s doubling, capped at 1 min, 20 tries): an orchestrator restart or a
+      # deploy loses nothing. whatsapp_source.catch_up covers longer gaps.
+      - WHATSAPP_WEBHOOK=http://${WHATSAPP_HOOK_ADDRESS:-10.213.253.3}:8888/whatsapp/events
+      - WHATSAPP_WEBHOOK_SECRET=${WHATSAPP_WEBHOOK_SECRET:-}
+      - WHATSAPP_WEBHOOK_EVENTS=message,message.edited,message.revoked,message.deleted,message.ack,device.logged_out,device.temporary_ban,device.connected,device.disconnected,device.reachout_timelock
+      - WHATSAPP_WEBHOOK_IGNORE_JIDS=status@broadcast
+      - WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=false
+      - WHATSAPP_WEBHOOK_MAX_ATTEMPTS=20
+      - WHATSAPP_WEBHOOK_RETRY_DELAY=5s
+      - WHATSAPP_WEBHOOK_TIMEOUT=15s
+    # The linked session. A named volume, outside data/: backup_state.py never
+    # copies it and the orchestrator never mounts it. Not backed up on purpose:
+    # an old copy of a WhatsApp session breaks it, and losing it only means
+    # linking again (docs/MESSAGES.md → WhatsApp: set up Jupiter).
+    volumes:
+      - whatsapp-data:/data
+    depends_on:
+      whatsapp-api-init:
+        condition: service_completed_successfully
+    # No ports. whatsapp-net holds only this and the orchestrator, both at fixed
+    # addresses (the orchestrator calls this one by IP, never by name), and is
+    # its way out to WhatsApp's servers.
+    networks:
+      whatsapp-net:
+        ipv4_address: ${WHATSAPP_API_ADDRESS:-10.213.253.2}
+
+  # A new named volume is root-owned (the image has no /data to copy ownership
+  # from), and whatsapp-api runs as gowauser without CAP_CHOWN. This hands the
+  # volume to gowauser and exits; whatsapp-api starts only after it succeeded.
+  # No network, no other capability, nothing written but the volume's mode.
+  whatsapp-api-init:
+    image: ghcr.io/aldinokemal/go-whatsapp-web-multidevice:v10.2.0@sha256:84a73f88d9a970b19c4d1b37c4cb19a90bff937f25559bbc74a52d8279a039f4
+    profiles: ["whatsapp"]
+    restart: "no"
+    logging: *default-logging
+    # Only while not gowauser's yet: chmod needs the owner (or CAP_FOWNER), so on a volume
+    # already handed over it would fail, and every later `up` (an image bump re-runs this)
+    # would then block whatsapp-api. ($$: compose's escape for a literal $.)
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ "$$(stat -c %u:%g /data)" = 20001:20000 ] || { chmod 0700 /data && chown 20001:20000 /data; }'
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    network_mode: none
+    volumes:
+      - whatsapp-data:/data
 
   # --------------------------------------------------------------------------
   # Model layer (compose profile: models)
@@ -857,6 +1005,25 @@ networks:
       config:
         - subnet: ${SIGNAL_NET_SUBNET:-10.213.252.0/29}
           ip_range: ${SIGNAL_NET_RANGE:-10.213.252.4/30}
+  # Only the orchestrator + whatsapp-api (profile `whatsapp`), like signal-net.
+  # Not internal: it is GOWA's way out to WhatsApp's servers. Not allow-listed
+  # in jess-docker-input: whatsapp-api needs nothing on the host (and the
+  # orchestrator's default route stays host-access). Both have fixed addresses:
+  # whatsapp-api's (the orchestrator calls it by IP) and the orchestrator's (the
+  # webhook's target, and what whatsapp_hook.py checks a request arrived on);
+  # anything else gets one from the upper half (ip_range). Changing it later:
+  # set WHATSAPP_NET_SUBNET, WHATSAPP_NET_RANGE, WHATSAPP_API_ADDRESS and
+  # WHATSAPP_HOOK_ADDRESS together in .env, `docker compose stop whatsapp-api`,
+  # `docker network disconnect gateway_nerves_whatsapp-net brain-orchestrator`,
+  # `docker network rm gateway_nerves_whatsapp-net`, then bring both back up.
+  whatsapp-net:
+    name: gateway_nerves_whatsapp-net
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${WHATSAPP_NET_SUBNET:-10.213.253.0/29}
+          ip_range: ${WHATSAPP_NET_RANGE:-10.213.253.4/30}
   # Light Phone bridge: light-edge (Caddy) + the orchestrator only. internal +
   # gateway_mode_ipv4=isolated, like coder-net: no host address on the bridge,
   # so the only peers in LIGHT_EDGE_SUBNET are these two containers. The
@@ -916,6 +1083,8 @@ volumes:
   searxng-data:
   # signal-api's account (identity keys, contacts). Never backed up: see the service.
   signal-cli-data:
+  # whatsapp-api's linked session (identity keys). Never backed up: see the service.
+  whatsapp-data:
   # HuggingFace model cache shared by the `models`-profile services (vLLM,
   # Qwen3-TTS, Parakeet STT). Content-addressed by repo id, so the three
   # services share it without collision.

@@ -35,7 +35,7 @@ store on (404 ``feature_off`` otherwise).
 edge guard 404s /api for light-edge traffic): sources and counts, no content.
 
 **No model can send a message.** No LLM tool calls a source's ``send``
-(iMessage or Signal): only a request from an approved phone does, so text from
+(iMessage, Signal or WhatsApp): only a request from an approved phone does, so text from
 someone else can't talk Jess into sending anything. A reply goes out through
 its thread's own source (``_SENDERS``), with the same ``client_msg_id`` /
 ``resend`` rules for every source.
@@ -61,7 +61,7 @@ from typing import Any, Deque, Dict, Iterator, Optional, Set, Tuple
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from orchestrator import imessage_source, jobs_messages, light_push, messages_store, signal_source
+from orchestrator import imessage_source, jobs_messages, light_push, messages_store, signal_source, whatsapp_source
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import LIGHT_TOOL_ACTIONS_TOTAL, MESSAGES_SENT_TOTAL
@@ -306,21 +306,29 @@ def _release(device_id: str, slot: str) -> None:
     _in_flight.get(device_id, set()).discard(slot)
 
 
-async def _imessage_send(ref: str, outgoing: str) -> Optional[str]:
+async def _imessage_send(ref: str, outgoing: str, message_id: str) -> Optional[str]:
     async with imessage_source.new_client() as client:
         return await imessage_source.send(client, ref, outgoing, f"jess-{uuid.uuid4().hex}")
 
 
-async def _signal_send(ref: str, outgoing: str) -> Optional[str]:
+async def _signal_send(ref: str, outgoing: str, message_id: str) -> Optional[str]:
     async with signal_source.new_client() as client:
         return await signal_source.send(client, ref, outgoing)
 
 
-# source → coroutine(ref, text) → the sent message's id (or None); raises the
-# source's error with a ``code`` (``definite`` says it certainly didn't go out).
+async def _whatsapp_send(ref: str, outgoing: str, message_id: str) -> Optional[str]:
+    # The reply's row id is GOWA's Idempotency-Key: "send again" after a lost answer
+    # gets the first send's answer instead of a second copy (whatsapp_source.send).
+    async with whatsapp_source.new_client() as client:
+        return await whatsapp_source.send(client, ref, outgoing, message_id)
+
+
+# source → coroutine(ref, text, reply row id) → the sent message's id (or None); raises
+# the source's error with a ``code`` (``definite`` says it certainly didn't go out).
 _SENDERS = {
     "imessage": (_imessage_send, imessage_source.BlueBubblesError, imessage_source.DEFINITE_SEND_FAILURES),
     "signal": (_signal_send, signal_source.SignalError, signal_source.DEFINITE_SEND_FAILURES),
+    "whatsapp": (_whatsapp_send, whatsapp_source.WhatsAppError, whatsapp_source.DEFINITE_SEND_FAILURES),
 }
 SEND_DEADLINE_SECONDS = 60
 
@@ -428,13 +436,16 @@ async def _send(device_id: str, message_id: str, source: str, ref: str, outgoing
     copy confirms it. Signal: no copy ever comes back (signal-cli doesn't
     receive its own sends; any 2xx already counts as sent), so after 15 min it
     reads as failed and "send again" may deliver a second copy (a known limit,
-    docs/MESSAGES.md). Either way "tap to retry" never sends while it is
-    still ``sending``.
+    docs/MESSAGES.md). WhatsApp: no copy comes back either (GOWA doesn't send
+    its own sends back), but the reply's row id is GOWA's Idempotency-Key, so
+    "send again" after a lost answer gets the first send's answer, not a
+    second copy (unless whatsapp-api restarted in between). Either way "tap to
+    retry" never sends while it is still ``sending``.
     """
     send, error_type, definite = _SENDERS[source]
     result = "error"
     try:
-        guid = await asyncio.wait_for(send(ref, outgoing), timeout=SEND_DEADLINE_SECONDS)
+        guid = await asyncio.wait_for(send(ref, outgoing, message_id), timeout=SEND_DEADLINE_SECONDS)
         await asyncio.to_thread(messages_store.set_sent, message_id, source, guid)
         result = "sent"
     except error_type as e:
@@ -485,6 +496,9 @@ async def status():
     if "signal" in answer["sources"]:
         # The listener in detail (connected for, last frame, account check): owner only, never the phone.
         answer["sources"]["signal"]["listener"] = signal_source.status()
+    if "whatsapp" in answer["sources"]:
+        # The device in detail (linked, connected, last event, ban, webhook refusals): owner only.
+        answer["sources"]["whatsapp"]["device"] = whatsapp_source.status()
     if ready:
         try:
             answer["counts"] = await asyncio.to_thread(messages_store.counts)

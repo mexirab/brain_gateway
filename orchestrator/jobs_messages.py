@@ -2,9 +2,11 @@
 
 ``poll_messages`` runs every ``MESSAGES_POLL_SECONDS`` (``max_instances=1``,
 coalesced) and asks each enabled source what's new: iMessage
-(``imessage_source``, polled window by window) and Signal (``signal_source``,
+(``imessage_source``, polled window by window), Signal (``signal_source``,
 whose websocket listener stores messages as they arrive: its poll reports the
-listener's health and hands over its counts). ``expire_messages`` (its own
+listener's health and hands over its counts) and WhatsApp
+(``whatsapp_source``, whose events arrive on a webhook: its poll checks the
+device and hands over what the webhook stored). ``expire_messages`` (its own
 30 s job whenever a store is open) deletes disappearing messages whose timer
 ran out (``messages_store.prune_expired``, ``bgw_messages_expired_total``). All sources share one deadline per run
 (``_run_budget()``, 80 % of the interval): a source gets a soft deadline (it
@@ -59,7 +61,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from orchestrator import imessage_source, light_push, messages_store, signal_source
+from orchestrator import imessage_source, light_push, messages_store, signal_source, whatsapp_source
 from orchestrator.config import settings
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
@@ -75,6 +77,7 @@ from orchestrator.metrics import (
     MESSAGES_SKIPPED_TOTAL,
     MESSAGES_SOURCE_UP,
     MESSAGES_STORED,
+    MESSAGES_WEBHOOK_TOTAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +100,9 @@ SEND_RESULTS = (
     "send_failed",
     "untrusted_identity",
     "not_linked",
+    "disconnected",
+    "banned",
+    "timelock",
     "busy",
     "rate_limited",
     "error",
@@ -115,6 +121,28 @@ SKIP_REASONS = (
     "undecryptable",
     "stream_error",
     "store_failed",
+    "webhook_dropped",
+    "status",
+    "poll",
+    "call",
+    "expired",
+    "catch_up_cut",
+    "catch_up_failed",
+    "catch_up_refused",
+    "waiting_full",
+)
+WEBHOOK_RESULTS = (
+    "ok",
+    "duplicate",
+    "wrong_peer",
+    "bad_signature",
+    "stale",
+    "too_big",
+    "bad_request",
+    "off",
+    "store_failed",
+    "lost",
+    "error",
 )
 
 # source → {"up": bool | None, "last_ok": epoch | 0, "error": reason | None, "down_since": epoch | 0,
@@ -128,9 +156,18 @@ def enabled_sources() -> List[str]:
     """Sources configured to run."""
     if not settings.messages_enabled:
         return []
-    # Signal first: its poll does no I/O but the 10-minute check, so a slow Mac (iMessage's
-    # windows) can't use up the shared budget and mark a healthy Signal poll_timeout.
-    return [s for s, on in (("signal", signal_source.configured()), ("imessage", imessage_source.configured())) if on]
+    # Signal and WhatsApp first: their polls do no I/O but a periodic check (WhatsApp's names
+    # and catch-up stop at the soft deadline), so a slow Mac (iMessage's windows) can't use up
+    # the shared budget and mark a healthy one poll_timeout.
+    return [
+        s
+        for s, on in (
+            ("signal", signal_source.configured()),
+            ("whatsapp", whatsapp_source.configured()),
+            ("imessage", imessage_source.configured()),
+        )
+        if on
+    ]
 
 
 def available() -> bool:
@@ -200,8 +237,12 @@ async def _poll_signal(soft_deadline: float) -> Dict[str, int]:
     return await signal_source.poll(soft_deadline)
 
 
-_POLLERS = {"imessage": _poll_imessage, "signal": _poll_signal}
-_SOURCE_ERRORS = (imessage_source.BlueBubblesError, signal_source.SignalError)
+async def _poll_whatsapp(soft_deadline: float) -> Dict[str, int]:
+    return await whatsapp_source.poll(soft_deadline)
+
+
+_POLLERS = {"imessage": _poll_imessage, "signal": _poll_signal, "whatsapp": _poll_whatsapp}
+_SOURCE_ERRORS = (imessage_source.BlueBubblesError, signal_source.SignalError, whatsapp_source.WhatsAppError)
 
 
 async def poll_messages() -> None:
@@ -315,13 +356,13 @@ def _count(source: str, result: Dict[str, int]) -> None:
     if result.get("edited") or result.get("deleted"):
         # log-safe: a source name and counts
         logger.info(
-            "[MESSAGES] %s: %d edited, %d deleted for everyone by their sender",
+            "[MESSAGES] %s: %d edited, %d deleted (by their sender, or the owner on another device)",
             source,
             result.get("edited", 0),
             result.get("deleted", 0),
         )
     if result.get("backfill"):
-        logger.info("[MESSAGES] %s: first start, %d recent messages stored as read", source, result["backfill"])
+        logger.info("[MESSAGES] %s: %d messages from before the first start stored as read", source, result["backfill"])
     elif result.get("new") or result.get("matched") or result.get("named") or result.get("removed"):
         logger.info(
             "[MESSAGES] %s: %d new (%d incoming, %d unread), %d replies confirmed, %d threads named,"
@@ -388,6 +429,10 @@ def preseed_metrics(polling: bool) -> None:
         if source == "signal":
             for reason in ("disconnected", "unreachable", "timeout", "bad_response", "store_failed", "error"):
                 MESSAGES_RECONNECTS_TOTAL.labels(source=source, reason=reason)
+        if source == "whatsapp":
+            for result in WEBHOOK_RESULTS:
+                MESSAGES_WEBHOOK_TOTAL.labels(source=source, result=result)
+            MESSAGES_RECONNECTS_TOTAL.labels(source=source, reason="gowa_restarted")
         seen = messages_store.cursor_updated_at(source)
         if seen:
             MESSAGES_LAST_OK.labels(source=source).set(seen)
