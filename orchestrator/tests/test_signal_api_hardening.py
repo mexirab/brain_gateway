@@ -113,6 +113,21 @@ def test_runs_unprivileged_and_read_only():
     assert not svc.get("cap_add"), f"services.{_SERVICE}.cap_add gives back {svc.get('cap_add')!r}"
     assert _NO_NEW_PRIVS & {str(o).replace(" ", "") for o in svc.get("security_opt") or []}
     assert svc.get("read_only") is True, "read_only must be true (s6 and the JVM write only to the tmpfs mounts)"
+    entries = svc.get("tmpfs") or []
+    entries = [entries] if isinstance(entries, str) else entries
+    tmpfs = {}
+    for entry in entries:
+        path, _, options = str(entry).partition(":")
+        tmpfs[path] = set(options.split(",")) if options else set()
+    # s6-overlay as uid 1000 on a read-only root: /run must be its own and exec, /tmp exec (libsignal's
+    # native library). Without them the container crash-loops at start (seen 2026-12-12).
+    assert {"exec", "uid=1000", "gid=1000"} <= tmpfs.get("/run", set()), f"/run tmpfs is {tmpfs.get('/run')!r}"
+    assert "exec" in tmpfs.get("/tmp", set()), f"/tmp tmpfs is {tmpfs.get('/tmp')!r}"
+    for mount in ("/run", "/tmp"):  # only noexec is lifted: nosuid / nodev stay (Docker's defaults), bounded
+        assert not {"suid", "dev", "noexec"} & tmpfs[mount], (
+            f"{mount} tmpfs: suid/dev back, or noexec: {tmpfs[mount]!r}"
+        )
+        assert any(o.startswith("size=") for o in tmpfs[mount]), f"{mount} tmpfs has no size limit"
 
 
 @needs(_COMPOSE)

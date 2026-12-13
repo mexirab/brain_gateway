@@ -88,7 +88,7 @@ Signal runs in its own container, `signal-api` (signal-cli-rest-api, pinned in `
    docker compose up -d signal-api
    docker inspect -f '{{.State.Health.Status}} read_only={{.HostConfig.ReadonlyRootfs}}' signal-api
    ```
-   Within a minute it says `healthy read_only=true`. It publishes no port: the API has no password, so only the orchestrator (on `signal-net`) reaches it. CI keeps it up to date from then on (a merge that changes `docker-compose.yml` runs `docker compose up -d signal-api`).
+   Within a minute it says `healthy read_only=true`. `restarting` or `unhealthy` instead: `docker logs --tail 20 signal-api` on Jupiter says why (once linked, that log holds your number: don't paste it anywhere public). It publishes no port: the API has no password, so only the orchestrator (on `signal-net`) reaches it. CI keeps it up to date from then on (a merge that changes `docker-compose.yml` runs `docker compose up -d signal-api`).
 2. **Link it to the iPhone. The QR code is a secret** (whoever scans it first links Jupiter to *their* account): open it yourself, in your own terminal, and delete it after. On your Mac:
    ```
    mkdir -m 700 -p ~/signal-link && ssh labadmin@jupiter-amds "cd /home/labadmin/gateway_nerves && docker compose exec -T signal-api curl -sf 'http://127.0.0.1:8080/v1/qrcodelink?device_name=Jess%20on%20Jupiter'" > ~/signal-link/qr.png && open ~/signal-link/qr.png
