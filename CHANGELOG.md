@@ -4,6 +4,14 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Fix: signal-api crash-looped at start (2026-12-12)
+
+### Fixed
+- **`signal-api` restarted forever on its first start** (`docker-compose.yml`): with a read-only root, s6-overlay (running as uid 1000) needs `/run` writable by that user and mounted `exec`; the tmpfs was root-owned and noexec (`cannot create /run/test of writability: Permission denied`, then `exec: /run/s6/basedir/bin/init: Permission denied`). `/run` is now `rw,exec,size=16m,uid=1000,gid=1000,mode=0755`; tested on Jupiter with the pinned image (healthy in 20 s, `json-rpc` mode). `test_signal_api_hardening.py` pins the tmpfs options.
+
+### Upgrade actions
+None: the deploy recreates `signal-api` where the `signal` profile is on (until then, `docker compose stop signal-api` quiets the restart loop; a manual `up -d` before the merge brings back the old config). Check: `docker inspect -f '{{.State.Health.Status}}' signal-api` → `healthy`.
+
 ## [Unreleased] — Messages: Signal, the second source (2026-12-12)
 
 Branch `claude/magical-northcutt-7df1ba` (from main after PR #254), with Comms 1.2.0 in jess-light (`feat/comms-signal`).

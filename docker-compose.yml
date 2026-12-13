@@ -401,8 +401,12 @@ services:
     profiles: ["signal"]
     restart: unless-stopped
     logging: *default-logging
-    # The image runs as uid 1000 under s6-overlay (S6_READ_ONLY_ROOT=1, its
-    # runtime in /tmp). /tmp is exec: libsignal unpacks its native library there.
+    # The image runs as uid 1000 under s6-overlay (S6_READ_ONLY_ROOT=1). /tmp
+    # is exec: libsignal unpacks its native library there. /run must be owned
+    # by uid 1000 and exec: s6's preinit writes there and runs its init from it
+    # (a root-owned or noexec /run crash-loops it: "cannot create /run/test of
+    # writability: Permission denied", then "exec: /run/s6/basedir/bin/init:
+    # Permission denied"). Tested on Jupiter.
     cap_drop:
       - ALL
     security_opt:
@@ -412,7 +416,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,exec,size=256m
-      - /run:rw,size=16m
+      - /run:rw,exec,size=16m,uid=1000,gid=1000,mode=0755
     mem_limit: 1g
     pids_limit: 512
     # Ours, not only the image's: CI's deploy waits for it. /v1/health answers
