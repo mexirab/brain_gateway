@@ -933,6 +933,30 @@ def mark_read_upto(source: str, source_msg_ids: Iterable[str]) -> int:
     return changed
 
 
+def mark_thread_read_until(source: str, ref: str, at: float) -> int:
+    """The owner read this chat on another device up to ``at`` (WhatsApp's own
+    read receipt from the iPhone, which names messages but not their authors):
+    the thread is read up to then, and its timers start. Never moves the read
+    mark back. Returns threads changed (0: not stored)."""
+    now = time.time()
+    at = min(float(at), now)
+    tid = thread_id(source, ref)
+    with _db() as conn:
+        changed = conn.execute(
+            "UPDATE msg_threads SET last_read_at = ? WHERE id = ? AND last_read_at < ?", (at, tid, at)
+        ).rowcount
+        if changed:
+            _start_timers(conn, tid, now)
+    return changed
+
+
+def thread_timer(source: str, ref: str) -> int:
+    """A chat's current disappearing timer in seconds (0: none or unknown), for a reply."""
+    with _db() as conn:
+        row = conn.execute("SELECT expire_seconds FROM msg_threads WHERE id = ?", (thread_id(source, ref),)).fetchone()
+    return int(row["expire_seconds"]) if row else 0
+
+
 def set_thread_timer(source: str, ref: str, seconds: int) -> bool:
     """A chat's disappearing timer changed (a message with no text of its own):
     a Light reply carries it from now on. Only for a thread the store has."""

@@ -35,6 +35,7 @@ from orchestrator.metrics import (
     LIGHT_EDGE_BLOCKED_TOTAL,
     PHONE_CALENDAR_LAST_SYNC,
     REQUEST_BODY_REFUSED_TOTAL,
+    WHATSAPP_GUARD_BLOCKED_TOTAL,
 )
 
 # Configure structured JSON logging
@@ -60,6 +61,7 @@ from orchestrator import (
     light_voice,
     shared,
     state_store,  # REST API routes (infrastructure endpoints)
+    whatsapp_hook,
 )
 from orchestrator.api_routes import router as api_router
 
@@ -185,6 +187,18 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"error": "Forbidden"}, status_code=403)
         if path in coder_gate.GATE_PATHS:
             return JSONResponse({"error": "Not found"}, status_code=404)
+        # WhatsApp's webhook (whatsapp_hook.py), the same shape: a request that
+        # arrived on the orchestrator's whatsapp-net address, or came from that
+        # subnet, reaches the webhook route and nothing else; the route exists
+        # nowhere else. The route checks whatsapp-api's address and the
+        # signature itself; no bearer token is involved either way.
+        if whatsapp_hook.on_hook_net(request.scope):
+            if path == whatsapp_hook.PATH:
+                return await call_next(request)
+            WHATSAPP_GUARD_BLOCKED_TOTAL.inc()
+            return JSONResponse({"error": "Not found"}, status_code=404)
+        if path == whatsapp_hook.PATH:
+            return JSONResponse({"error": "Not found"}, status_code=404)
         # Light Phone bridge (light_auth.py), also before every exemption below:
         # a request that came through the light-edge proxy (the one surface
         # published off the tailnet) reaches /light/v1/* and nothing else —
@@ -254,6 +268,8 @@ _PATH_UPLOAD_LIMITS = {
     "/api/self_audit/alert": 64 * 1024,
     # Coder gate: a whole coding context (the route re-checks while reading).
     coder_gate.GATE_CHAT_PATH: coder_gate.MAX_BODY_BYTES,
+    # WhatsApp's webhook: one event (the route re-checks the body it read).
+    whatsapp_hook.PATH: whatsapp_hook.MAX_BODY,
 }
 
 
@@ -268,6 +284,7 @@ LIGHT_PHOTO_PATH = "/light/v1/photos"
 
 # Upload routes that refuse chunked (length-less) bodies.
 _LENGTH_REQUIRED_PATHS = {
+    whatsapp_hook.PATH,
     "/api/pantry/scan",
     "/api/documents/suggest-name",
     "/api/self_audit/alert",
@@ -311,7 +328,8 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         # no body and passes.
         light = path.startswith("/light/")
         surface = "light" if light else "api"
-        if (light and "transfer-encoding" in request.headers) or (
+        # The WhatsApp webhook too: always sent with a Content-Length (Go's client, a byte body).
+        if ((light or path == whatsapp_hook.PATH) and "transfer-encoding" in request.headers) or (
             not content_length and request.method == "POST" and path in _LENGTH_REQUIRED_PATHS
         ):
             REQUEST_BODY_REFUSED_TOTAL.labels(surface=surface, reason="length_required").inc()
@@ -351,6 +369,9 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
 RATE_LIMIT_WINDOW = int(os.environ.get("RATE_LIMIT_WINDOW", 60))  # seconds
 RATE_LIMIT_MAX = int(os.environ.get("RATE_LIMIT_MAX", 30))  # requests per window
 CODER_RATE_LIMIT_MAX = 120  # per window, per coder-net client (a busy session sends ~30/min)
+# whatsapp-api's webhook: every message, receipt and device event is one request, and a
+# busy group chat sends dozens a minute. A 429 would only make GOWA retry later.
+WHATSAPP_RATE_LIMIT_MAX = 1200
 _rate_limit_store: Dict[str, collections.deque] = {}
 
 
@@ -370,7 +391,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # coder-net gets its own, higher limit: a busy coding session sends
         # ~30 requests a minute, and the gate admits only a few at a time anyway.
-        limit = CODER_RATE_LIMIT_MAX if coder_gate.on_coder_net(request.scope) else RATE_LIMIT_MAX
+        if coder_gate.on_coder_net(request.scope):
+            limit = CODER_RATE_LIMIT_MAX
+        elif whatsapp_hook.on_hook_net(request.scope):
+            limit = WHATSAPP_RATE_LIMIT_MAX
+        else:
+            limit = RATE_LIMIT_MAX
 
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
@@ -466,6 +492,7 @@ app.include_router(light_admin_router)
 # /api/messages/status for the owner). 404 feature_off while MESSAGES_ENABLED is off.
 app.include_router(messages_router)
 app.include_router(messages_admin_router)
+app.include_router(whatsapp_hook.router)
 
 
 # Global exception handler for typed Brain Gateway errors
@@ -881,8 +908,12 @@ async def _startup_logic():
                 logger.info(
                     "[MESSAGES] Store ready; sources: %s",
                     ", ".join(jobs_messages.enabled_sources())
-                    or "none (IMESSAGE_ENABLED / SIGNAL_ENABLED off or refused: see [CONFIG])",
+                    or "none (IMESSAGE_ENABLED / SIGNAL_ENABLED / WHATSAPP_ENABLED off or refused: see [CONFIG])",
                 )
+    try:  # WhatsApp's webhook address must be this container's (else MessagesConfigInvalid)
+        whatsapp_hook.startup_check()
+    except Exception as e:  # noqa: BLE001 — never fatal
+        logger.warning("[MESSAGES] WhatsApp startup check failed: %s", exc_brief(e))
     jobs_messages.preseed_metrics(polling=_cfg.messages_enabled and _cfg.light_enabled and messages_store.is_ready())
     if _cfg.comfyui_enabled:
         # make_media, after Web Push is up (a resumed job may deliver at once):
@@ -1789,8 +1820,10 @@ async def _startup_logic():
         logger.info(f"[SCHEDULER] Closet temperature check every 10 min ({shared.profile.closet_temp_sensor})")
 
     # Messages on the Light Phone: poll each source (iMessage via BlueBubbles,
-    # Signal's listener health) while the Light bridge (their one reader so
-    # far) is on; prune the store at startup and nightly whenever it's open,
+    # Signal's listener health, WhatsApp's device health: its events arrive on
+    # the webhook, whatsapp_hook.py, and the first poll reads back what GOWA
+    # couldn't deliver while the orchestrator was down) while the Light bridge
+    # (their one reader so far) is on; prune the store at startup and nightly whenever it's open,
     # whatever else is on.
     from orchestrator import jobs_messages, messages_store, signal_source
 

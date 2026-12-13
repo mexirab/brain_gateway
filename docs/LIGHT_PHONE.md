@@ -14,7 +14,7 @@ Single-purpose tools sit next to Jess in the Toolbox, each its own app (see [Too
 - **Shopping**: the shopping lists, as a big-tick checklist.
 - **Workout** (Workout 1.0.0): today's gym session, one set at a time, with a rest timer that buzzes, and logging that works with no signal.
 - **Pantry**: the kitchen stock (fridge, freezer, pantry, spice rack): used one, it's out (onto the grocery list), got more, add by typing.
-- **Comms** (Comms 1.2.0): messages (iMessage and Signal; WhatsApp later; rows say which service when the list mixes them): every conversation, read, reply by typing (also with no signal), mute, remove a conversation from the Light (the iPhone and Mac keep it). Needs `MESSAGES_ENABLED`: `docs/MESSAGES.md`.
+- **Comms** (Comms 1.2.0): messages (iMessage, Signal and WhatsApp; rows say which service when the list mixes them): every conversation, read, reply by typing (also with no signal), mute, remove a conversation from the Light (the iPhone and Mac keep it). Needs `MESSAGES_ENABLED`: `docs/MESSAGES.md`.
 
 Default off (`LIGHT_ENABLED=false`).
 

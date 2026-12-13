@@ -11,7 +11,8 @@ later turn.
 ``redact_secrets`` replaces every configured setting whose name ends in
 ``_token``, ``_key``, ``_password`` or ``_secret`` (read at call time, so a
 rotated value is covered; also URL-encoded), ``SIGNAL_NUMBER`` (personal, and in
-every Signal API path), the ``api_key`` the profile YAML gave a model or TTS
+every Signal API path), WhatsApp JIDs (they carry phone numbers), the
+``api_key`` the profile YAML gave a model or TTS
 backend (``shared.init_backends``: a raw key, or a ``${ENV}`` it resolved, that
 no setting holds), and drops the userinfo part of any URL. It is a backstop:
 handlers should still return class-only error text, as ``helios_power`` and
@@ -63,6 +64,11 @@ _BACKEND_ATTRS = ("primary_backend", "fallback_backend", "tts_backend")
 # is bounded: an unbounded `[a-z0-9+.-]*` backtracks quadratically on long
 # dotted text ("a.a.a…"), on the event loop.
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,31}://)[^/?#\s]+@")
+# WhatsApp JIDs carry phone numbers (``15551234567@s.whatsapp.net``, a group's
+# old-style ``<creator's number>-<time>@g.us``) or WhatsApp's per-person LID:
+# personal, and GOWA's errors and payloads are full of them. The digits go; the
+# server part stays (it says what kind of id it was). Bounded, no nesting.
+_WHATSAPP_JID = re.compile(r"(?<![0-9])[0-9][0-9:-]{4,40}@(s\.whatsapp\.net|lid|g\.us|c\.us)\b")
 
 
 @functools.lru_cache(maxsize=1)
@@ -104,7 +110,10 @@ def redact_secrets(text: str) -> str:
     for secret in _secret_values():
         if secret in text:
             text = text.replace(secret, REDACTED)
-    return _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    if "@" in text:
+        text = _WHATSAPP_JID.sub(lambda m: f"{REDACTED}@{m.group(1)}", text)
+    return text
 
 
 # Formats a traceback the way logging.Formatter does, so a handler that reuses

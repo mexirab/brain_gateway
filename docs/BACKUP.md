@@ -48,13 +48,18 @@ voice-match rooms answer every voice and `VoiceMatchFailing` fires.
 `messages/` (the Light Phone's message store and its key, `docs/MESSAGES.md`) is
 excluded: other people's messages, kept 14 days as a cache of conversations
 whose history stays on the iPhone and the Mac. After a restore the store is
-simply empty; the first poll backfills it (iMessage; Signal brings only what
-arrives from then on).
+simply empty; the first poll backfills it (iMessage; Signal and WhatsApp bring
+only what arrives from then on).
 Signal's account (the `signal-api` container's named volume `signal-cli-data`:
 identity keys that can send as you, and the contact list) is outside `data/`
 and never copied, on purpose: an old copy of Signal's session state breaks
 sessions. After losing Jupiter, link it to the iPhone again
 (`docs/MESSAGES.md` → Signal: set up Jupiter, step 2).
+WhatsApp's linked session (the `whatsapp-api` container's named volume
+`whatsapp-data`: identity keys that can send as you) is the same: outside
+`data/`, never copied, link again after losing it (`docs/MESSAGES.md` →
+WhatsApp: set up Jupiter). GOWA's own chat history lives only in the
+container's RAM.
 
 ## Nightly jobs on Jupiter
 

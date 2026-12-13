@@ -2382,6 +2382,13 @@ CODER_GUARD_BLOCKED_TOTAL = Counter(
     "bgw_coder_guard_blocked_total",
     "Requests from coder-net for a path other than the gate (refused 403)",
 )
+# Requests that came over whatsapp-net (whatsapp_hook.on_hook_net) for any path but the webhook:
+# refused 404. Nonzero = something on whatsapp-net (GOWA, compromised or misconfigured) is probing
+# the orchestrator.
+WHATSAPP_GUARD_BLOCKED_TOTAL = Counter(
+    "bgw_whatsapp_guard_blocked_total",
+    "Requests from whatsapp-net for a path other than the WhatsApp webhook (refused 404)",
+)
 # action: minted | revoked
 CODER_SESSIONS_TOTAL = Counter(
     "bgw_coder_sessions_total",
@@ -2661,12 +2668,12 @@ for _a, _results in (
         LIGHT_TOOL_ACTIONS_TOTAL.labels(tool="comms", action=_a, result=_r)
 
 # -- Messages for the Light Phone (messages_store.py, imessage_source.py, signal_source.py,
-#    jobs_messages.py, routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
+#    whatsapp_source.py, whatsapp_hook.py, jobs_messages.py, routes_light_messages.py; monitoring/README.md → Messages on the Light Phone). Counts and
 #    states only: never names or text. Series for an enabled source are created at 0 at startup
 #    (jobs_messages.preseed_metrics), so increase() sees the first failure after a restart.
 MESSAGES_SOURCE_UP = Gauge(
     "bgw_messages_source_up",
-    "1 when the last poll of a message source (imessage, signal) worked, 0 when it failed or hasn't run yet",
+    "1 when the last poll of a message source (imessage, signal, whatsapp) worked, 0 when it failed or hasn't run yet",
     ["source"],
 )
 MESSAGES_LAST_OK = Gauge(
@@ -2681,6 +2688,12 @@ MESSAGES_LAST_OK = Gauge(
 #         row failed: signal-cli can't talk to Signal: too old, or no internet) | flapping (3 drops
 #         of a live websocket within 10 min) | stream_error (only error frames) | store_failed (the
 #         store refused writes: nothing is fetched) | stopped (shutdown)
+#         WhatsApp also: not_linked (logged out: unlinked on the iPhone, the 14-day rule, an
+#         outdated GOWA) | banned (a temporary ban: no sends until it ends) | disconnected
+#         (linked, but GOWA's WhatsApp connection is down) | webhook_refused (whatsapp-api's
+#         deliveries fail the signature check: WHATSAPP_WEBHOOK_SECRET differs between the two;
+#         until one is accepted) | store_failed (the store refuses WhatsApp's events: GOWA retries,
+#         then the catch-up) | check_failed (3 status checks in a row failed)
 MESSAGES_POLL_ERRORS_TOTAL = Counter(
     "bgw_messages_poll_errors_total",
     "Failed polls of a message source",
@@ -2704,7 +2717,16 @@ MESSAGES_INGESTED_TOTAL = Counter(
 #   from the phone, or the echo of a reply sent just before: messages_store._removal_covers).
 #   Signal also: undecryptable (signal-cli couldn't decrypt it) | stream_error (the API's own
 #   error frame) | store_failed (received but the store refused them: lost, signal-cli had
-#   already acknowledged them). Pre-created per polling source (jobs_messages.SKIP_REASONS).
+#   already acknowledged them). WhatsApp also: webhook_dropped (deliveries GOWA gave up on after
+#   ~17 min of retries; whatsapp_source.catch_up then re-reads its chat store, so they are lost only
+#   if whatsapp-api restarted before that) | status (a status broadcast or channel) | call | poll |
+#   expired (catch-up: a disappearing message whose timer ran out) | catch_up_cut (catch-up: a chat
+#   with more than 500 messages since the mark; the oldest stay out) | catch_up_failed (catch-up gave
+#   up on a chat whatsapp-api wouldn't return 3 passes: its missed messages stay off the Light) |
+#   catch_up_refused (catch-up gave up on a chat with a message the store kept refusing while it took
+#   others) | waiting_full (more than 200
+#   edits / deletes waiting for their message). Pre-created per polling source
+#   (jobs_messages.SKIP_REASONS).
 MESSAGES_SKIPPED_TOTAL = Counter(
     "bgw_messages_skipped_total",
     "Messages from a source that were not stored",
@@ -2712,7 +2734,8 @@ MESSAGES_SKIPPED_TOTAL = Counter(
 )
 # result: sent | timeout / transport_error / http_5xx / bad_response (may have gone out: left
 #   'sending' until the poll sees it) | unreachable | bad_password | throttled | http_3xx |
-#   http_4xx | send_failed | untrusted_identity | not_linked (definite failures: 'failed') |
+#   http_4xx | send_failed | untrusted_identity | not_linked | disconnected | banned | timelock
+#   (definite failures: 'failed') |
 #   busy | rate_limited (refused by the phone's limits) | error (Jupiter side)
 MESSAGES_SENT_TOTAL = Counter(
     "bgw_messages_sent_total",
@@ -2733,7 +2756,8 @@ MESSAGES_STORED = Gauge(
 )
 # Signal's websocket listener (signal_source.py): each time the connection to signal-api failed
 # or dropped. reason: disconnected | unreachable | timeout | bad_response | store_failed (the store
-# refused writes: no connection until it takes them) | error (Jupiter side). A few a day are
+# refused writes: no connection until it takes them) | error (Jupiter side). WhatsApp: gowa_restarted
+# (whatsapp-api restarted: its retry queue and chat store started empty). A few a day are
 # normal (signal-api restarts with a deploy); 3 drops of a live connection within 10 min read as
 # "flapping" (bgw_messages_source_up 0 until 10 min without one, MessagesSourceDown).
 MESSAGES_RECONNECTS_TOTAL = Counter(
@@ -2745,7 +2769,7 @@ MESSAGES_RECONNECTS_TOTAL = Counter(
 # not an alert (a quiet account delivers nothing).
 MESSAGES_LAST_FRAME = Gauge(
     "bgw_messages_last_frame_timestamp_seconds",
-    "When a live message source (signal) last delivered any frame",
+    "When a live message source (signal, whatsapp) last delivered any frame or event",
     ["source"],
 )
 # Disappearing messages (Signal) whose timer ran out, deleted by the 30 s expiry job
@@ -2758,6 +2782,20 @@ MESSAGES_EXPIRED_TOTAL = Counter(
 MESSAGES_LAST_PRUNE = Gauge(
     "bgw_messages_last_prune_timestamp_seconds",
     "When the message store last pruned old messages (at start and nightly; the 14-day promise)",
+)
+# WhatsApp's webhook into the orchestrator (whatsapp_hook.py, POST /whatsapp/events).
+# result: ok | duplicate (a retry of a delivery already stored) | wrong_peer (not from
+#   whatsapp-api's address, or not on the orchestrator's whatsapp-net address: 404) |
+#   bad_signature | stale (timestamp outside 5 min) | too_big | bad_request (not JSON / not an
+#   event) | off (WhatsApp off here: 503) | store_failed (the store refused it: 503, GOWA
+#   retries) | lost (one event refused 3 times while the store takes others: dropped, counted as
+#   skipped store_failed → MessagesLost) | error (Jupiter side: 500, GOWA retries). bad_signature from whatsapp-api's own
+#   address = the secrets differ: the source then reads down, reason webhook_refused
+#   (MessagesSourceDown); stale was signed right (a clock or a long-delayed retry).
+MESSAGES_WEBHOOK_TOTAL = Counter(
+    "bgw_messages_webhook_total",
+    "Events pushed by a message source's webhook (whatsapp)",
+    ["source", "result"],
 )
 MESSAGES_CONFIG_PROBLEMS = Gauge(
     "bgw_messages_config_problems",

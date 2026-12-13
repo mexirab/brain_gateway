@@ -1607,7 +1607,8 @@ def build() -> dict:
             description=(
                 "Last poll worked (UP) or failed / not run yet (DOWN). No data = messages are off. Signal UP = its "
                 "websocket to signal-api is open, not dropping every run, and Jupiter is still linked (checked every "
-                "10 min): not proof a message arrived (see Signal Last Frame)."
+                "10 min): not proof a message arrived (see Last Frame / Event). WhatsApp UP = linked, connected, "
+                "its events accepted and stored (status checked every 10 min)."
             ),
         ),
         stat(
@@ -1647,14 +1648,15 @@ def build() -> dict:
     )
     messages_stats.append(
         stat(
-            "Signal Last Frame",
+            "Last Frame / Event",
             "time() - max by (source) (bgw_messages_last_frame_timestamp_seconds)",
             legend="{{source}}",
             unit="s",
             graph_mode="none",
             description=(
-                "When signal-api last delivered anything (a message, a receipt, typing). Hours on an active "
-                "account with Signal UP: check /api/messages/status → sources.signal.listener. No data = Signal off."
+                "When signal-api last delivered anything (a message, a receipt, typing), or whatsapp-api's "
+                "webhook last delivered an event. Hours on an active account with the source UP: check "
+                "/api/messages/status → sources.signal.listener / sources.whatsapp.device. No data = off."
             ),
         )
     )
@@ -1671,8 +1673,11 @@ def build() -> dict:
                 "poll_timeout: a backlog (it catches up window by window). Signal: disconnected/unreachable/"
                 "connecting: the websocket to signal-api is down; flapping: 3 drops within 10 min; not_linked: "
                 "link again; check_failed: signal-cli can't reach Signal (no internet, or too old: bump the image); "
-                "store_failed: the store refuses writes (nothing is fetched). error: Jupiter side, see the "
-                "[MESSAGES] ERROR line."
+                "store_failed: the store refuses writes (nothing is fetched). WhatsApp: not_linked: link again "
+                "(or the device slot is missing); banned: a temporary ban; store_failed: the store refuses its "
+                "events (GOWA retries); webhook_refused: the webhook secret differs between the containers; "
+                "disconnected: linked but offline 5+ min; unreachable: whatsapp-api down. error: Jupiter side, "
+                "see the [MESSAGES] ERROR line."
             ),
         ),
         timeseries(
@@ -1725,6 +1730,11 @@ def build() -> dict:
                     "sum by (source) (increase(bgw_messages_reconnects_total[1d])) > 0",
                     "{{source}} reconnects",
                 ),
+                (
+                    'sum by (source, result) (increase(bgw_messages_webhook_total{result!="ok"}[1d])) > 0',
+                    "{{source}} webhook {{result}}",
+                ),
+                ("sum(increase(bgw_whatsapp_guard_blocked_total[1d])) > 0", "whatsapp-net blocked"),
             ],
             unit="none",
             description=(
@@ -1732,7 +1742,11 @@ def build() -> dict:
                 "answers changed; removed = copies of a conversation the owner removed from the Light (a jump = "
                 "a re-backfill); store_failed (Signal) = received but lost. lookups error: the source can't read "
                 "contacts (threads show numbers). expired = disappearing messages deleted on time. reconnects "
-                "(Signal's websocket): a few a day is normal (deploys)."
+                "(Signal's websocket): a few a day is normal (deploys). webhook_dropped (WhatsApp) = events GOWA "
+                "gave up delivering (read back from its chat store); expired / catch_up_cut = catch-up skips. "
+                "webhook (WhatsApp): duplicate = retries, normal; bad_signature = WHATSAPP_WEBHOOK_SECRET "
+                "differs between the two containers; store_failed = the store refused (GOWA retries); "
+                "wrong_peer = something else on whatsapp-net."
             ),
         )
     )

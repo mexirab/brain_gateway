@@ -619,6 +619,53 @@ jobs:
             echo "::endgroup::"
           fi
 
+          # WhatsApp (whatsapp-api, profile `whatsapp`, docs/MESSAGES.md →
+          # WhatsApp): only where the owner turned the profile on, last. A
+          # recreate drops what GOWA holds in memory: its retry queue (events
+          # the orchestrator, recreated earlier in this run, hasn't taken yet),
+          # its chat store (whatsapp_source's catch-up reads it) and its send
+          # idempotency keys. So when its config changed it first waits for the
+          # orchestrator to answer and for GOWA's queued retries (at most a
+          # minute apart) to land; what WhatsApp hasn't handed over yet waits on
+          # WhatsApp's server. Not healthy in 90 s is a warning
+          # (MessagesSourceDown covers it at runtime). The networking check runs
+          # on every deploy: a neighbour on whatsapp-net fails it (the network
+          # reaches the orchestrator's webhook address). Never print its logs:
+          # they carry phone numbers, and this repo's CI logs are public.
+          if docker compose config --services 2>/dev/null | grep -qx whatsapp-api; then
+            echo "::group::whatsapp-api"
+            if grep -qE "^docker-compose\.yml$" <<<"$CHANGED"; then
+              wa_want="$(docker compose config --hash whatsapp-api 2>/dev/null | awk '{print $2}')"
+              wa_have="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' whatsapp-api 2>/dev/null || true)"
+              if [ -n "$wa_have" ] && [ "$wa_want" != "$wa_have" ]; then
+                echo "whatsapp-api changes: letting its queued deliveries reach the orchestrator first"
+                for i in $(seq 1 30); do
+                  if curl -sSf -m 3 -o /dev/null http://127.0.0.1:8888/health; then break; fi
+                  sleep 2
+                done
+                sleep 70
+              fi
+              docker compose up -d whatsapp-api || echo "::warning::docker compose up -d whatsapp-api failed (an image pull?): WhatsApp messages wait on WhatsApp's server until it runs."
+              whatsapp_ok=false
+              for i in $(seq 1 45); do
+                if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' whatsapp-api 2>/dev/null)" = healthy ]; then whatsapp_ok=true; break; fi
+                sleep 2
+              done
+              if [ "$whatsapp_ok" != true ]; then
+                echo "::warning::whatsapp-api not healthy after 90s: WhatsApp messages wait on WhatsApp's server until it is. Read 'docker logs whatsapp-api' on Jupiter (not here: it holds phone numbers)."
+                docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' whatsapp-api || true
+              fi
+            fi
+            # Runtime twin of test_whatsapp_api_hardening.py, every deploy.
+            wa_extra="$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' gateway_nerves_whatsapp-net 2>/dev/null | xargs -n1 | grep -vxE 'brain-orchestrator|whatsapp-api' | xargs || true)"
+            wa_other_nets="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' whatsapp-api 2>/dev/null | xargs -n1 | grep -vx gateway_nerves_whatsapp-net | xargs || true)"
+            if [ -n "$wa_extra" ] || [ -n "$wa_other_nets" ]; then
+              echo "::error::Unexpected WhatsApp networking: gateway_nerves_whatsapp-net also holds [$wa_extra]; whatsapp-api is also on [$wa_other_nets]. Expected brain-orchestrator and whatsapp-api alone on gateway_nerves_whatsapp-net, and whatsapp-api on nothing else. Remove the extra with docker network disconnect <network> <container>."
+              exit 1
+            fi
+            echo "::endgroup::"
+          fi
+
           # Record what we just deployed so the next run diffs from here.
           echo "$HEAD_SHA" > "$MARKER"
           echo "Deploy complete at $(date -Iseconds)"

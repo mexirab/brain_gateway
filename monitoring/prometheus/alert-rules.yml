@@ -1943,7 +1943,8 @@ groups:
     rules:
       - alert: MessagesSourceDown
         # Each enabled source (iMessage via BlueBubbles on the Mac mini; Signal's
-        # websocket listener, whose health the poll reports) is polled every
+        # websocket listener and WhatsApp's linked device, whose health the poll
+        # reports) is polled every
         # MESSAGES_POLL_SECONDS. source_up is 0 from startup until a
         # poll works and while polls fail; last_ok (seeded from the store) also
         # catches a poller that stopped running (15 min + for: 30m). 30 min rides
@@ -1954,9 +1955,9 @@ groups:
           severity: warning
         annotations:
           summary: "Messages from {{ $labels.source }} aren't reaching Jess"
-          description: "Polls of {{ $labels.source }} have failed (or stopped) for 30+ minutes, so the Light Phone's Comms app is stale and replies can't go out. The reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`, Loki `{container=\"brain-orchestrator\"} |= \"[MESSAGES]\"`, or `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status`. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running? unreachable/timeout = Mac asleep or its IP changed; bad_password = BLUEBUBBLES_PASSWORD no longer matches; http_5xx = macOS reset Full Disk Access; poll_timeout = a BlueBubbles call slower than the run's budget (a slow or overloaded Mac; a backlog itself catches up window by window). Signal: disconnected/unreachable/connecting = Jess's websocket to signal-api is down (`docker compose ps signal-api`, `docker compose up -d signal-api`; nothing is lost meanwhile, messages wait on Signal's server); not_linked = the iPhone unlinked Jupiter (or Signal dropped it after 30 days away): link it again (docs/MESSAGES.md → Signal: set up Jupiter, step 2); check_failed = signal-cli can't talk to Signal (too old: bump signal-api's pinned image; or Jupiter has no internet); flapping = 3 drops of the websocket within 10 min (`docker compose ps signal-api`, restarts?); store_failed = the message store refuses writes (see the [MESSAGES] ERROR): Jupiter stops fetching, so nothing more is lost until it works; details: /api/messages/status → sources.signal.listener. docs/MESSAGES.md → What breaks."
+          description: "Polls of {{ $labels.source }} have failed (or stopped) for 30+ minutes, so the Light Phone's Comms app is stale and replies can't go out. The reason: `sum by (reason) (increase(bgw_messages_poll_errors_total[1h]))`, Loki `{container=\"brain-orchestrator\"} |= \"[MESSAGES]\"`, or `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status`. iMessage: is the Mac mini awake and signed in to Messages, and is BlueBubbles Server running? unreachable/timeout = Mac asleep or its IP changed; bad_password = BLUEBUBBLES_PASSWORD no longer matches; http_5xx = macOS reset Full Disk Access; poll_timeout = a BlueBubbles call slower than the run's budget (a slow or overloaded Mac; a backlog itself catches up window by window). Signal: disconnected/unreachable/connecting = Jess's websocket to signal-api is down (`docker compose ps signal-api`, `docker compose up -d signal-api`; nothing is lost meanwhile, messages wait on Signal's server); not_linked = the iPhone unlinked Jupiter (or Signal dropped it after 30 days away): link it again (docs/MESSAGES.md → Signal: set up Jupiter, step 2); check_failed = signal-cli can't talk to Signal (too old: bump signal-api's pinned image; or Jupiter has no internet); flapping = 3 drops of the websocket within 10 min (`docker compose ps signal-api`, restarts?); store_failed = the message store refuses writes (see the [MESSAGES] ERROR): Jupiter stops fetching, so nothing more is lost until it works; details: /api/messages/status → sources.signal.listener. WhatsApp: not_linked = logged out (unlinked on the iPhone, the iPhone unused ~14 days, or an outdated whatsapp-api), or its device slot was never created or its volume was lost: link it again (docs/MESSAGES.md → WhatsApp: set up Jupiter); store_failed = the message store refuses WhatsApp's events (GOWA retries ~17 min, then the catch-up reads them back; see the [MESSAGES] ERROR); banned = WhatsApp temporarily banned the account (no replies until it ends; see the [MESSAGES] ERROR); webhook_refused = whatsapp-api's events fail the signature check (WHATSAPP_WEBHOOK_SECRET changed in .env but only one of the two containers was recreated: `docker compose up -d --force-recreate orchestrator whatsapp-api`); unreachable / timeout / transport_error = `docker compose ps whatsapp-api` (is `whatsapp` in COMPOSE_PROFILES?); check_failed = whatsapp-api answers its status call with errors (often after an image bump: compare its API with whatsapp_source.py); disconnected = linked but WhatsApp's connection is down 5+ min (Jupiter's internet?); bad_password = WHATSAPP_API_PASSWORD differs between the two (recreate both); details: /api/messages/status → sources.whatsapp.device. docs/MESSAGES.md → What breaks."
       - alert: MessagesConfigInvalid
-        # MESSAGES_ENABLED / IMESSAGE_ENABLED / SIGNAL_ENABLED were set but refused by
+        # MESSAGES_ENABLED / IMESSAGE_ENABLED / SIGNAL_ENABLED / WHATSAPP_ENABLED were set but refused by
         # validate_messages_config, the store didn't come up at startup, or the
         # Light bridge is off: then the poller doesn't run, no source series
         # exist, and MessagesSourceDown stays silent (this alert names it).
@@ -1966,32 +1967,63 @@ groups:
           severity: warning
         annotations:
           summary: "Messages are switched on but can't run ({{ $value }} problem(s))"
-          description: "A messages setting was refused at startup, the message store didn't come up, or MESSAGES_ENABLED is on while the Light bridge is off, so the Light Phone's Comms app gets 404 feature_off. `docker logs brain-orchestrator 2>&1 | grep -E '\\[CONFIG\\].*(MESSAGES|IMESSAGE|BLUEBUBBLES|SIGNAL)|\\[MESSAGES\\]'` names the reason (BLUEBUBBLES_URL must be http(s)://<LAN or tailnet IP>:<port>; BLUEBUBBLES_PASSWORD ≥ 16 of A-Z a-z 0-9 . _ ~ -; SIGNAL_API_URL http://signal-api:8080; SIGNAL_NUMBER +<country><number>; MESSAGES_DB_PATH inside a directory named messages). A store that won't open: `bash scripts/orchestrator_state_perms.sh`, or remove data/app/messages/ as a whole (a cache, apart from the mutes it holds; the next poll refills it). Fix .env, then `docker compose up -d --force-recreate orchestrator`. docs/MESSAGES.md."
+          description: "A messages setting was refused at startup, the message store didn't come up, or MESSAGES_ENABLED is on while the Light bridge is off, so the Light Phone's Comms app gets 404 feature_off. `docker logs brain-orchestrator 2>&1 | grep -E '\\[CONFIG\\].*(MESSAGES|IMESSAGE|BLUEBUBBLES|SIGNAL|WHATSAPP)|\\[MESSAGES\\]'` names the reason (BLUEBUBBLES_URL must be http(s)://<LAN or tailnet IP>:<port>; BLUEBUBBLES_PASSWORD ≥ 16 of A-Z a-z 0-9 . _ ~ -; SIGNAL_API_URL http://signal-api:8080; SIGNAL_NUMBER +<country><number>; WHATSAPP_API_PASSWORD ≥ 24 and WHATSAPP_WEBHOOK_SECRET ≥ 32 of A-Z a-z 0-9 . _ ~ -, different from each other and every other secret; MESSAGES_DB_PATH inside a directory named messages). A store that won't open: `bash scripts/orchestrator_state_perms.sh`, or remove data/app/messages/ as a whole (a cache, apart from the mutes it holds; the next poll refills it). Fix .env, then `docker compose up -d --force-recreate orchestrator`. docs/MESSAGES.md."
       - alert: MessagesSendFailing
         # Replies from the Light Phone fail while polls still work (Messages
         # signed out on the Mac, a send hung on a dialog, Automation lost). Same
         # shape as LightPushFailing; series are pre-seeded at startup. A timed-out
         # reply whose copy later came back counts as "confirmed", not a failure.
-        expr: (sum by (source) (increase(bgw_messages_sent_total{result=~"timeout|unreachable|bad_password|throttled|http_3xx|http_4xx|send_failed|untrusted_identity|not_linked|http_5xx|transport_error|bad_response|error"}[6h])) > 0) unless (sum by (source) (increase(bgw_messages_sent_total{result=~"sent|confirmed"}[6h])) > 0)
+        expr: (sum by (source) (increase(bgw_messages_sent_total{result=~"timeout|unreachable|bad_password|throttled|http_3xx|http_4xx|send_failed|untrusted_identity|not_linked|disconnected|banned|timelock|http_5xx|transport_error|bad_response|error"}[6h])) > 0) unless (sum by (source) (increase(bgw_messages_sent_total{result=~"sent|confirmed"}[6h])) > 0)
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Replies via {{ $labels.source }} have not gone out in 6h"
-          description: "Every reply sent from the Light Phone through {{ $labels.source }} in the last 6h failed. iMessage: on the Mac mini, check that Messages is signed in (Apple may ask to re-verify the Apple ID) and that BlueBubbles still has Automation → Messages and Accessibility (a macOS update can reset them). Signal: not_linked = link Jupiter again; throttled = Signal wants a captcha for this device (docs/MESSAGES.md → Signal, What breaks); send_failed after a Signal update = bump signal-api's pinned image. `sum by (result) (increase(bgw_messages_sent_total[6h]))` shows how they failed. docs/MESSAGES.md → What breaks."
+          description: "Every reply sent from the Light Phone through {{ $labels.source }} in the last 6h failed. iMessage: on the Mac mini, check that Messages is signed in (Apple may ask to re-verify the Apple ID) and that BlueBubbles still has Automation → Messages and Accessibility (a macOS update can reset them). Signal: not_linked = link Jupiter again; throttled = Signal wants a captcha for this device (docs/MESSAGES.md → Signal, What breaks); send_failed after a Signal update = bump signal-api's pinned image. WhatsApp: not_linked / disconnected = link again or check whatsapp-api; banned = a temporary ban (wait it out); timelock = WhatsApp restricts the account (docs/MESSAGES.md → WhatsApp). `sum by (result) (increase(bgw_messages_sent_total[6h]))` shows how they failed. docs/MESSAGES.md → What breaks."
       - alert: MessagesLost
         # Signal frames signal-cli had already handed over (and acknowledged to
         # Signal) that the store refused twice: gone for good. A store refusing
         # every write keeps the source down (MessagesSourceDown); this catches
         # one that refuses only some (a damaged table, an envelope that trips a
-        # bug), where the source can look up between losses. Pre-seeded series.
-        expr: sum by (source) (increase(bgw_messages_skipped_total{reason="store_failed"}[1h])) > 0
+        # bug), where the source can look up between losses. WhatsApp: an event the
+        # store refused 3 times while it took others (store_failed: the webhook then
+        # stops GOWA's retries), or a chat its catch-up gave up on after 3 failing
+        # passes (catch_up_failed: counts chats, not messages; catch_up_refused when
+        # the store refused one of its messages). Pre-seeded.
+        expr: sum by (source) (increase(bgw_messages_skipped_total{reason=~"store_failed|catch_up_failed|catch_up_refused"}[1h])) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.source }} messages were lost: the message store refused them"
-          description: "Messages reached Jupiter but the message store refused them twice, so they are gone (signal-cli had already acknowledged them to Signal; the iPhone still has them). `docker logs brain-orchestrator 2>&1 | grep 'store refused'` names the exception and where; check the disk (`df -h`), the store's permissions (`bash scripts/orchestrator_state_perms.sh`), and `PRAGMA integrity_check` on data/app/messages/messages.db with the orchestrator stopped. If the store is damaged: stop the orchestrator, remove data/app/messages/ as a whole (a cache; mutes and removals go with it), start it. docs/MESSAGES.md → What breaks."
+          summary: "{{ $labels.source }} messages may be missing from the Light (refused by the store, or not read back)"
+          description: "Messages reached Jupiter but the message store refused them twice, so they are gone (signal-cli had already acknowledged them to Signal; the iPhone still has them). `docker logs brain-orchestrator 2>&1 | grep 'store refused'` names the exception and where; check the disk (`df -h`), the store's permissions (`bash scripts/orchestrator_state_perms.sh`), and `PRAGMA integrity_check` on data/app/messages/messages.db with the orchestrator stopped. If the store is damaged: stop the orchestrator, remove data/app/messages/ as a whole (a cache; mutes and removals go with it), start it. WhatsApp, `sum by (reason) (increase(bgw_messages_skipped_total{source=\"whatsapp\",reason=~\"store_failed|catch_up_failed|catch_up_refused\"}[1h]))`: store_failed = one event the store kept refusing while it took others (ERROR `[MESSAGES] WhatsApp: an event the store kept refusing was dropped`; a store problem as above, or a bug: the ERROR before it names the exception); catch_up_failed = GOWA would not return one chat three catch-up passes in a row (WARNING `[MESSAGES] WhatsApp catch-up gave up on a chat`): NOT a store problem, do not remove the store; messages in that chat since the last good delivery may be missing on the Light (the iPhone has them); check `docker logs whatsapp-api` on Jupiter; catch_up_refused = a catch-up gave up on a chat with a message the store kept refusing while it took others (a bug, or one damaged row: the ERROR `[MESSAGES] WhatsApp: the store refused an event` names the exception). docs/MESSAGES.md → What breaks."
+      - alert: WhatsAppDeliveriesDropped
+        # GOWA (whatsapp-api) gave up delivering events to the orchestrator's
+        # webhook after ~17 min of retries (the orchestrator down, its store
+        # refusing, or the webhook unreachable). whatsapp_source reads them back
+        # from GOWA's in-RAM chat store (catch-up), so they are lost only if
+        # whatsapp-api restarted before that. Pre-seeded series.
+        expr: sum by (source) (increase(bgw_messages_skipped_total{source="whatsapp",reason="webhook_dropped"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WhatsApp events weren't delivered to Jess ({{ $value | printf \"%.0f\" }} in 1h)"
+          description: "GOWA gave up delivering WhatsApp events to the orchestrator's webhook. The catch-up reads the messages back from GOWA's chat store (Loki: `[MESSAGES] WhatsApp catch-up`); edits, deletes and read receipts among them aren't recovered, and if whatsapp-api restarted meanwhile its chat store is empty and the messages stay off the Light (the iPhone has them). Why it couldn't deliver: was the orchestrator down, `[MESSAGES] WhatsApp: the store refused` in its log, or does `curl -s -H @<(printf 'Authorization: Bearer %s\\n' \"$(grep '^API_TOKEN=' .env | cut -d= -f2-)\") localhost:8888/api/messages/status` show sources.whatsapp.device.reason webhook_refused? docs/MESSAGES.md → What breaks."
+      - alert: WhatsAppNetProbing
+        # Requests over whatsapp-net for anything but the webhook (refused 404),
+        # or to the webhook from anything but whatsapp-api's own address. GOWA
+        # never does either: something on whatsapp-net (GOWA compromised, or a
+        # container that joined the network) is probing the orchestrator. `or
+        # vector(0)`: the webhook series exist only while WhatsApp is polled, and
+        # the guard counts with WhatsApp off too.
+        expr: ((sum(increase(bgw_whatsapp_guard_blocked_total[10m])) or vector(0)) + (sum(increase(bgw_messages_webhook_total{source="whatsapp",result="wrong_peer"}[10m])) or vector(0))) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Something on whatsapp-net is probing the orchestrator"
+          description: "{{ $value | printf \"%.0f\" }} requests over whatsapp-net in 10 minutes went to paths other than the WhatsApp webhook, or came from an address other than whatsapp-api's (all refused). `docker network inspect gateway_nerves_whatsapp-net` should list brain-orchestrator and whatsapp-api only; disconnect anything else. If it is whatsapp-api itself, stop it (`docker compose stop whatsapp-api`), unlink \"Jess\" on the iPhone (WhatsApp → Linked devices) and check its image digest against docker-compose.yml. docs/MESSAGES.md → WhatsApp."
       - alert: MessagesPruneStale
         # Message text must not outlive MESSAGES_KEEP_DAYS: the prune runs at
         # startup and nightly at 03:30 and stamps this gauge (with the start time

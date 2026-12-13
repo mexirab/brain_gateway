@@ -194,11 +194,23 @@ class StripQueryStringFilter(logging.Filter):
     """Uvicorn access lines: drop the query string (search endpoints carry the
     user's search text there: ?search=, ?query=), the name of a spoken
     clip/stream under /api/audio/ and the Comms app's thread id under
-    /light/v1/messages/threads/. Access lines go to Loki."""
+    /light/v1/messages/threads/. Access lines go to Loki. A WhatsApp event
+    accepted by the webhook (``/whatsapp/events``, 2xx) gets no line at all:
+    one per message, receipt and edit would be a minute-by-minute record of
+    the owner's WhatsApp activity (``bgw_messages_webhook_total`` counts them);
+    a refused one keeps its line."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         # uvicorn.access args: (client_addr, method, full_path, http_version, status_code)
+        if (
+            isinstance(args, tuple)
+            and len(args) >= 5
+            and args[2] == "/whatsapp/events"
+            and isinstance(args[4], int)
+            and 200 <= args[4] < 300
+        ):
+            return False
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             path = args[2]
             start = _QUERY_START_RE.search(path)

@@ -692,6 +692,20 @@ class Settings(BaseSettings):
     signal_api_url: str = "http://10.213.252.2:8080"
     signal_net_subnet: str = "10.213.252.0/29"
     signal_number: str = ""  # the linked account's number, E.164 (+15551234567). Personal: never logged
+    # WhatsApp via GOWA (compose service whatsapp-api, profile `whatsapp`), linked
+    # to the iPhone as a secondary device (whatsapp_source.py). Its API takes
+    # basic auth (WHATSAPP_API_PASSWORD, the compose side's APP_BASIC_AUTH); it
+    # pushes events to the orchestrator's own address on whatsapp-net
+    # (WHATSAPP_HOOK_ADDRESS), signed with WHATSAPP_WEBHOOK_SECRET, and only from
+    # its own address (whatsapp_hook.py). URL and addresses: IPs inside
+    # WHATSAPP_NET_SUBNET, never names. Compose passes all three.
+    whatsapp_enabled: bool = False
+    whatsapp_api_url: str = "http://10.213.253.2:3000"
+    whatsapp_hook_address: str = "10.213.253.3"
+    whatsapp_net_subnet: str = "10.213.253.0/29"
+    whatsapp_api_password: str = ""  # ≥ 24 of A-Z a-z 0-9 . _ ~ - ; no other secret's
+    whatsapp_webhook_secret: str = ""  # ≥ 32 of A-Z a-z 0-9 . _ ~ - ; no other secret's
+    whatsapp_device_id: str = "jess"  # GOWA's slot for the linked account (POST /devices)
     # Set by validate_messages_config: settings that asked for messages but were
     # refused (exported as bgw_messages_config_problems, alert MessagesConfigInvalid).
     messages_config_problems: int = 0
@@ -1193,6 +1207,8 @@ class Settings(BaseSettings):
             refuse("messages_enabled", "MESSAGES_DB_PATH must be an absolute path inside a directory named messages")
         if self.signal_enabled:
             self._validate_signal_config(refuse)
+        if self.whatsapp_enabled:
+            self._validate_whatsapp_config(refuse)
         if not self.imessage_enabled:
             return self
         if not self.messages_enabled:
@@ -1287,6 +1303,79 @@ class Settings(BaseSettings):
             reason = "SIGNAL_NUMBER must be the linked account's number in E.164 form (+ and 7-15 digits)"
         if reason:
             refuse("signal_enabled", reason)
+
+    def _validate_whatsapp_config(self, refuse: Callable[[str, str], None]) -> None:
+        """WhatsApp's half of ``validate_messages_config``. GOWA gets message text
+        and can send as the owner, so: its URL is whatsapp-api's fixed address
+        on whatsapp-net (an IP inside ``WHATSAPP_NET_SUBNET``, never a name),
+        plain http, nothing but scheme, host and port; the hook address (where
+        its webhook arrives) is another IP in that subnet; the API password and
+        the webhook secret are long, URL- and header-safe, distinct from each
+        other and from every other secret. Neither secret is ever echoed."""
+        import ipaddress
+        import logging
+        import re
+        from urllib.parse import urlsplit
+
+        if not self.messages_enabled:
+            logging.getLogger(__name__).warning(
+                "[CONFIG] WHATSAPP_ENABLED=true does nothing while MESSAGES_ENABLED is off."
+            )
+        secret_name = re.compile(r"(token|secret|password|api_key|_key)$")
+        mine = ("whatsapp_api_password", "whatsapp_webhook_secret")
+        others = {
+            value
+            for name in type(self).model_fields
+            if secret_name.search(name) and name not in mine
+            for value in [getattr(self, name, "")]
+            if isinstance(value, str) and value
+        }
+
+        def private_ip(value: str) -> "ipaddress.IPv4Address | ipaddress.IPv6Address | None":
+            try:
+                address = ipaddress.ip_address(value)
+            except ValueError:
+                return None
+            ok = address.version == 4 and any(address in net for net in _MESSAGES_NETWORKS if net.version == 4)
+            return address if ok else None
+
+        reason = None
+        try:
+            url = urlsplit(self.whatsapp_api_url)
+            host = url.hostname or ""
+            port_ok = url.port is None or 0 < url.port < 65536
+        except ValueError:
+            url, host, port_ok = None, "", False
+        try:
+            subnet = ipaddress.ip_network(self.whatsapp_net_subnet)
+        except ValueError:
+            subnet = None
+        api_ip, hook_ip = private_ip(host), private_ip(self.whatsapp_hook_address)
+        in_subnet = subnet is not None and subnet.version == 4
+        if url is None or url.scheme != "http" or not port_ok:
+            reason = "WHATSAPP_API_URL must be http://<whatsapp-api's address on whatsapp-net>:<port>"
+        elif url.username or url.password or "@" in url.netloc:
+            reason = "WHATSAPP_API_URL must not carry a user or password"
+        elif url.query or url.fragment or url.path not in ("", "/"):
+            reason = "WHATSAPP_API_URL must be just http://host:port"
+        elif not (api_ip is not None and in_subnet and api_ip in subnet):
+            reason = (
+                "WHATSAPP_API_URL must be whatsapp-api's IP inside WHATSAPP_NET_SUBNET (a private range), not a name"
+            )
+        elif not (hook_ip is not None and in_subnet and hook_ip in subnet and hook_ip != api_ip):
+            reason = "WHATSAPP_HOOK_ADDRESS must be the orchestrator's own IP inside WHATSAPP_NET_SUBNET"
+        elif not re.fullmatch(r"[A-Za-z0-9._~-]{24,}", self.whatsapp_api_password):
+            reason = "WHATSAPP_API_PASSWORD must be at least 24 characters of A-Z a-z 0-9 . _ ~ -"
+        elif not re.fullmatch(r"[A-Za-z0-9._~-]{32,}", self.whatsapp_webhook_secret):
+            reason = "WHATSAPP_WEBHOOK_SECRET must be at least 32 characters of A-Z a-z 0-9 . _ ~ -"
+        elif self.whatsapp_api_password == self.whatsapp_webhook_secret:
+            reason = "WHATSAPP_API_PASSWORD and WHATSAPP_WEBHOOK_SECRET must differ"
+        elif self.whatsapp_api_password in others or self.whatsapp_webhook_secret in others:
+            reason = "WHATSAPP_API_PASSWORD and WHATSAPP_WEBHOOK_SECRET must not equal another secret"
+        elif not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", self.whatsapp_device_id):
+            reason = "WHATSAPP_DEVICE_ID must be a short lowercase id"
+        if reason:
+            refuse("whatsapp_enabled", reason)
 
     @model_validator(mode="after")
     def validate_voice_satellite_config(self) -> "Settings":

@@ -47,6 +47,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | ACE-Step (Saturn, `make_music`; UI has no login, API needs `MUSIC_API_KEY`) | 7860 | https://saturn-3090.tail74fc4a.ts.net:7860 (Tailscale Serve). See `docs/MUSIC.md` |
 | Pi-hole (Jupiter + Saturn; no clients, LAN DNS is on the router) | 53/8053 | http://jupiter-amds.tail74fc4a.ts.net:8053/admin. See `docs/FOCUS_AND_PIHOLE.md` |
 | signal-api (profile `signal`; Signal for Comms) | 8080 (`signal-net` only) | No auth: never publish it. See `docs/MESSAGES.md` → Signal |
+| whatsapp-api (profile `whatsapp`; WhatsApp for Comms, GOWA) | 3000 (`whatsapp-net` only) | Basic auth; pushes to the orchestrator's signed `POST /whatsapp/events`. Never publish it. See `docs/MESSAGES.md` → WhatsApp |
 | light-edge (profile `light`) | 8099 (127.0.0.1) | Funnel :10000, `/light/v1/*` only. See `docs/LIGHT_PHONE.md` |
 | Retired / disabled: code agent :8082 + Qwen3-TTS :8002 (Helios), expert model :8084 + vision :8010 (Saturn) | — | Nothing uses them; don't point anything at them. See `docs/internal/HISTORY.md` |
 
@@ -240,7 +241,7 @@ This is a **load-on-demand router**. Read the specific doc when the task touches
 | `docs/WORKOUTS_AND_MEALS.md` | Workout generator adaptive logic, meal photo flow, API endpoints, env vars |
 | `docs/PANTRY.md` | Pantry (F-015): inventory, `pantry` tool, photo stock-take, receipt scans, barcode lookup, diet settings + weekly meal planner (`meal_plan` tool), consumption tracking (cook/portions/decay/fridge check), env vars, metrics |
 | `docs/MODE_ROUTER.md` | intent classification (explainer/mirror/counterbalance/challenge/baseline) |
-| `docs/MESSAGES.md` | Light Phone messages (the Comms app): BlueBubbles and Signal setup, the store (encryption, retention), replies, what breaks |
+| `docs/MESSAGES.md` | Light Phone messages (the Comms app): BlueBubbles, Signal and WhatsApp setup (ban risk), the store (encryption, retention), replies, what breaks |
 | `docs/SPREADSHEETS.md` | Self-hosted Grist on Jupiter: security model (forwarded-header trust, isolated networks), deploy order, least-privilege Jess user, rollback, known limits |
 | `docs/CALENDAR.md` | Self-hosted Radicale CalDAV on Jupiter: layout, network exposure, users/rights, client setup, backup/restore, monitoring |
 | `docs/HA.md` | Home Assistant on Jupiter: run/upgrade, the `homeassistant/` compose, backup/restore, Saturn failover, migration history |
