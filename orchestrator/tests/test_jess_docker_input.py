@@ -9,14 +9,18 @@ in-memory Host that models what the script uses of the real CLIs:
 - docker `network ls -q --no-trunc --filter driver=bridge` and
   `network inspect <ids>` (exit 1 plus the networks it did find when one
   vanished in between, like the real CLI),
-- iptables / ip6tables `-w` with -S / -C / -I / -D / -F / -X / -L, per family.
+- iptables / ip6tables `-w` with -S / -C / -I / -D / -F / -X / -L, per family,
+  on INPUT, on (IPv4) FORWARD with tailscaled's and Docker's jumps in it, on
+  Docker's DOCKER-USER (None = absent) and on user chains,
   Like the kernel: -I to a chain that doesn't exist fails, -X of a chain that is
   still referenced or not empty fails,
-- `*-restore -w --noflush`: parsed strictly (*filter, `:CHAIN - [0:0]`, -A lines
-  with balanced quotes, COMMIT + newline), applied atomically, counters reset.
+- `*-restore -w --noflush [--test]`: parsed strictly (*filter, `:CHAIN - [0:0]`,
+  -A lines with balanced quotes, COMMIT + newline), applied atomically with the
+  restored chains' counters reset (--test: parsed only).
   A restore WITHOUT --noflush would wipe Docker's own rules on the real host:
   the fake refuses it and the fixture fails the test,
-- journalctl _TRANSPORT=kernel (for `summary`).
+- journalctl _TRANSPORT=kernel -g <pattern> (for `summary`; the pattern is
+  applied, smart-case like journalctl).
 
 Any other command is recorded as unexpected and fails the test at teardown.
 """
@@ -52,6 +56,18 @@ NO_CHAIN = "iptables: No chain/target/match by that name."
 LOCKED = "Another app is currently holding the xtables lock."
 BUILTIN_TARGETS = {"ACCEPT", "DROP", "RETURN", "REJECT", "LOG"}
 TS_JUMP = ("-j", "ts-input")  # tailscaled's INPUT jump
+TS_FWD_JUMP = ("-j", "ts-forward")  # tailscaled's FORWARD jump: put on top at every tailscaled start
+DOCKER_USER_JUMP = ("-j", "DOCKER-USER")  # Docker's: re-topped at dockerd start / network create
+DOCKER_FWD_JUMP = ("-j", "DOCKER-FORWARD")  # Docker's per-bridge `-i br-x -j ACCEPT` live here
+FORWARD_START = [TS_FWD_JUMP, DOCKER_USER_JUMP, DOCKER_FWD_JUMP]
+FWD4 = jdi.FWD4
+FWD_CHAIN = FWD4.chain
+WANET, SIGNET = "gateway_nerves_whatsapp-net", "gateway_nerves_signal-net"
+BR_JUMP = ("-i", "br-+")
+FWD_JUMP_TAIL = ("-m", "comment", "--comment", "jess-docker-input", "-j", "JESS-DOCKER-FWD")
+FWD_JUMPS = {
+    (flag, iface, "-m", "comment", "--comment", "jess-docker-input", "-j", FWD_CHAIN) for flag, iface in jdi.JUMPS
+}
 
 
 def _cfg(mode="observe", extra=""):
@@ -98,8 +114,11 @@ def _rule(rs, comment):
 class Host:
     def __init__(self):
         self.input = {f: [TS_JUMP] for f in FAM}  # INPUT rules as token tuples, in order
+        self.forward = list(FORWARD_START)  # IPv4 FORWARD (the script never touches ip6tables FORWARD)
+        self.docker_user: list | None = []  # Docker 29 leaves it empty; None = absent (nftables backend)
         self.chains = {f: {"ts-input": []} for f in FAM}  # user chain -> ["-A CHAIN ..."]
-        self.counters = {f: {} for f in FAM}  # rule comment -> packet count
+        self.chains["ipv4"].update({"ts-forward": [], "DOCKER-FORWARD": []})
+        self.counters = {f: {} for f in FAM}  # (chain, rule comment) -> packet count
         self.networks: dict[str, dict] = {}  # id -> docker inspect dict
         self.journal = ""
         self.fail: dict[str, object] = {}  # "docker", "docker ls", "ipv4", "ipv4 -I", "ipv6 restore" ...
@@ -128,18 +147,31 @@ class Host:
     def top2(self, fam):
         return set(self.input[fam][:2])
 
+    def parents(self, fam):
+        """The chains the script jumps from, as token-tuple lists."""
+        out = {"INPUT": self.input[fam]}
+        if fam == "ipv4":
+            out["FORWARD"] = self.forward
+            if self.docker_user is not None:
+                out["DOCKER-USER"] = self.docker_user
+        return out
+
     def chain_text(self, fam):
         return "\n".join(self.chains[fam].get(FAM[fam].chain, []))
 
     def state(self):
-        return copy.deepcopy((self.input, self.chains))
+        return copy.deepcopy((self.input, self.forward, self.docker_user, self.chains))
 
     def restored(self):
         return [fam for fam, _ in self.restores]
 
     def writes(self):
         """Every state-changing command the script ran (restore attempts included)."""
-        return [c for c in self.calls if c[0].endswith("-restore") or (len(c) > 2 and c[2] in ("-I", "-D", "-F", "-X"))]
+        return [
+            c
+            for c in self.calls
+            if (c[0].endswith("-restore") and "--test" not in c) or (len(c) > 2 and c[2] in ("-I", "-D", "-F", "-X"))
+        ]
 
     # -- run() -----------------------------------------------------------
     def run(self, cmd, *, input_text=None, check=True):
@@ -166,15 +198,19 @@ class Host:
     def _dispatch(self, prog, args, input_text):
         if prog == jdi.DOCKER:
             return self._docker(args)
-        if prog == jdi.JOURNALCTL and args[:1] == ("_TRANSPORT=kernel",):
-            return 0, self.journal, ""
+        if prog == jdi.JOURNALCTL and args[:1] == ("_TRANSPORT=kernel",) and "-g" in args:
+            pattern = args[args.index("-g") + 1]
+            flags = re.I if pattern == pattern.lower() else 0  # journalctl's smart case
+            return 0, "".join(f"{line}\n" for line in self.journal.splitlines() if re.search(pattern, line, flags)), ""
         for fam, f in FAM.items():
             if prog == f.iptables:
                 op = args[1] if len(args) > 1 else ""
                 return self._injected(fam, f"{fam} {op}") or self._iptables(fam, args)
             if prog == f.restore:
-                self.restores.append((fam, args))
-                return self._injected(fam, f"{fam} restore") or self._restore(fam, args, input_text)
+                if "--test" not in args:
+                    self.restores.append((fam, args))
+                fwd = ("fwd restore",) if f":{FWD_CHAIN} " in (input_text or "") else ()
+                return self._injected(*fwd, fam, f"{fam} restore") or self._restore(fam, args, input_text)
         return self._unexpected(prog, args)
 
     def _docker(self, args):
@@ -198,26 +234,31 @@ class Host:
             return self._unexpected(FAM[fam].iptables, args)
         op, rest = args[1], args[2:]
         chains = self.chains[fam]
+        builtin = self.parents(fam)
         if op == "-S" and len(rest) == 1:
             name = rest[0]
-            if name == "INPUT":
-                return 0, "\n".join(["-P INPUT ACCEPT", *self.input_lines(fam)]) + "\n", ""
+            if name in builtin:
+                head = {"INPUT": "-P INPUT ACCEPT", "FORWARD": "-P FORWARD DROP"}.get(name, f"-N {name}")
+                lines = [f"-A {name} " + " ".join(_q(t) for t in rule) for rule in builtin[name]]
+                return 0, "\n".join([head, *lines]) + "\n", ""
             if name in chains:
                 return 0, "\n".join([f"-N {name}", *chains[name]]) + "\n", ""
             return 1, "", NO_CHAIN
-        if op in ("-C", "-D") and rest[0] == "INPUT":
-            rule = tuple(rest[1:])
-            if rule not in self.input[fam]:
+        if op in ("-C", "-D") and rest[0] not in builtin and rest[0] not in chains:
+            return 1, "", NO_CHAIN  # e.g. DOCKER-USER while Docker has none
+        if op in ("-C", "-D") and rest[0] in builtin:
+            rule, rules = tuple(rest[1:]), builtin[rest[0]]
+            if rule not in rules:
                 return 1, "", "iptables: Bad rule (does a matching rule exist in that chain?)."
             if op == "-D":
-                self.input[fam].remove(rule)  # first match, like iptables
+                rules.remove(rule)  # first match, like iptables
             return 0, "", ""
-        if op == "-I" and rest[:2] == ("INPUT", "1"):
+        if op == "-I" and rest[0] in builtin and rest[1:2] == ("1",):
             rule = tuple(rest[2:])
             target = _target(rule)
             if target not in chains and target not in BUILTIN_TARGETS:
                 return 2, "", f"iptables v1.8.10 (nf_tables): Chain '{target}' does not exist"
-            self.input[fam].insert(0, rule)
+            builtin[rest[0]].insert(0, rule)
             return 0, "", ""
         if op == "-F" and len(rest) == 1:
             if rest[0] not in chains:
@@ -230,7 +271,7 @@ class Host:
                 return 1, "", NO_CHAIN
             if chains[name]:
                 return 1, "", "iptables: Directory not empty."
-            if any(_target(r) == name for r in self.input[fam]):
+            if any(_target(r) == name for rules in builtin.values() for r in rules):
                 return 1, "", "iptables: Too many links."
             del chains[name]
             return 0, "", ""
@@ -241,7 +282,7 @@ class Host:
         return self._unexpected(FAM[fam].iptables, args)
 
     def _listing(self, fam, name):
-        refs = sum(1 for r in self.input[fam] if _target(r) == name)
+        refs = sum(1 for rules in self.parents(fam).values() for r in rules if _target(r) == name)
         lines = [
             f"Chain {name} ({refs} references)",
             "    pkts      bytes target     prot opt in     out     source               destination",
@@ -249,7 +290,7 @@ class Host:
         for rule in self.chains[fam][name]:
             toks = shlex.split(rule)
             comment = toks[toks.index("--comment") + 1] if "--comment" in toks else ""
-            pkts = self.counters[fam].get(comment, 0)
+            pkts = self.counters[fam].get((name, comment), 0)
             tail = f"/* {comment} */" if comment else ""
             lines.append(f"{pkts:8d} {pkts * 60:10d} {_target(toks) or '':10} all  --  *      *       {tail}")
         return "\n".join(lines) + "\n"
@@ -274,8 +315,10 @@ class Host:
             if len(toks) < 2 or toks[0] != "-A" or toks[1] not in new:
                 return 1, "", f"iptables-restore: line {n} failed"
             new[toks[1]].append(line)
+        if "--test" in args:
+            return 0, "", ""
         self.chains[fam].update(new)  # one transaction
-        self.counters[fam] = {}
+        self.counters[fam] = {k: v for k, v in self.counters[fam].items() if k[0] not in new}
         return 0, "", ""
 
 
@@ -295,10 +338,15 @@ def host(monkeypatch):
     assert not h.unexpected, f"script ran commands the fake does not model (or a flushing restore): {h.unexpected}"
 
 
+def _without_isolate(text):
+    return "".join(line for line in text.splitlines(keepends=True) if not line.startswith("isolate "))
+
+
 @pytest.fixture
 def conf(tmp_path):
+    """The repo config's INPUT part (the isolate lines have their own tests and fixture)."""
     path = tmp_path / "jess-docker-input.conf"
-    path.write_text(_REPO_CONF.read_text())
+    path.write_text(_without_isolate(_REPO_CONF.read_text()))
     return path
 
 
@@ -668,17 +716,17 @@ def test_docker_networks_unavailable(host, key, outcome):
 def test_ensure_jumps_on_top_and_after_tailscaled(host):
     for rs in jdi.render(_cfg(), BRIDGES).rulesets:
         jdi.load_chain(rs)
-    for fam, f in zip(FAM, jdi.FAMILIES, strict=True):
-        assert jdi.ensure_jumps(f) is True
+    for fam, f in FAM.items():
+        assert jdi.ensure_jumps(f) == ["INPUT"]
         assert host.top2(fam) == _ours(fam)
         assert host.input[fam][2:] == [TS_JUMP]
         n = len(host.calls)
-        assert jdi.ensure_jumps(f) is False
+        assert jdi.ensure_jumps(f) == []
         assert not [c for c in host.calls[n:] if c[2] in ("-I", "-D")]
         # tailscaled restart: its jump goes back to INPUT position 1
         host.input[fam].remove(TS_JUMP)
         host.input[fam].insert(0, TS_JUMP)
-        assert jdi.ensure_jumps(f) is True
+        assert jdi.ensure_jumps(f) == ["INPUT"]
         assert host.top2(fam) == _ours(fam)
         assert host.input[fam].count(TS_JUMP) == 1 and len(host.input[fam]) == 3
 
@@ -686,7 +734,7 @@ def test_ensure_jumps_on_top_and_after_tailscaled(host):
 def test_ensure_jumps_fixes_duplicates(host):
     _apply_all()
     host.input["ipv4"].insert(0, _jump("ipv4", "br-+"))  # an older run left a second copy on top
-    assert jdi.ensure_jumps(IPV4) is True
+    assert jdi.ensure_jumps(IPV4) == ["INPUT"]
     assert host.top2("ipv4") == _ours("ipv4") and len(host.input["ipv4"]) == 3
 
 
@@ -714,13 +762,13 @@ def test_remove_only_touches_ours(host):
     ]
     for fam in FAM:
         host.input[fam] += foreign
-    for f in jdi.FAMILIES:
+    for f in (IPV4, IPV6):
         jdi.remove(f)
     for fam, f in FAM.items():
         assert host.input[fam] == [TS_JUMP, *foreign]
         assert f.chain not in host.chains[fam] and "ts-input" in host.chains[fam]
     before, n = host.state(), len(host.calls)
-    for f in jdi.FAMILIES:
+    for f in (IPV4, IPV6):
         jdi.remove(f)  # idempotent: nothing left to delete, no error
     assert host.state() == before
     assert {c[2] for c in host.calls[n:]} <= {"-C", "-S"}
@@ -751,14 +799,14 @@ def test_sync_applies_then_leaves_healthy_chains(host, conf, mdir):
 def test_sync_repairs_displaced_jump_without_reload(host, conf, mdir, capsys):
     w = jdi.Watcher(conf, mdir)
     w.sync()
-    host.counters["ipv4"]["jess: unmatched"] = 42
+    host.counters["ipv4"][(V4_CHAIN, "jess: unmatched")] = 42
     host.input["ipv4"].insert(0, TS_JUMP)  # tailscaled restarted
     host.input["ipv6"].remove(_jump("ipv6", "docker0"))  # a jump deleted by hand
     capsys.readouterr()
     w.sync()
     assert host.restored() == ["ipv4", "ipv6"], "a jump repair must not reload the chain"
     assert host.top2("ipv4") == _ours("ipv4") and host.top2("ipv6") == _ours("ipv6")
-    assert host.counters["ipv4"]["jess: unmatched"] == 42
+    assert host.counters["ipv4"][(V4_CHAIN, "jess: unmatched")] == 42
     err = capsys.readouterr().err
     assert "ipv4: jumps placed at the top of INPUT" in err and "ipv6: jumps placed" in err
     assert "applied" not in err
@@ -873,8 +921,16 @@ def _drift_and_break_restore(host, conf):
         pytest.param(_break_config, "config error, chains left as they are: line 2: bad network name", id="config"),
         pytest.param(_remove_config, "config error, chains left as they are: cannot read", id="config-gone"),
         pytest.param(_break_docker, "docker unavailable (CalledProcessError), chains left as they are", id="docker"),
-        pytest.param(_break_iptables, "iptables failed (CalledProcessError), chains left as they are", id="iptables"),
-        pytest.param(_drift_and_break_restore, "iptables failed (CalledProcessError)", id="restore"),
+        pytest.param(
+            _break_iptables,
+            f"iptables failed (ipv4: iptables-restore exit 4: {LOCKED}; ipv6: ip6tables-restore exit 4: {LOCKED}), chains",
+            id="iptables",
+        ),
+        pytest.param(
+            _drift_and_break_restore,
+            "iptables failed (ipv4: iptables-restore exit 1: iptables-restore: line 4",
+            id="restore",
+        ),
     ],
 )
 def test_sync_failure_keeps_chains(host, conf, mdir, capsys, breakage, logged):
@@ -903,7 +959,7 @@ def test_sync_logs_each_problem_once(host, conf, mdir, capsys):
     w.sync()
     w.sync()
     del host.fail["docker"]
-    conf.write_text(_REPO_CONF.read_text())
+    conf.write_text(_without_isolate(_REPO_CONF.read_text()))
     w.sync()
     w.sync()
     assert _metrics(mdir)["jess_docker_input_check_ok"] == "1"
@@ -964,8 +1020,8 @@ def test_format_metrics():
 def test_watcher_metrics_counters(host, conf, mdir):
     w = jdi.Watcher(conf, mdir)
     w.sync()
-    host.counters["ipv4"].update({"jess: unmatched": 1234567, "jess: logged": 89})
-    host.counters["ipv6"].update({"jess: unmatched": 3})
+    host.counters["ipv4"].update({(V4_CHAIN, "jess: unmatched"): 1234567, (V4_CHAIN, "jess: logged"): 89})
+    host.counters["ipv6"].update({(V6_CHAIN, "jess: unmatched"): 3})
     w.metrics()
     m = _metrics(mdir)
     assert m['jess_docker_input_unmatched_packets_total{family="ipv4"}'] == "1234567"
@@ -1184,4 +1240,355 @@ def test_summary_without_docker_or_lines(host):
     host.journal = _KLOG_LINES[1].values[0] + "\n"
     assert "br-jess-hostacc" in jdi.summary(24)  # raw interface when docker can't map it
     host.journal = ""
-    assert jdi.summary(24) == "no jess-docker-in log lines in the last 24 h"
+    assert jdi.summary(24) == "no jess-docker-in/-in6/-fwd log lines in the last 24 h"
+
+
+# --------------------------------------------------------------------------
+# isolate: networks kept off the LAN (JESS-DOCKER-FWD, jumped from the top of FORWARD)
+# --------------------------------------------------------------------------
+
+
+def _iso_cfg(mode="enforce", lines=f"isolate {WANET}\nisolate {SIGNET}\n"):
+    return _cfg(mode, lines)
+
+
+def _wa_bridge():
+    return "br-" + _net_id(WANET)[:12]
+
+
+def _iso_bridges():
+    return {**BRIDGES, "bridge": "docker0", WANET: _wa_bridge(), SIGNET: "br-" + _net_id(SIGNET)[:12]}
+
+
+def _fwd(rendered):
+    (rs,) = [r for r in rendered.rulesets if r.family is FWD4]
+    return rs
+
+
+@pytest.fixture
+def iso_host(host):
+    host.add_network(WANET)
+    host.add_network(SIGNET)
+    return host
+
+
+@pytest.fixture
+def iso_conf(tmp_path):
+    """The repo config as it ships (isolate lines included), in enforce mode."""
+    path = tmp_path / "jess-docker-input-iso.conf"
+    path.write_text(_REPO_CONF.read_text().replace("mode observe", "mode enforce"))
+    assert f"isolate {WANET}" in path.read_text() and f"isolate {SIGNET}" in path.read_text()
+    return path
+
+
+def _fwd_on_top(host):
+    return set(host.forward[:2]) == FWD_JUMPS and set((host.docker_user or [])[:2]) == FWD_JUMPS
+
+
+def _fwd_covered(host):
+    """Does a bridge's packet to the LAN or tailnet reach JESS-DOCKER-FWD before
+    anything that may ACCEPT it (tailscaled's ts-forward, Docker's DOCKER-FORWARD)?"""
+    ours = (*BR_JUMP[:2], *FWD_JUMP_TAIL)  # the br-+ jump: the docker0 one doesn't cover br-* bridges
+    for rule in host.forward:
+        target = _target(rule)
+        if rule == ours:
+            return True
+        if target == "DOCKER-USER" and ours in (host.docker_user or []):
+            return True  # DOCKER-USER's own rules are ours alone: our jumps are its first rules
+        if target in ("ts-forward", "DOCKER-FORWARD"):
+            return False
+    return False
+
+
+def _tailscaled_restart(host):
+    host.forward.remove(TS_FWD_JUMP)
+    host.forward.insert(0, TS_FWD_JUMP)
+
+
+def _dockerd_start(host):
+    """Docker 29 at start: DOCKER-FORWARD deleted and re-inserted at 1, then DOCKER-USER above it."""
+    for jump in (DOCKER_FWD_JUMP, DOCKER_USER_JUMP):
+        host.forward.remove(jump)
+        host.forward.insert(0, jump)
+
+
+@pytest.mark.parametrize(
+    "text, isolates",
+    [
+        pytest.param(f"isolate {WANET}", (WANET,), id="one"),
+        pytest.param(f"isolate {WANET}\nisolate {SIGNET}  # bridges", (WANET, SIGNET), id="two"),
+    ],
+)
+def test_parse_isolate(text, isolates):
+    assert jdi.parse_config(f"mode enforce\n{text}\n").isolates == isolates
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"isolate {WANET} observe", id="no-per-line-flag"),
+        pytest.param("isolate", id="no-network"),
+        pytest.param("isolate bad/net", id="bad-name"),
+        pytest.param(f"isolate {WANET}\nisolate {WANET}", id="twice"),
+        pytest.param(f"isolate {HOSTACC}\nallow {HOSTACC} tcp 8123", id="allowed-and-isolated"),
+    ],
+)
+def test_parse_isolate_rejects(text):
+    with pytest.raises(jdi.ConfigError):
+        jdi.parse_config(f"mode enforce\n{text}\n")
+
+
+def test_render_without_isolate_has_no_fwd_chain():
+    assert [rs.family for rs in jdi.render(_cfg(), BRIDGES).rulesets] == [IPV4, IPV6]
+
+
+def test_render_isolate_enforce():
+    rendered = jdi.render(_iso_cfg(), _iso_bridges())
+    rules = _rules(_fwd(rendered))
+    br = _wa_bridge()
+    assert rendered.isolated == 2 and rendered.missing == ()
+    # The head carries the digest and nothing else: no reply-traffic exception
+    # (nothing outside may open a flow to these containers, so a forged "reply" can't pass).
+    assert re.fullmatch(rf'-A {FWD_CHAIN} -m comment --comment "jess-docker-input [0-9a-f]{{12}}"', rules[0])
+    assert f'-A {FWD_CHAIN} -i {br} -o {br} -m comment --comment "jess isolate {WANET}" -j RETURN' in rules
+    for net in jdi.PRIVATE_V4:
+        assert f"-A {FWD_CHAIN} -i {br} -d {net} -p tcp -j REJECT --reject-with tcp-reset" in rules
+        assert f"-A {FWD_CHAIN} -i {br} -d {net} -j REJECT --reject-with icmp-net-prohibited" in rules
+    ours = [r for r in rules if f"-i {br} " in r]
+    first_reject = next(i for i, r in enumerate(ours) if "REJECT" in r)
+    assert [i for i, r in enumerate(ours) if "-j RETURN" in r] == [0] and first_reject > 0  # own bridge only, first
+    assert "--dport 53" not in " ".join(rules)  # DNS goes from the host's namespace (docstring)
+    assert all("-o" not in r.split() for r in rules if "REJECT" in r)  # rejects never depend on the way out
+
+
+def test_render_isolate_observe_mode_rejects_nothing():
+    rules = _rules(_fwd(jdi.render(_iso_cfg("observe"), _iso_bridges())))
+    assert not [r for r in rules if "REJECT" in r or "DROP" in r]
+    assert any("jess-docker-fwd observe: " in r for r in rules)
+
+
+def test_render_isolate_default_bridge():
+    """docker0 is covered too (the FORWARD jumps mirror INPUT's: br-+ and docker0)."""
+    rules = _rules(_fwd(jdi.render(_cfg("enforce", "isolate bridge\n"), _iso_bridges())))
+    assert '-A JESS-DOCKER-FWD -i docker0 -o docker0 -m comment --comment "jess isolate bridge" -j RETURN' in rules
+
+
+def test_render_isolate_missing_network():
+    rendered = jdi.render(_iso_cfg(), BRIDGES)
+    assert set(rendered.missing) == {WANET, SIGNET} and rendered.isolated == 0
+    assert len(_rules(_fwd(rendered))) == 1  # the head only
+
+
+def test_fwd_digest_follows_mode_and_networks():
+    a = _fwd(jdi.render(_iso_cfg(), _iso_bridges())).digest
+    assert a == _fwd(jdi.render(_iso_cfg(), _iso_bridges())).digest
+    assert a != _fwd(jdi.render(_iso_cfg("observe"), _iso_bridges())).digest
+    assert a != _fwd(jdi.render(_iso_cfg("enforce", f"isolate {WANET}\n"), _iso_bridges())).digest
+
+
+def test_sync_puts_the_fwd_chain_above_tailscale_and_docker(iso_host, iso_conf, mdir):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    assert w.last_ok and FWD_CHAIN in iso_host.chains["ipv4"]
+    assert _fwd_on_top(iso_host) and _fwd_covered(iso_host)
+    assert iso_host.forward[2:] == FORWARD_START and len(iso_host.docker_user) == 2  # theirs kept, below ours
+    assert _metrics(mdir)["jess_docker_input_isolated_networks"] == "2"
+    before = len(iso_host.writes())
+    w.sync()  # healthy: writes nothing
+    w.guard_jumps()
+    assert len(iso_host.writes()) == before
+
+
+def test_dockerd_start_never_uncovers_the_bridges(iso_host, iso_conf, mdir):
+    """Docker re-tops DOCKER-FORWARD (its per-bridge ACCEPT) and DOCKER-USER at every start:
+    our DOCKER-USER jumps still catch the bridges before any sync; the sync re-tops FORWARD."""
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    _dockerd_start(iso_host)
+    assert _fwd_covered(iso_host)
+    w.sync()
+    assert _fwd_on_top(iso_host) and iso_host.forward[2:] == [DOCKER_USER_JUMP, DOCKER_FWD_JUMP, TS_FWD_JUMP]
+
+
+def test_guard_retops_after_tailscaled_restart_without_docker(iso_host, iso_conf, mdir, capsys):
+    """tailscaled puts `-j ts-forward` (ACCEPT to the tailnet) back on top at every start:
+    the 5 s guard re-tops ours with neither dockerd nor the config, and reloads nothing."""
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    capsys.readouterr()
+    _tailscaled_restart(iso_host)
+    for fam in FAM:
+        iso_host.input[fam].remove(TS_JUMP)
+        iso_host.input[fam].insert(0, TS_JUMP)
+    assert not _fwd_covered(iso_host)
+    iso_host.fail["docker"] = (1, "", "Cannot connect to the Docker daemon")
+    iso_conf.write_text("mode maybe\n")
+    restores, n = len(iso_host.restores), len(iso_host.calls)
+    w.guard_jumps()
+    assert _fwd_covered(iso_host) and _fwd_on_top(iso_host)
+    assert all(iso_host.top2(fam) == _ours(fam) for fam in FAM)
+    assert len(iso_host.restores) == restores and not [c for c in iso_host.calls[n:] if c[0] == jdi.DOCKER]
+    assert "ipv4-fwd: jumps placed at the top of FORWARD" in capsys.readouterr().err
+    w.metrics()
+    m = _metrics(mdir)
+    assert m['jess_docker_input_jumps_restored_total{family="ipv4-fwd"}'] == "1"
+    assert m['jess_docker_input_jumps_restored_total{family="ipv4"}'] == "1"
+
+
+def test_guard_never_creates_a_jump_to_a_missing_chain(host, conf, mdir):
+    w = jdi.Watcher(conf, mdir)  # no isolate lines: no JESS-DOCKER-FWD
+    w.sync()
+    n = len(host.writes())
+    w.guard_jumps()
+    assert len(host.writes()) == n and FWD_CHAIN not in host.chains["ipv4"]
+    assert not any(_target(r) == FWD_CHAIN for r in host.forward)
+
+
+def test_sync_without_docker_user_keeps_the_forward_jumps(iso_host, iso_conf, mdir):
+    iso_host.docker_user = None  # no Docker chain (nftables backend, or dockerd never started)
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    assert w.last_ok and set(iso_host.forward[:2]) == FWD_JUMPS
+    jdi.remove(FWD4)
+    assert iso_host.forward == FORWARD_START
+
+
+def test_input_failure_still_repairs_the_fwd_jumps(iso_host, iso_conf, mdir, capsys):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    capsys.readouterr()
+    _tailscaled_restart(iso_host)
+    iso_host.fail["ipv6"] = (4, "", LOCKED)
+    w.sync()
+    assert _fwd_on_top(iso_host)
+    assert not w.last_ok and _metrics(mdir)["jess_docker_input_check_ok"] == "0"
+    assert f"iptables failed (ipv6: ip6tables-restore exit 4: {LOCKED})" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [_break_config, _remove_config, _break_docker, _break_iptables],
+    ids=["config", "config-gone", "docker", "iptables"],
+)
+def test_sync_failure_keeps_the_fwd_chain(iso_host, iso_conf, mdir, breakage):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    breakage(iso_host, iso_conf)
+    before = iso_host.state()
+    w.sync()
+    w.sync()
+    assert iso_host.state() == before and iso_host.chains["ipv4"][FWD_CHAIN]
+    assert _metrics(mdir)["jess_docker_input_check_ok"] == "0"
+
+
+def test_fwd_reload_failure_still_repairs_input(iso_host, iso_conf, mdir, capsys):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    capsys.readouterr()
+    for fam in FAM:  # INPUT jumps displaced (tailscaled restart) ...
+        iso_host.input[fam].remove(TS_JUMP)
+        iso_host.input[fam].insert(0, TS_JUMP)
+    del iso_host.chains["ipv4"][V4_CHAIN][-1]  # ... the IPv4 chain drifted ...
+    del iso_host.chains["ipv4"][FWD_CHAIN][-1]  # ... and so did FWD, whose reload fails
+    iso_host.fail["fwd restore"] = (2, "", "iptables-restore: line 3 failed")
+    w.sync()
+    assert all(iso_host.top2(fam) == _ours(fam) for fam in FAM)
+    assert jdi.chain_in_sync(jdi.render(jdi.load_config(iso_conf), _iso_bridges()).rulesets[0])
+    assert not w.last_ok and _metrics(mdir)["jess_docker_input_check_ok"] == "0"
+    err = capsys.readouterr().err
+    assert "applied ipv4 mode=enforce allow_rules=2\n" in err  # logged, without an isolated= it didn't get
+    assert "iptables failed (ipv4-fwd: iptables-restore exit 2: iptables-restore: line 3 failed)" in err
+
+
+def test_dropping_the_isolate_lines_removes_the_fwd_chain(iso_host, iso_conf, mdir):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    iso_conf.write_text(_without_isolate(iso_conf.read_text()))
+    w.sync(force=True)
+    assert FWD_CHAIN not in iso_host.chains["ipv4"] and iso_host.forward == FORWARD_START
+    assert _metrics(mdir)["jess_docker_input_isolated_networks"] == "0"
+
+
+def test_fwd_removal_failure_still_repairs_input(iso_host, iso_conf, mdir):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    iso_conf.write_text(_without_isolate(iso_conf.read_text()))
+    for fam in FAM:
+        iso_host.input[fam].remove(TS_JUMP)
+        iso_host.input[fam].insert(0, TS_JUMP)
+    iso_host.fail["ipv4 -F"] = (1, "", LOCKED)
+    w.sync()
+    assert all(iso_host.top2(fam) == _ours(fam) for fam in FAM)
+    assert not w.last_ok and _metrics(mdir)["jess_docker_input_check_ok"] == "0"
+
+
+def test_fwd_counters_sum_every_range_and_stay_apart(iso_host, iso_conf, mdir):
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    assert jdi.chain_counters(FWD4)[jdi.UNMATCHED_COMMENT] == 0  # nothing counted yet
+    iso_host.counters["ipv4"].update({(FWD_CHAIN, jdi.UNMATCHED_COMMENT): 3, (V4_CHAIN, jdi.UNMATCHED_COMMENT): 7})
+    assert jdi.chain_counters(FWD4)[jdi.UNMATCHED_COMMENT] == 3 * len(jdi.PRIVATE_V4) * 2  # every range, both nets
+    w.metrics()
+    m = _metrics(mdir)
+    assert m['jess_docker_input_unmatched_packets_total{family="ipv4"}'] == "7"
+    assert m['jess_docker_input_unmatched_packets_total{family="ipv4-fwd"}'] == str(3 * len(jdi.PRIVATE_V4) * 2)
+    del iso_host.chains["ipv4"][FWD_CHAIN][-1]  # FWD drifted: its reload leaves INPUT's counter alone
+    w.sync()
+    assert iso_host.counters["ipv4"] == {(V4_CHAIN, jdi.UNMATCHED_COMMENT): 7}
+
+
+def test_main_remove_takes_the_fwd_chain_too(iso_host, iso_conf):
+    assert jdi.main(["apply", "--config", str(iso_conf)]) == 0
+    assert FWD_CHAIN in iso_host.chains["ipv4"] and _fwd_on_top(iso_host)
+    assert jdi.main(["remove"]) == 0
+    assert FWD_CHAIN not in iso_host.chains["ipv4"] and iso_host.forward == FORWARD_START
+
+
+def test_summary_reads_the_fwd_lines(iso_host):
+    br = _wa_bridge()
+    iso_host.journal = (
+        f"jess-docker-fwd reject: IN={br} OUT=enp7s0 SRC=10.213.253.2 DST=10.0.0.58 LEN=60 PROTO=TCP SPT=1 DPT=22\n"
+        "jess-docker-input: applied ipv4 mode=enforce\n"
+    )
+    out = jdi.summary(1).splitlines()
+    assert out[1].split() == ["1", "ipv4-fwd", "reject", WANET, "10.0.0.58", "TCP", "22"] and len(out) == 2
+    (journal_call,) = [c for c in iso_host.calls if c[0] == jdi.JOURNALCTL]
+    assert journal_call[journal_call.index("-g") + 1] == jdi.SUMMARY_GREP
+
+
+def test_main_check_test_loads_every_chain(iso_host, iso_conf, capsys):
+    assert jdi.main(["check", "--config", str(iso_conf)]) == 0
+    tests = [c for c in iso_host.calls if c[0].endswith("-restore")]
+    assert len(tests) == 3 and all(c[1:] == ("-w", "--noflush", "--test") for c in tests)
+    assert iso_host.writes() == [] and FWD_CHAIN not in iso_host.chains["ipv4"]
+    assert re.search(
+        r"config ok: mode=enforce allow_rules=2 isolated=2 ipv4=\S+ ipv6=\S+ ipv4-fwd=\S+$", capsys.readouterr().err
+    )
+    iso_host.fail["fwd restore"] = (2, "", "iptables-restore: line 5 failed")
+    assert jdi.main(["check", "--config", str(iso_conf)]) == 1  # the kernel would refuse it: the unit's reload fails
+
+
+def test_guard_leaves_a_chain_being_removed_alone(iso_host, iso_conf, mdir):
+    """The isolate lines went and the removal failed half-way (jumps gone, chain still there):
+    the guard must not put the jumps back, or it and the sync fight once a minute."""
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    iso_conf.write_text(_without_isolate(iso_conf.read_text()))
+    iso_host.fail["ipv4 -F"] = (1, "", LOCKED)
+    w.sync()
+    assert FWD_CHAIN in iso_host.chains["ipv4"] and not any(_target(r) == FWD_CHAIN for r in iso_host.forward)
+    w.guard_jumps()
+    assert not any(_target(r) == FWD_CHAIN for r in iso_host.forward + iso_host.docker_user)
+    w.metrics()
+    assert _metrics(mdir)['jess_docker_input_jumps_restored_total{family="ipv4-fwd"}'] == "0"
+
+
+def test_guard_adds_the_docker_user_jumps_once_docker_has_the_chain(iso_host, iso_conf, mdir):
+    iso_host.docker_user = None  # the watcher started before dockerd
+    w = jdi.Watcher(iso_conf, mdir)
+    w.sync()
+    assert set(iso_host.forward[:2]) == FWD_JUMPS
+    iso_host.docker_user = []  # dockerd started (and re-topped DOCKER-USER above DOCKER-FORWARD)
+    _dockerd_start(iso_host)
+    w.guard_jumps()
+    assert _fwd_on_top(iso_host) and _fwd_covered(iso_host)

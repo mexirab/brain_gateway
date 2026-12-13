@@ -3,7 +3,8 @@
 # Limits which Jupiter host ports Docker containers can reach: chains
 # JESS-DOCKER-IN (IPv4) and JESS-DOCKER-IN6 (IPv6) on INPUT, for traffic from
 # Docker bridges only (br-+, docker0). Loopback, LAN and tailnet traffic never
-# enters them, so they cannot lock out SSH.
+# enters them, so they cannot lock out SSH. With `isolate` lines, also
+# JESS-DOCKER-FWD on FORWARD: those networks' traffic to the LAN and tailnet.
 # Design + measurements: docs/internal/CONTAINER_HOST_REACHABILITY.md
 # Runbook (install, upgrade, observe -> enforce, rollback, alerts):
 #   monitoring/README.md -> Container -> host firewall
@@ -23,7 +24,7 @@
 #                      sudo rm /home/labadmin/node_exporter/textfile_collector/jess_docker_input.prom
 # Unit broken:         sudo /usr/local/sbin/jess-docker-input remove
 [Unit]
-Description=Limit which host ports Docker containers can reach (JESS-DOCKER-IN)
+Description=Limit what Docker containers can reach on the host and the LAN (JESS-DOCKER-IN, -FWD)
 Documentation=file:///home/labadmin/gateway_nerves/monitoring/README.md
 After=docker.service
 Wants=docker.service

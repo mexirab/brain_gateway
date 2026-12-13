@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Container firewall: keep the message bridges off the LAN (2026-12-13)
+
+Branch `feat/isolate-message-bridges`.
+
+### Why
+The security review of WhatsApp (#257) found `whatsapp-net` (and `signal-net`) can reach the whole LAN: third-party code that parses what strangers send, holding keys that can send as the owner. `jess-docker-input` covered only traffic to Jupiter itself (INPUT, enforce since 2026-12-13).
+
+### Added
+- `isolate <network>` lines in `jess-docker-input` (`scripts/container-firewall/jess_docker_input.py`): chain `JESS-DOCKER-FWD` jumped (`-i br-+` / `-i docker0`) from the top of FORWARD (ahead of tailscaled's `ts-forward`, re-inserted on top at every tailscaled start) and from the top of Docker's DOCKER-USER (re-topped above DOCKER-FORWARD's per-bridge ACCEPT at every dockerd start), present only while there are isolate lines. Per isolated bridge: its own bridge passes; 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16 are counted, logged and (enforce) rejected. No DNS exception (Docker's resolver queries from the host namespace) and no reply exception. Metrics `jess_docker_input_isolated_networks`, `unmatched_packets_total{family="ipv4-fwd"}`, `jumps_restored_total{family}`; alert `MessageBridgeReachedLAN` (warning, Messages route).
+- The watcher checks every jump every 5 s (`JUMP_GUARD_S`) with neither dockerd nor the config (also while dockerd is down); a tailscaled restart now opens INPUT and the tailnet for at most 5 s instead of 60.
+- `check` test-loads every chain (`*-restore --test`), so the unit's reload refuses rules the kernel would.
+- The repo `jess-docker-input.conf` isolates `gateway_nerves_signal-net` and `gateway_nerves_whatsapp-net`.
+
+### Fixed
+- `summary` now reads every tag (`journalctl -g 'jess-docker-(in6?|fwd) …'`). Each family is repaired on its own (one failing never stops another's reload or re-top), and a failure is logged with its family and iptables' error.
+
+### Upgrade actions (owner, Jupiter)
+Reinstall the script (and the unit file, for its new description), add the two isolate lines to `/etc/jess-docker-input.conf`, `check`, then restart (not reload) the unit: `monitoring/README.md` → Container → host firewall → Isolating the message bridges (with the LAN and tailnet probes).
+
+### Files
+`scripts/container-firewall/{jess_docker_input.py,jess-docker-input.conf,jess-docker-input.service}`, `orchestrator/tests/{test_jess_docker_input,test_container_firewall_layout}.py`, `monitoring/README.md`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `docs/MESSAGES.md`, `docs/internal/{CONTAINER_HOST_REACHABILITY,README}.md`, `docs/CODER.md`, `COMMANDS.md`, `CLAUDE.md`.
+
 ## [Unreleased] — Messages: WhatsApp, the third source (2026-12-13)
 
 Branch `feat/whatsapp-source` (from main after PR #256). The phone needs nothing new: Comms 1.2.0 (jess-light `feat/comms-signal`) already labels `whatsapp` threads.

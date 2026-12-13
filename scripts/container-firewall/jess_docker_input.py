@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Limit which Jupiter host ports Docker containers can reach (host INPUT allow-list).
+"""Limit which Jupiter host ports Docker containers can reach (host INPUT allow-list),
+and keep isolated networks off the LAN (FORWARD).
 
 Why this exists
 ---------------
@@ -44,21 +45,50 @@ What it does
   and host-scrape (Prometheus, blackbox-exporter).
 - Each chain is refilled in one `*-restore --noflush` transaction (never without
   --noflush: that would wipe Docker's own rules). The first rule carries a hash
-  of the rendered ruleset; drift (a flushed or edited chain, a removed or
-  displaced jump, a recreated network) is detected and repaired every 60 s
-  without touching a healthy chain.
+  of the rendered ruleset; drift (a flushed or edited chain, a recreated
+  network) is detected and repaired every 60 s without touching a healthy
+  chain, a removed or displaced jump within 5 s.
+
+Isolating a network from the LAN (FORWARD)
+-------------------------------------------
+- `isolate <network>` lines name Docker networks whose containers run
+  third-party code that parses what strangers send (the WhatsApp and Signal
+  bridges): their forwarded traffic to private addresses (RFC 1918, the
+  tailnet's 100.64/10, link-local) is counted, logged and, in enforce mode,
+  rejected. Their own network and the internet pass. DNS needs no exception:
+  Docker's embedded resolver forwards to the host's nameservers from the host's
+  own network namespace (`ExtServers: [host(...)]` in a container's
+  resolv.conf), so those queries never cross FORWARD.
+- One IPv4 chain, JESS-DOCKER-FWD, jumped (`-i br-+`, `-i docker0`) from the
+  top of FORWARD itself and from the top of Docker's DOCKER-USER. FORWARD's top
+  is ahead of tailscaled's `-j ts-forward` (it ends in `-o tailscale0 -j
+  ACCEPT`), which tailscaled re-inserts at FORWARD's top on every start.
+  DOCKER-USER is what Docker puts back on top, above DOCKER-FORWARD and its
+  per-bridge ACCEPT, at every dockerd start (and network create); Docker never
+  edits the rules in it. Either jump alone stops a bridge's traffic to the LAN,
+  so moving one back on top never leaves a gap there. A packet that gets no
+  verdict walks the chain twice: in observe mode the ipv4-fwd counters and log
+  lines count it twice (enforce rejects on the first pass). Both are checked every 5 s (JUMP_GUARD_S),
+  without dockerd or the config, and repaired like the INPUT ones. The chain
+  exists only while the config has isolate lines; without them it is removed.
+  It has no reply-traffic exception (nothing outside may open a flow to these
+  containers). The networks' host traffic is JESS-DOCKER-IN's (INPUT) concern:
+  give them no allow line. Isolated networks must have IPv6 off (uncovered
+  otherwise).
 
 Commands
 --------
   render   print the rulesets for the current config + Docker networks (no changes)
-  check    validate the config and reach dockerd; one line, exit 0/2/3 (unit ExecReload)
+  check    validate the config, reach dockerd and test-load the rules
+           (*-restore --test); one line, exit 0/1/2/3 (unit ExecReload)
   apply    apply once
   watch    sync, then again on Docker network create/destroy events, on SIGHUP
-           (re-reads the config) and every 60 s (drift check). Used by the unit.
-  remove   delete the INPUT jumps and both chains (= no filtering). With
+           (re-reads the config) and every 60 s (drift check); jumps alone
+           every 5 s. Used by the unit.
+  remove   delete our jumps and every chain (= no filtering). With
            --only-if-clean-stop (unit ExecStopPost) it does nothing after a crash,
            so a crash-restart keeps the rules in place.
-  status   print the script's sha256 and both chains with packet counters
+  status   print the script's sha256 and every chain with packet counters
   summary  group the chains' kernel log lines (last --hours, default 24) by
            network, address, port
 
@@ -102,11 +132,17 @@ MODES = ("observe", "enforce")
 PROTOS = ("tcp", "udp")
 MAX_PORTS_PER_RULE = 15  # iptables multiport limit
 CHECK_INTERVAL_S = 60.0
+JUMP_GUARD_S = 5.0  # jumps only: tailscaled and dockerd put theirs back on top when they start
 METRICS_FILE = "jess_docker_input.prom"
 _NETWORK_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _IFACE_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}")
 _DIGEST_RE = re.compile(r'jess-docker-input ([0-9a-f]{12})"')
-_KLOG_RE = re.compile(r"(jess-docker-in6?) (observe|reject): .*?IN=(\S+) .*?DST=(\S+) .*?PROTO=(\S+)(?: .*?DPT=(\d+))?")
+_KLOG_RE = re.compile(
+    r"(jess-docker-(?:in6?|fwd)) (observe|reject): .*?IN=(\S+) .*?DST=(\S+) .*?PROTO=(\S+)(?: .*?DPT=(\d+))?"
+)
+SUMMARY_GREP = "jess-docker-(in6?|fwd) (observe|reject): "  # journalctl -g (PCRE2); matches _KLOG_RE's tags
+# isolate: what a network's containers may not reach (the LAN, the tailnet, link-local).
+PRIVATE_V4 = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")
 
 
 @dataclass(frozen=True)
@@ -116,11 +152,24 @@ class Family:
     restore: str
     chain: str
     log_tag: str
+    # The chains our jumps sit at the top of. Past the first: Docker's, skipped
+    # while missing (no dockerd yet, or Docker's nftables backend).
+    parents: tuple[str, ...] = ("INPUT",)
+    reply_exception: bool = True  # head RETURNs reply traffic of connections opened from outside
 
 
 IPV4 = Family("ipv4", "/usr/sbin/iptables", "/usr/sbin/iptables-restore", "JESS-DOCKER-IN", "jess-docker-in")
 IPV6 = Family("ipv6", "/usr/sbin/ip6tables", "/usr/sbin/ip6tables-restore", "JESS-DOCKER-IN6", "jess-docker-in6")
-FAMILIES = (IPV4, IPV6)
+FWD4 = Family(
+    "ipv4-fwd",
+    "/usr/sbin/iptables",
+    "/usr/sbin/iptables-restore",
+    "JESS-DOCKER-FWD",
+    "jess-docker-fwd",
+    parents=("FORWARD", "DOCKER-USER"),
+    reply_exception=False,
+)
+ALL_CHAINS = (IPV4, IPV6, FWD4)  # status, remove, metrics, the jump guard
 
 METRICS = {  # name: (type, help)
     "jess_docker_input_info": ("gauge", "Always 1; the sha256 label identifies the installed script."),
@@ -129,13 +178,23 @@ METRICS = {  # name: (type, help)
     "jess_docker_input_last_apply_timestamp_seconds": ("gauge", "Last time a chain was (re)loaded."),
     "jess_docker_input_check_ok": ("gauge", "1 = last sync succeeded; 0 = config error, dockerd or iptables failed."),
     "jess_docker_input_enforcing": ("gauge", "1 = enforce mode, 0 = observe mode (as of the last good sync)."),
-    "jess_docker_input_networks_missing": ("gauge", "Allow-listed Docker networks that do not exist."),
+    "jess_docker_input_networks_missing": ("gauge", "Allow-listed or isolated Docker networks that do not exist."),
+    "jess_docker_input_isolated_networks": (
+        "gauge",
+        "Networks kept off the LAN by JESS-DOCKER-FWD (isolate lines applied).",
+    ),
     "jess_docker_input_networks_uncovered": ("gauge", "Bridge networks the jumps do not cover (name or IPv6)."),
     "jess_docker_input_unmatched_packets_total": (
         "counter",
-        "Unicast packets from containers to the host that no rule allowed (resets when a chain is reloaded).",
+        "Unicast packets from containers to the host (ipv4, ipv6) or from an isolated network to the LAN"
+        " (ipv4-fwd; counted twice in observe mode: two jumps) that no rule allowed (resets when a chain is reloaded).",
     ),
     "jess_docker_input_logged_packets_total": ("counter", "Unmatched packets that were also logged (rate-limited)."),
+    "jess_docker_input_jumps_restored_total": (
+        "counter",
+        "Times our jumps were put back on top (tailscaled or dockerd started, a Docker network created, a hand"
+        " edit) since the watcher started.",
+    ),
 }
 
 
@@ -145,6 +204,16 @@ class ConfigError(ValueError):
 
 class DockerUnavailable(RuntimeError):
     pass
+
+
+class IptablesFailed(RuntimeError):
+    """A family's iptables step failed; the message names the family and the command's error."""
+
+
+def _why(e: BaseException) -> str:
+    if isinstance(e, subprocess.CalledProcessError):
+        return f"{Path(str(e.cmd[0])).name} exit {e.returncode}: {(e.stderr or '').strip()[:200]}"
+    return type(e).__name__
 
 
 @dataclass(frozen=True)
@@ -158,6 +227,7 @@ class Allow:
 class Config:
     mode: str
     allows: tuple[Allow, ...]
+    isolates: tuple[str, ...] = ()  # network names
 
 
 @dataclass
@@ -178,6 +248,8 @@ class Ruleset:
 class Rendered:
     rulesets: tuple[Ruleset, ...]
     missing: tuple[str, ...]
+    isolated: int = 0  # isolate lines that got rules
+    allowed: int = 0  # allow lines that got rules
 
 
 def log(msg: str) -> None:
@@ -185,7 +257,9 @@ def log(msg: str) -> None:
 
 
 def run(cmd: list[str], *, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, input=input_text, capture_output=True, text=True, check=check, timeout=60)
+    # docker: 15 s, so a hung dockerd can't hold the loop (and the 5 s jump guard) for long.
+    timeout = 15 if cmd[:1] == [DOCKER] else 60
+    return subprocess.run(cmd, input=input_text, capture_output=True, text=True, check=check, timeout=timeout)
 
 
 def script_sha256() -> str:
@@ -201,6 +275,7 @@ def script_sha256() -> str:
 def parse_config(text: str) -> Config:
     mode: str | None = None
     allows: list[Allow] = []
+    isolates: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
@@ -228,11 +303,24 @@ def parse_config(text: str) -> Config:
             if len(ports) > MAX_PORTS_PER_RULE:
                 raise ConfigError(f"line {lineno}: at most {MAX_PORTS_PER_RULE} ports per line")
             allows.append(Allow(network, proto, ports))
+        elif parts[0] == "isolate":
+            if len(parts) != 2:
+                raise ConfigError(f"line {lineno}: expected 'isolate <network>'")
+            if not _NETWORK_RE.fullmatch(parts[1]):
+                raise ConfigError(f"line {lineno}: bad network name")
+            if parts[1] in isolates:
+                raise ConfigError(f"line {lineno}: {parts[1]} isolated twice")
+            isolates.append(parts[1])
         else:
             raise ConfigError(f"line {lineno}: unknown keyword {parts[0]!r}")
     if mode is None:
         raise ConfigError("no 'mode' line")
-    return Config(mode, tuple(allows))
+    both = {a.network for a in allows} & set(isolates)
+    if both:
+        raise ConfigError(
+            f"{', '.join(sorted(both))}: allow-listed and isolated (an isolated network gets no host port)"
+        )
+    return Config(mode, tuple(allows), tuple(isolates))
 
 
 def load_config(path: Path) -> Config:
@@ -294,17 +382,20 @@ def _finish(fam: Family, mode: str, body: list[str]) -> Ruleset:
     head = (
         f"-A {fam.chain} -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY "
         f'-m comment --comment "jess-docker-input {digest}" -j RETURN'
+        if fam.reply_exception
+        else f'-A {fam.chain} -m comment --comment "jess-docker-input {digest}"'  # carries the digest only
     )
     text = "\n".join(["*filter", f":{fam.chain} - [0:0]", head, *body, "COMMIT", ""])
     return Ruleset(fam, text, digest, 1 + len(body))
 
 
-def _log_rule(fam: Family, mode: str) -> str:
-    # Per flow (source, destination, port) at most 2/min, and 30/min overall: one
-    # chatty container can't hide the rare flows observe mode exists to find.
+def _log_rule(fam: Family, mode: str, match: str = "") -> str:
+    # Per flow (source, destination, port) at most 2/min, and 30/min per LOG rule
+    # (JESS-DOCKER-FWD has one per network and range): one chatty container can't
+    # hide the rare flows observe mode exists to find.
     kind = "observe" if mode == "observe" else "reject"
     return (
-        f"-A {fam.chain} -m pkttype --pkt-type unicast "
+        f"-A {fam.chain} {match}-m pkttype --pkt-type unicast "
         "-m hashlimit --hashlimit-upto 2/min --hashlimit-burst 3 --hashlimit-mode srcip,dstip,dstport "
         f"--hashlimit-name {fam.log_tag} --hashlimit-htable-max 4096 "
         f'-m limit --limit 30/min --limit-burst 60 -m comment --comment "{LOGGED_COMMENT}" '
@@ -312,8 +403,36 @@ def _log_rule(fam: Family, mode: str) -> str:
     )
 
 
+def _render_fwd(cfg: Config, bridges: dict[str, str]) -> tuple[list[str], list[str]]:
+    """JESS-DOCKER-FWD's rules (after its head) for the isolate lines, and the
+    isolated networks that don't exist. Per network: its own bridge passes; each
+    private range is counted, logged and (in enforce mode) rejected."""
+    chain = FWD4.chain
+    rules: list[str] = []
+    missing: list[str] = []
+    for network in cfg.isolates:
+        iface = bridges.get(network)
+        if iface is None:
+            missing.append(network)
+            continue
+        rules.append(f'-A {chain} -i {iface} -o {iface} -m comment --comment "jess isolate {network}" -j RETURN')
+        for net in PRIVATE_V4:
+            match = f"-i {iface} -d {net} "
+            rules += [
+                f'-A {chain} {match}-m comment --comment "{UNMATCHED_COMMENT}"',
+                _log_rule(FWD4, cfg.mode, match),
+            ]
+            if cfg.mode == "enforce":
+                rules += [
+                    f"-A {chain} {match}-p tcp -j REJECT --reject-with tcp-reset",
+                    f"-A {chain} {match}-j REJECT --reject-with icmp-net-prohibited",
+                ]
+    return rules, missing
+
+
 def render(cfg: Config, bridges: dict[str, str]) -> Rendered:
-    """The *-restore texts that refill JESS-DOCKER-IN and JESS-DOCKER-IN6 (nothing else)."""
+    """The *-restore texts that refill JESS-DOCKER-IN and JESS-DOCKER-IN6, and
+    JESS-DOCKER-FWD when the config isolates networks (nothing else)."""
     enforce = cfg.mode == "enforce"
     quiet = "DROP" if enforce else "RETURN"
     chain = IPV4.chain
@@ -342,23 +461,35 @@ def render(cfg: Config, bridges: dict[str, str]) -> Rendered:
     ]
     if enforce:
         v6.append(f"-A {IPV6.chain} -j DROP")
-    return Rendered((_finish(IPV4, cfg.mode, v4), _finish(IPV6, cfg.mode, v6)), tuple(missing))
+    rulesets = [_finish(IPV4, cfg.mode, v4), _finish(IPV6, cfg.mode, v6)]
+    allowed = len(cfg.allows) - len(missing)
+    isolated = 0
+    if cfg.isolates:
+        fwd, fwd_missing = _render_fwd(cfg, bridges)
+        rulesets.append(_finish(FWD4, cfg.mode, fwd))
+        missing += fwd_missing
+        isolated = len(cfg.isolates) - len(fwd_missing)
+    return Rendered(tuple(rulesets), tuple(missing), isolated, allowed)
 
 
 def _jump_spec(fam: Family, flag: str, iface: str) -> list[str]:
     return [flag, iface, "-m", "comment", "--comment", JUMP_COMMENT, "-j", fam.chain]
 
 
-def _has_jump(fam: Family, flag: str, iface: str) -> bool:
-    return run([fam.iptables, "-w", "-C", "INPUT", *_jump_spec(fam, flag, iface)], check=False).returncode == 0
+def _has_jump(fam: Family, parent: str, flag: str, iface: str) -> bool:
+    return run([fam.iptables, "-w", "-C", parent, *_jump_spec(fam, flag, iface)], check=False).returncode == 0
 
 
-def _jumps_on_top(fam: Family) -> bool:
-    """Our two jumps are INPUT rules 1 and 2 (in either order)."""
-    res = run([fam.iptables, "-w", "-S", "INPUT"], check=False)
-    top = [line for line in res.stdout.splitlines() if line.startswith("-A INPUT ")][:2]
+def _jumps_on_top(fam: Family, parent: str) -> bool | None:
+    """Our jumps are the parent chain's first rules (in any order); None if the
+    parent chain doesn't exist."""
+    res = run([fam.iptables, "-w", "-S", parent], check=False)
+    if res.returncode != 0:
+        return None
+    n = len(JUMPS)
+    top = [line for line in res.stdout.splitlines() if line.startswith(f"-A {parent} ")][:n]
     ours = f"--comment {JUMP_COMMENT} -j {fam.chain}"
-    return len(top) == 2 and top[0] != top[1] and all(line.endswith(ours) for line in top)
+    return len(top) == n and len(set(top)) == n and all(line.endswith(ours) for line in top)
 
 
 def live_rules(fam: Family) -> list[str] | None:
@@ -381,26 +512,34 @@ def chain_in_sync(rs: Ruleset, loaded: list[str] | None = None) -> bool:
     return loaded is None or rules == loaded
 
 
-def _delete_jumps(fam: Family) -> None:
+def _delete_jumps(fam: Family, parent: str) -> None:
     for flag, iface in JUMPS:
-        while _has_jump(fam, flag, iface):
-            run([fam.iptables, "-w", "-D", "INPUT", *_jump_spec(fam, flag, iface)])
+        while _has_jump(fam, parent, flag, iface):
+            run([fam.iptables, "-w", "-D", parent, *_jump_spec(fam, flag, iface)])
 
 
-def load_chain(rs: Ruleset) -> None:
+def load_chain(rs: Ruleset, *, test: bool = False) -> None:
     # --noflush is load-bearing: without it *-restore replaces the whole filter
     # table, Docker's chains included. The `:CHAIN` line refills only ours.
-    run([rs.family.restore, "-w", "--noflush"], input_text=rs.text)
+    # --test: parse and build only, nothing committed (`check`).
+    run([rs.family.restore, "-w", "--noflush", *(["--test"] if test else [])], input_text=rs.text)
 
 
-def ensure_jumps(fam: Family) -> bool:
-    """Put our two jumps at INPUT positions 1-2; True if anything changed."""
-    if _jumps_on_top(fam):
-        return False
-    _delete_jumps(fam)
-    for flag, iface in JUMPS:  # each inserted at 1: ends as br-+, docker0, rest
-        run([fam.iptables, "-w", "-I", "INPUT", "1", *_jump_spec(fam, flag, iface)])
-    return True
+def ensure_jumps(fam: Family) -> list[str]:
+    """Put our jumps (br-+, docker0) at the top of each parent chain; the parents
+    that needed it. A missing first parent fails (the insert does); a missing
+    Docker chain past it is skipped. Delete-then-insert leaves a moment without
+    that parent's jumps: for JESS-DOCKER-FWD the other parent's still hold."""
+    moved = []
+    for i, parent in enumerate(fam.parents):
+        on_top = _jumps_on_top(fam, parent)
+        if on_top or (on_top is None and i > 0):
+            continue
+        _delete_jumps(fam, parent)
+        for flag, iface in JUMPS:  # each inserted at 1: ends as br-+, docker0, rest
+            run([fam.iptables, "-w", "-I", parent, "1", *_jump_spec(fam, flag, iface)])
+        moved.append(parent)
+    return moved
 
 
 def apply_ruleset(rs: Ruleset) -> None:
@@ -409,7 +548,8 @@ def apply_ruleset(rs: Ruleset) -> None:
 
 
 def remove(fam: Family) -> None:
-    _delete_jumps(fam)
+    for parent in fam.parents:
+        _delete_jumps(fam, parent)  # a missing parent has no jump to delete
     if run([fam.iptables, "-w", "-S", fam.chain], check=False).returncode == 0:
         run([fam.iptables, "-w", "-F", fam.chain])
         run([fam.iptables, "-w", "-X", fam.chain])
@@ -425,7 +565,7 @@ def chain_counters(fam: Family) -> dict[str, int]:
         for comment in (UNMATCHED_COMMENT, LOGGED_COMMENT):
             if f"/* {comment} */" in line:
                 with contextlib.suppress(IndexError, ValueError):
-                    out[comment] = int(line.split()[0])
+                    out[comment] = out.get(comment, 0) + int(line.split()[0])  # FWD: one per range
     return out
 
 
@@ -482,9 +622,12 @@ class Watcher:
         self.last_ok = False
         self.enforcing = 0
         self.missing = 0
+        self.isolated = 0
         self.uncovered: tuple[str, ...] = ()
         self.last_problem = ""
         self.loaded: dict[str, list[str] | None] = {}  # family -> chain as read back after our load
+        self.jumps_restored: collections.Counter = collections.Counter()  # family -> times re-topped
+        self.unwanted: set[str] = set()  # families the config no longer wants (the guard leaves them alone)
 
     def _problem(self, msg: str) -> None:
         self.last_ok = False
@@ -492,35 +635,74 @@ class Watcher:
             log(msg)
             self.last_problem = msg
 
+    def _ensure_jumps(self, fam: Family, *, displaced: bool = True) -> None:
+        moved = ensure_jumps(fam)
+        if moved:
+            if displaced:  # not the first placement after a (re)load of ours
+                self.jumps_restored[fam.name] += 1
+            log(f"{fam.name}: jumps placed at the top of {', '.join(moved)}")
+
+    def guard_jumps(self) -> None:
+        """Every JUMP_GUARD_S: put displaced jumps of our existing chains back on
+        top. No dockerd, no config: it works while either is broken, and costs one
+        `iptables -S` per parent chain when all is well. Failures are left to the
+        next sync, which reports them."""
+        for fam in ALL_CHAINS:
+            if fam.name in self.unwanted:
+                continue  # being removed by the sync: never put its jumps back
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                if all(_jumps_on_top(fam, p) is not False for p in fam.parents):
+                    continue  # on top everywhere (a missing Docker chain is skipped)
+                if live_rules(fam) is not None:  # never jump to a chain we don't have
+                    self._ensure_jumps(fam)
+
     def sync(self, *, force: bool = False) -> None:
         """Render from the current config + networks; apply each chain when forced or drifted."""
         try:
             cfg = load_config(self.config_path)
             nets = docker_networks()
             rendered = render(cfg, nets.bridges)
+            self.unwanted = set() if cfg.isolates else {FWD4.name}
             reloaded: list[str] = []
+            failed: list[str] = []
+            # Each family on its own: one failing never stops another's repair.
             for rs in rendered.rulesets:
-                # A displaced or missing jump is fixed alone, without reloading the
-                # chain (a reload resets its counters).
-                if force or not chain_in_sync(rs, self.loaded.get(rs.family.name)):
-                    load_chain(rs)
-                    self.loaded[rs.family.name] = live_rules(rs.family)
-                    reloaded.append(rs.family.name)
-                if ensure_jumps(rs.family):
-                    log(f"{rs.family.name}: jumps placed at the top of INPUT")
+                try:
+                    known = rs.family.name in self.loaded  # loaded by this process before
+                    # A displaced or missing jump is fixed alone, without reloading
+                    # the chain (a reload resets its counters).
+                    if force or not chain_in_sync(rs, self.loaded.get(rs.family.name)):
+                        load_chain(rs)
+                        self.loaded[rs.family.name] = live_rules(rs.family)
+                        reloaded.append(rs.family.name)
+                    self._ensure_jumps(rs.family, displaced=known)
+                except (subprocess.SubprocessError, OSError) as e:
+                    failed.append(f"{rs.family.name}: {_why(e)}")
             if reloaded:
                 self.last_apply = time.time()
                 log(
                     f"applied {'+'.join(reloaded)} mode={cfg.mode} "
-                    f"allow_rules={len(cfg.allows) - len(rendered.missing)}"
+                    f"allow_rules={rendered.allowed}"
+                    + (f" isolated={rendered.isolated}" if FWD4.name in reloaded else "")
                     + (f" missing_networks={','.join(rendered.missing)}" if rendered.missing else "")
                 )
+            if not cfg.isolates:
+                try:
+                    if live_rules(FWD4) is not None:
+                        remove(FWD4)  # the last isolate line went: so does the chain
+                        self.loaded.pop(FWD4.name, None)
+                        log("ipv4-fwd: no isolate lines, chain removed")
+                except (subprocess.SubprocessError, OSError) as e:
+                    failed.append(f"{FWD4.name}: {_why(e)}")
+            if failed:
+                raise IptablesFailed("; ".join(failed))
             if tuple(nets.uncovered) != self.uncovered:
                 self.uncovered = tuple(nets.uncovered)
                 if self.uncovered:
                     log(f"bridge networks the jumps do not cover: {','.join(self.uncovered)}")
             self.enforcing = int(cfg.mode == "enforce")
             self.missing = len(rendered.missing)
+            self.isolated = rendered.isolated
             self.last_ok = True
             if self.last_problem:
                 log("recovered")
@@ -529,6 +711,8 @@ class Watcher:
             self._problem(f"config error, chains left as they are: {e}")
         except DockerUnavailable as e:
             self._problem(f"docker unavailable ({e}), chains left as they are")
+        except IptablesFailed as e:
+            self._problem(f"iptables failed ({e}), chains left as they are, will retry")
         except (subprocess.SubprocessError, OSError) as e:
             self._problem(f"iptables failed ({type(e).__name__}), chains left as they are, will retry")
         self.metrics()
@@ -544,8 +728,13 @@ class Watcher:
                 ("jess_docker_input_enforcing", {}, self.enforcing),
                 ("jess_docker_input_networks_missing", {}, self.missing),
                 ("jess_docker_input_networks_uncovered", {}, len(self.uncovered)),
+                ("jess_docker_input_isolated_networks", {}, self.isolated),
+                *(
+                    ("jess_docker_input_jumps_restored_total", {"family": fam.name}, self.jumps_restored[fam.name])
+                    for fam in ALL_CHAINS
+                ),
             ]
-            for fam in FAMILIES:
+            for fam in ALL_CHAINS:
                 counters = chain_counters(fam)
                 if UNMATCHED_COMMENT in counters:
                     samples.append(
@@ -583,8 +772,9 @@ class Watcher:
             assert events.stdout is not None
             self.sync(force=not self.last_ok)
             next_check = time.monotonic() + CHECK_INTERVAL_S
+            next_guard = time.monotonic() + JUMP_GUARD_S
             while True:
-                timeout = max(0.0, next_check - time.monotonic())
+                timeout = max(0.0, min(next_check, next_guard) - time.monotonic())
                 ready, _, _ = select.select([events.stdout, wake_r], [], [], timeout)
                 synced = False
                 if wake_r in ready:
@@ -605,6 +795,11 @@ class Watcher:
                     synced = True
                 if synced:
                     next_check = time.monotonic() + CHECK_INTERVAL_S
+                # Its own clock, sync or not: a sync that failed early (config,
+                # dockerd) repaired no jump.
+                if time.monotonic() >= next_guard:
+                    self.guard_jumps()
+                    next_guard = time.monotonic() + JUMP_GUARD_S
             events.stdout.close()
             try:
                 events.wait(timeout=10)
@@ -613,7 +808,10 @@ class Watcher:
                 events.wait()
             backoff = 5.0 if time.monotonic() - stream_started > 120 else min(backoff * 2, 60.0)
             self._problem("docker events stream ended, retrying")
-            time.sleep(backoff)
+            deadline = time.monotonic() + backoff
+            while (left := deadline - time.monotonic()) > 0:  # dockerd down: keep guarding the jumps
+                self.guard_jumps()
+                time.sleep(min(left, JUMP_GUARD_S))
 
 
 # --------------------------------------------------------------------------- summary
@@ -623,7 +821,7 @@ def summary(hours: int) -> str:
     # _TRANSPORT=kernel, not -k: -k implies --boot, so a window spanning a reboot
     # would silently drop the earlier boot's lines (the enforce gate reads this).
     res = run(
-        [JOURNALCTL, "_TRANSPORT=kernel", "--no-pager", "-o", "cat", f"--since=-{hours}h", "-g", "jess-docker-in"],
+        [JOURNALCTL, "_TRANSPORT=kernel", "--no-pager", "-o", "cat", f"--since=-{hours}h", "-g", SUMMARY_GREP],
         check=False,
     )
     try:
@@ -635,13 +833,13 @@ def summary(hours: int) -> str:
         m = _KLOG_RE.search(line)
         if m:
             tag, kind, iface, dst, proto, dpt = m.groups()
-            family = "ipv6" if tag.endswith("6") else "ipv4"
+            family = "ipv6" if tag.endswith("6") else "ipv4-fwd" if tag.endswith("fwd") else "ipv4"
             counts[(family, kind, by_iface.get(iface, iface), dst, proto, dpt or "-")] += 1
     if not counts:
-        return f"no jess-docker-in log lines in the last {hours} h"
-    header = f"{'count':6}  {'family':6}  {'kind':7}  {'from network':36}  {'to':25}  {'proto':6}  port"
+        return f"no jess-docker-in/-in6/-fwd log lines in the last {hours} h"
+    header = f"{'count':6}  {'family':8}  {'kind':7}  {'from network':36}  {'to':25}  {'proto':6}  port"
     rows = [
-        f"{n:6}  {fam:6}  {kind:7}  {net:36}  {dst:25}  {proto:6}  {dpt}"
+        f"{n:6}  {fam:8}  {kind:7}  {net:36}  {dst:25}  {proto:6}  {dpt}"
         for (fam, kind, net, dst, proto, dpt), n in counts.most_common()
     ]
     return "\n".join([header, *rows])
@@ -669,15 +867,18 @@ def main(argv: list[str] | None = None) -> int:
             if args.only_if_clean_stop and result != "success":
                 log(f"service result {result!r}: keeping the chains for the restart")
                 return 0
-            for fam in FAMILIES:
+            for fam in ALL_CHAINS:
                 remove(fam)
             log("removed")
             return 0
         if args.command == "status":
             print(f"script sha256: {script_sha256()}")
             rc = 0
-            for fam in FAMILIES:
+            for fam in ALL_CHAINS:
                 res = run([fam.iptables, "-w", "-L", fam.chain, "-n", "-v", "--line-numbers"], check=False)
+                if fam is FWD4 and res.returncode != 0:
+                    print(f"chain {fam.chain} not present (expected only while the config has no isolate lines)\n")
+                    continue
                 print(res.stdout or f"chain {fam.chain} not present\n")
                 rc = rc or res.returncode
             return 0 if rc == 0 else 1
@@ -690,10 +891,13 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(args.config)
         rendered = render(cfg, docker_networks().bridges)
         if rendered.missing:
-            log(f"allow-list networks not found (no rule): {', '.join(rendered.missing)}")
+            log(f"networks not found (no rule): {', '.join(rendered.missing)}")
         if args.command == "check":
+            for rs in rendered.rulesets:
+                load_chain(rs, test=True)  # the kernel would take it (nothing committed)
             digests = " ".join(f"{rs.family.name}={rs.digest}" for rs in rendered.rulesets)
-            log(f"config ok: mode={cfg.mode} allow_rules={len(cfg.allows) - len(rendered.missing)} {digests}")
+            isolated = f" isolated={rendered.isolated}" if cfg.isolates else ""
+            log(f"config ok: mode={cfg.mode} allow_rules={rendered.allowed}{isolated} {digests}")
             return 0
         if args.command == "render":
             for rs in rendered.rulesets:
@@ -701,6 +905,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         for rs in rendered.rulesets:
             apply_ruleset(rs)
+        if not cfg.isolates and live_rules(FWD4) is not None:
+            remove(FWD4)
         log("applied")
         return 0
     except ConfigError as e:

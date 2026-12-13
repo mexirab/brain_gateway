@@ -145,9 +145,9 @@ journalctl -u usb-storage-stale-check -n 20        # latest 10-min check: which 
 ```
 Never `docker compose start` a whole project. Manual fallback, verification, install: `monitoring/README.md` → USB Storage.
 
-### Container → host firewall (Jupiter; `jess-docker-input`, observe mode until switched)
+### Container → host firewall (Jupiter; `jess-docker-input`, enforce since 2026-12-13)
 ```bash
-sudo jess-docker-input status                  # script sha256 + both chains with packet counters
+sudo jess-docker-input status                  # script sha256 + every chain with packet counters
 sudo jess-docker-input summary --hours 24      # unmatched traffic grouped by network, address, port
 sudo jess-docker-input render                  # what it would load (changes nothing)
 sudo systemctl reload jess-docker-input        # after editing /etc/jess-docker-input.conf (fails on a bad config, old rules stay)

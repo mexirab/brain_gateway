@@ -128,7 +128,7 @@ What Jupiter does to look like an ordinary WhatsApp Web device: it sends only re
 
 **The 14-day rule:** WhatsApp logs linked devices out when the primary phone (the iPhone at home) hasn't been online for about 14 days. Keep it on Wi-Fi and open WhatsApp on it now and then.
 
-**Firewall first (recommended):** GOWA is third-party code that parses whatever anyone sends you, and holds keys that can send as you; `whatsapp-net` can reach your LAN and Jupiter's own services. Before step 1, put `jess-docker-input` in enforce mode (`monitoring/README.md` → Container → host firewall; `whatsapp-net` is never on its allow-list) and drop LAN-bound traffic from the `whatsapp-net` bridge in `DOCKER-USER` (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`). Owner steps on Jupiter; CI deploys neither.
+**Firewall first (recommended):** GOWA is third-party code that parses whatever anyone sends you, and holds keys that can send as you; without the firewall, `whatsapp-net` can reach your LAN and Jupiter's own services. Before step 1, on Jupiter: `jess-docker-input` in enforce mode (Jupiter's own services; done 2026-12-13: `monitoring/README.md` → Container → host firewall → Switch to enforce), and its `isolate` lines for `whatsapp-net` and `signal-net` live (everything private but their own network is rejected: the LAN and the tailnet; same section → Isolating the message bridges). Owner steps, CI deploys neither.
 
 ## WhatsApp: set up Jupiter
 
@@ -257,7 +257,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **Signal: a reply whose answer was lost** (a timeout or a 5xx from `signal-api`) can't be confirmed later as iMessage's are (signal-cli never receives its own sends): it reads failed after 15 min, and "send again" may deliver a second copy. Any 2xx counts as sent.
 - **Signal: a backlog read on the iPhone** while Jupiter was away still wakes the phone once (the batch is counted before the iPhone's reads in it are applied).
 - **Signal: group names and members' timers** are what members set: Comms marks groups; a group's disappearing timer on Jupiter follows your own messages only (a member's message can't shorten it for your replies). So until you've written in a group from the iPhone since its timer was set, your Light replies there stay on Jupiter up to 14 days (Signal still deletes them everywhere else on time).
-- **Signal: `signal-api` can reach the LAN** (its network isn't internal: it needs Signal's servers); Jupiter's own ports are closed to it once `jess-docker-input` enforces.
+- **Signal: `signal-api` reaches the internet** (its network isn't internal: it needs Signal's servers). Jupiter's own ports, the LAN and the tailnet are closed to it once `jess-docker-input` enforces with its `isolate` lines; a tailscaled restart opens the tailnet for up to 5 s.
 - **Signal: a changed safety number** (a contact reinstalled Signal) is accepted without asking, as the iPhone does by default (owner's choice 2026-12-12: `JSON_RPC_TRUST_NEW_IDENTITIES=always`). One difference: for a contact you marked *verified*, the iPhone blocks sending after a change; Jupiter sends anyway, and the Light shows nothing. Check on the iPhone if that matters for someone.
 - **Signal: a lost `signal-cli-data` volume** (or `docker compose down -v`) unlinks Jupiter: link again.
 - **WhatsApp: an unofficial client** can get the account banned (WhatsApp: before you link).
@@ -268,7 +268,7 @@ API shapes: `TECHNICAL_REFERENCE.md` → Light Phone API → Messages.
 - **WhatsApp: a group admin deleting someone else's message** is left to the iPhone (Jupiter can't check the admin), as for Signal.
 - **WhatsApp: one person, two threads:** a sender whose number GOWA couldn't resolve yet appears under their hidden id (`~name`) until it can.
 - **WhatsApp: a catch-up after a long outage** reads at most the 100 most recent chats and 500 messages each since the mark; edits, deletes and receipts GOWA gave up on aren't recovered.
-- **WhatsApp: `whatsapp-api` can reach the LAN** unless you add the firewall rules (WhatsApp: before you link).
+- **WhatsApp: `whatsapp-api` reaches the internet,** and the LAN too unless the firewall's `isolate` lines are live (WhatsApp: before you link).
 - **Messages with no chat** in BlueBubbles' answer (orphans in chat.db) are stepped over. If Messages ever wrote a message's chat link after the message itself and a poll fell in between, that message would be passed for good; Messages is believed to write both at once.
 - **AppleScript escaping** of a reply's text is BlueBubbles' own; Jupiter only removes control characters. Only an approved phone can send.
 

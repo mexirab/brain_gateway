@@ -1,6 +1,6 @@
 # Container → host reachability on Jupiter (2026-11-21)
 
-**Status (2026-11-24):** option 2 is **installed on Jupiter in observe mode**: it logs and blocks nothing.
+**Status (2026-12-13):** option 2 is **installed on Jupiter in enforce mode** (observe from 2026-11-22). The `isolate` lines (FORWARD) that keep the message bridges off the LAN are below. History of the observe phase:
 - **Enforce waits for three things,** listed in `monitoring/README.md` → Container → host firewall → Observe:
   - monitoring back: done 2026-11-24, after the data disks moved into Jupiter;
   - the compose change below deployed and the `TRANSITION` lines removed: done 2026-11-24;
@@ -175,7 +175,7 @@ Host-side jobs are also outside the chain: backups, CI runner, Tailscale Serve, 
   - `systemctl reload` validates first and fails loudly on a bad config.
   - A clean stop removes the chains (that is the rollback); a crash keeps them for the restart.
 - **Survives reboots** without iptables-persistent: the unit rebuilds the chains at boot.
-- **Nothing else rewrites them:** Docker doesn't touch `INPUT`, and Tailscale only manages `ts-input`.
+- **Nothing else rewrites them:** Docker doesn't touch `INPUT`; tailscaled re-inserts its `ts-input` jump on top at every start, and the watcher re-tops ours within 5 s.
 - **Small boot window:** the chains are in place a few seconds after `docker.service` starts.
 
 ### Rollout, rollback, alerts
@@ -229,7 +229,7 @@ Rollback is `sudo systemctl disable --now jess-docker-input`.
 
 - **The allow-list is per network, not per container.** That is why the two allowed networks hold only the containers that need them. Adding a container to host-access or host-scrape gives it those ports.
 - **Published `0.0.0.0` ports** (8888, 2283, 13378) stay reachable from every container, through DNAT and `FORWARD`. They are LAN-facing by design anyway.
-- **Container → LAN and container → internet** (`FORWARD`) are untouched. Any container can still reach Helios, the router and IoT devices. `DOCKER-USER` rules would be the next step, as a separate task.
+- **Container → LAN and container → internet** (`FORWARD`) are untouched, except for the networks named in `isolate` lines (the Signal and WhatsApp bridges, since 2026-12-13): `JESS-DOCKER-FWD`, jumped from the top of FORWARD and of Docker's DOCKER-USER, rejects their traffic to private ranges and the tailnet (`monitoring/README.md` → Isolating the message bridges). Any other container can still reach Helios, the router and IoT devices.
 - **The LAN and the tailnet still reach these host services**, since ufw is inactive. This change is about containers only.
 - **promtail and Homepage mount the Docker socket.** A `:ro` bind does not stop API calls (tested: `GET /version` → 200 through a read-only mount), so both are root-equivalent on Jupiter. No firewall rule contains them.
 - **`coder-net`** (see `CODER_PLAN.md`) is `isolated`, so it has no host address. It still needs its fixed bridge name to start with `br-`, so the chains cover it as the backstop the spike asks for. A bridge outside `br-*`/`docker0` shows up as `jess_docker_input_networks_uncovered` → `ContainerFirewallCheckFailing`.

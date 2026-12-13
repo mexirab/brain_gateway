@@ -200,3 +200,32 @@ def test_conf_is_observe():
         f"the repo jess-docker-input.conf says mode {mode}; it stays at observe as the safe default (a first "
         "install copies it to /etc). The owner switches the /etc copy to enforce by hand."
     )
+
+
+_ISOLATED = {"gateway_nerves_signal-net": "signal-net", "gateway_nerves_whatsapp-net": "whatsapp-net"}
+
+
+@_needs_conf
+def test_conf_isolates_the_message_bridges():
+    """The Signal and WhatsApp bridges run third-party code that parses what anyone can send the
+    owner: their networks stay off the LAN (docs/MESSAGES.md → WhatsApp: before you link)."""
+    isolates = jess_docker_input().parse_config(_CONF.read_text(encoding="utf-8")).isolates
+    assert set(isolates) == set(_ISOLATED), isolates
+
+
+@needs(_COMPOSE)
+def test_isolated_networks_are_covered_by_the_fwd_jump():
+    """JESS-DOCKER-FWD is jumped for `-i br-+` (and docker0): an isolated network's bridge must be
+    named br-* (Docker's default br-<id>, or a fixed br- name) and have IPv6 off (IPv4 rules only)."""
+    networks = load_mapping(_COMPOSE).get("networks") or {}
+    for name, key in _ISOLATED.items():
+        net = networks.get(key) or {}
+        assert net.get("name") == name, f"networks.{key}.name must be {name} (the conf names it)"
+        bridge = ((net.get("driver_opts") or {}).get("com.docker.network.bridge.name")) or "br-<id>"
+        assert bridge.startswith("br-"), f"networks.{key}: bridge {bridge!r} is outside the `-i br-+` jump"
+        assert not net.get("enable_ipv6"), f"networks.{key} enables IPv6: JESS-DOCKER-FWD is IPv4 only"
+    services = load_mapping(_COMPOSE).get("services") or {}
+    for name in ("signal-api", "whatsapp-api"):
+        # No `dns:`: Docker would then query from the container, through FORWARD, and the
+        # isolation rejects it (host nameservers are queried from the host's namespace).
+        assert "dns" not in (services.get(name) or {}), f"{name}: a dns setting breaks its DNS once isolated"
