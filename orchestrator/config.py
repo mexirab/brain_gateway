@@ -402,6 +402,21 @@ class Settings(BaseSettings):
     # Turn off once the CalDAV migration is done (plan milestone 5).
     calendar_google_enabled: bool = True
 
+    # -- After 5 scout (event_scout.py; docs/EVENT_SCOUT.md) ----------------------
+    # Once a week it reads the public event pages listed in the scout's YAML
+    # (event_scout_config_path: sources, interests, time windows), puts the best
+    # few on their own CalDAV calendar (event_scout_calendar, which the owner
+    # creates once and must name here) and posts a digest. A calendar named here
+    # is left out of every other calendar read and write, with the scout on or
+    # off, so a pick nobody kept never gets a countdown, a briefing line or a new
+    # event written into it. Empty (the default) hides nothing.
+    event_scout_enabled: bool = False
+    event_scout_calendar: str = ""
+    event_scout_config_path: str = "/app/data/event_scout.yaml"
+    event_scout_day: str = "sun"  # mon..sun
+    event_scout_time: str = "17:00"  # HH:MM, local
+    event_scout_speak: bool = True  # also say a short version on the speakers
+
     # -- Travel time (Google Maps) -----------------------------------------------
     google_maps_api_key: str = ""
     home_address: str = ""
@@ -1597,6 +1612,57 @@ class Settings(BaseSettings):
         elif not self.caldav_url.startswith(("http://", "https://")):
             log.error("[CONFIG] CALDAV_URL must start with http:// or https://; disabling the CalDAV calendar.")
             object.__setattr__(self, "caldav_enabled", False)
+        return self
+
+    @field_validator("event_scout_enabled", "event_scout_speak", mode="before")
+    @classmethod
+    def _event_scout_bool_parse(cls, v, info):
+        """A typo (`EVENT_SCOUT_ENABLED=ture`) must not stop the orchestrator:
+        it reads as off, with an ERROR line."""
+        if isinstance(v, bool) or v is None:
+            return bool(v)
+        text = str(v).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text not in ("", "0", "false", "no", "off"):
+            import logging
+
+            logging.getLogger(__name__).error(
+                "[CONFIG] %s is not true/false; reading it as off.", info.field_name.upper()
+            )
+        return False
+
+    @model_validator(mode="after")
+    def validate_event_scout_config(self) -> "Settings":
+        """Bad scout settings fall back or switch the scout off, with an ERROR
+        line; never raise. The scout's calendar must never be the calendar Jess
+        writes new events to (its picks would land on the real calendar)."""
+        import logging
+        import re
+
+        log = logging.getLogger(__name__)
+        name = (self.event_scout_calendar or "").strip().strip("/")
+        object.__setattr__(self, "event_scout_calendar", name)
+        day = (self.event_scout_day or "").strip().lower()[:3]
+        if day not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
+            log.error("[CONFIG] EVENT_SCOUT_DAY must be mon..sun; using sun.")
+            day = "sun"
+        object.__setattr__(self, "event_scout_day", day)
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", (self.event_scout_time or "").strip()):
+            log.error("[CONFIG] EVENT_SCOUT_TIME must be HH:MM; using 17:00.")
+            object.__setattr__(self, "event_scout_time", "17:00")
+        if not self.event_scout_enabled:
+            return self
+        default = (self.caldav_default_calendar or "").strip().strip("/")
+        if not name:
+            log.error("[CONFIG] EVENT_SCOUT_ENABLED=true but EVENT_SCOUT_CALENDAR is empty; the scout stays off.")
+            object.__setattr__(self, "event_scout_enabled", False)
+        elif default and name.lower() == default.lower():
+            log.error(
+                "[CONFIG] EVENT_SCOUT_CALENDAR is the same as CALDAV_DEFAULT_CALENDAR; the scout stays off "
+                "(its picks need their own calendar)."
+            )
+            object.__setattr__(self, "event_scout_enabled", False)
         return self
 
     @model_validator(mode="after")

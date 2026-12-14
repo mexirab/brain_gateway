@@ -90,7 +90,9 @@ counts as a write):
   ``create_calendar_event``, ``sleep_mode`` on, ``selfcare_log`` / ``log_meal``
   logging and ``routine_action`` done (a fake "meds taken" stops the meds
   nudge), ``helios_power`` sleep (a hard power cut of the brain's box),
-  ``find_phone`` ring (the Light Phone rings at alarm volume later);
+  ``find_phone`` ring (the Light Phone rings at alarm volume later),
+  ``event_scout`` keep / skip (an After 5 suggestion onto the real calendar,
+  or deleted);
 - makes something that arrives later with a push: ``make_media`` (a picture
   or video), ``make_music`` (a song);
 - lists and records: ``shopping_list``, ``add_task`` / ``complete_task`` /
@@ -109,7 +111,7 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
 - **request**: the message asks for that kind of change. Each tool needs one
   of its families (memory, reminder, calendar, meds/projects, selfcare,
   do-not-disturb, list, task, kitchen, sheet, focus, bookmark, routine,
-  Helios, workout, media, phone); ``brain_dump`` needs one per item, from where
+  Helios, workout, media, phone, scout); ``brain_dump`` needs one per item, from where
   ``brain_dump_manager.destination`` will send it (a reminder — category
   reminder, or a task / errand due now or today → reminder; the backlog →
   task, errands also list; anything else → memory), or the words "brain
@@ -512,6 +514,7 @@ WORKOUT = "workout"
 MEDIA = "media"
 MUSIC = "music"
 PHONE = "phone"
+SCOUT = "scout"
 
 
 @dataclass(frozen=True)
@@ -612,6 +615,9 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     # Queues GPU work and a push later; no outside text may start it.
     "make_media": GatedTool(_fs(MEDIA)),
     "make_music": GatedTool(_fs(MUSIC)),
+    # After 5 scout: keep puts a suggestion on the real calendar (countdowns
+    # later), skip deletes one. list / find only read and refresh suggestions.
+    "event_scout": GatedTool(_fs(SCOUT, CALENDAR), _fs("list", "find"), _fs("keep", "skip")),
 }
 
 # Judged on every turn by the URL rule, not by the families.
@@ -2313,6 +2319,18 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
         r"lost (?:my|the) (?:light )?phone",
         r"(?:can ?t|cannot|can not) find (?:my|the) (?:light )?phone",
     ),
+    # Keeping or skipping one of the After 5 scout's suggestions, in words
+    # that name the pick and end there: "keep tuesday", "skip the symphony
+    # one", "drop number 2", "keep both". Never "keep it short", "keep friday
+    # free", "skip tonight's workout", "drop 3 pounds", "keep that one in mind"
+    # or a bare "I'll go" (a yes to Jess's own calendar offer is the confirmed
+    # path). Word strings have no punctuation, so a clause "ends" at the end of
+    # the message or before a joining word. Opens only event_scout keep / skip.
+    SCOUT: _rx(
+        r"(?:keep|skip|drop|ditch) (?:(?:the|that|this) )?(?:(?:\w+ ){0,2}(?:one|ones|pick|picks)|"
+        r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|tonight|tomorrow|both|number \w+|\d{1,2})"
+        r"(?! s\b)(?= *$| (?:and|but|so|then|please|too|thanks|thank|not|i|it|for|on)\b)",
+    ),
 }
 
 # Family verbs that are often nouns: they count unless a determiner comes
@@ -2459,6 +2477,7 @@ _FAMILY_WRITE_VERBS: Dict[str, FrozenSet[str]] = {
     MEDIA: frozenset(),
     MUSIC: frozenset(),
     PHONE: frozenset(),  # phrases only
+    SCOUT: frozenset(),  # phrases only (+ CALENDAR's write verbs and nouns)
 }
 _DETERMINERS = _terms(
     "a an the my your our his her their its this that these those any some every each new last latest recent one"
@@ -2515,6 +2534,8 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     # None: "phone" is everyone's noun ("add a phone charger to the list"); the
     # PHONE phrases name the phone themselves.
     PHONE: frozenset(),
+    # Phrases only; "add the symphony one to my calendar" counts as CALENDAR.
+    SCOUT: frozenset(),
 }
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {
     DND: ("do not disturb", "sleep mode", "quiet mode"),

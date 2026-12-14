@@ -45,6 +45,7 @@ MESSAGE_REFS = (
     "media_failed",
     "music_failed",
     "light_pairing",  # a new Light Phone asked to pair outside a pairing window
+    "event_scout",  # the After 5 scout's weekly digest (event_scout.py)
 )
 RESOLUTIONS = ("done", "snoozed", "dismissed", "superseded")
 

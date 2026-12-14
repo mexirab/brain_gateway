@@ -462,6 +462,29 @@ def html_to_text(html: str) -> str:
 
 async def fetch_public_page(url: str) -> Tuple[str, str]:
     """Fetch a public page. Returns (final_url, text). Raises _FetchRefused."""
+    current, ctype, raw = await fetch_public_raw(url, limit=MAX_PAGE_BYTES)
+    is_html = "html" in ctype or (not ctype and "<html" in raw[:2000].lower())
+    # Pure-Python parsing of up to MAX_PAGE_BYTES: off the event loop.
+    text = await asyncio.to_thread(html_to_text, raw) if is_html else raw
+    return current, text
+
+
+# Public name for other callers of fetch_public_raw (the After 5 scout).
+FetchRefused = _FetchRefused
+
+
+async def fetch_public_raw(
+    url: str,
+    *,
+    limit: int,
+    types: Tuple[str, ...] = _TEXT_TYPES,
+    accept: str = "text/html,text/plain;q=0.9,*/*;q=0.1",
+    user_agent: str = _USER_AGENT,
+) -> Tuple[str, str, str]:
+    """Fetch a public http(s) resource with every guard above (public IPv4
+    only, each redirect hop re-checked, connection pinned to the checked
+    address, at most ``limit`` decoded bytes, one gzip/deflate layer). Returns
+    (final_url, content type, decoded text). Raises _FetchRefused."""
     current = url.strip()
     async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT, follow_redirects=False, trust_env=False) as client:
         for _hop in range(MAX_REDIRECTS + 1):
@@ -484,8 +507,8 @@ async def fetch_public_page(url: str) -> Tuple[str, str]:
             pinned = urlunsplit((parts.scheme, ip, parts.path or "/", parts.query, ""))
             headers = {
                 "Host": host,
-                "User-Agent": _USER_AGENT,
-                "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1",
+                "User-Agent": user_agent,
+                "Accept": accept,
                 "Accept-Encoding": "identity",
             }
             try:
@@ -499,9 +522,9 @@ async def fetch_public_page(url: str) -> Tuple[str, str]:
                     if response.status_code != 200:
                         raise _FetchRefused(f"the page answered HTTP {response.status_code}")
                     ctype = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                    if ctype and not ctype.startswith(_TEXT_TYPES):
+                    if ctype and not ctype.startswith(types):
                         raise _FetchRefused("not a text page")
-                    body = await _read_body(response, MAX_PAGE_BYTES)
+                    body = await _read_body(response, limit)
                     charset = response.charset_encoding or "utf-8"
             except httpx.TimeoutException as e:
                 raise _FetchRefused("the page timed out") from e
@@ -511,10 +534,7 @@ async def fetch_public_page(url: str) -> Tuple[str, str]:
                 raw = body.decode(charset, errors="replace")
             except (LookupError, UnicodeError):  # unknown codec, or one like idna/punycode
                 raw = body.decode("utf-8", errors="replace")
-            is_html = "html" in ctype or (not ctype and "<html" in raw[:2000].lower())
-            # Pure-Python parsing of up to MAX_PAGE_BYTES: off the event loop.
-            text = await asyncio.to_thread(html_to_text, raw) if is_html else raw
-            return current, text
+            return current, ctype, raw
     raise _FetchRefused("too many redirects")
 
 

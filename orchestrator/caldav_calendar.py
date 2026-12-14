@@ -216,9 +216,32 @@ def _build_event(props: dict, tz: ZoneInfo, calendar_name: str) -> tuple[Optiona
             calendar_name=calendar_name,
             all_day=all_day,
             source=SOURCE_CALDAV,
+            url=clean_url(props.get("URL", ({}, ""))[1]),
         ),
         had_rrule,
     )
+
+
+MAX_URL = 500
+_RESOURCE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,199}")
+_URL_RE = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+
+
+def clean_url(value: str) -> str:
+    """An event's web address if it is a plain http(s) URL of at most MAX_URL
+    printable ASCII chars (no spaces, quotes, controls, bidi or zero-width
+    characters, credentials); otherwise empty. It is written into iCalendar
+    unescaped and shown in cards, so nothing else may pass."""
+    value = (value or "").strip()
+    if len(value) > MAX_URL or not value.isascii() or not value.isprintable() or not _URL_RE.fullmatch(value):
+        return ""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    if not parts.hostname or parts.username or parts.password:
+        return ""
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -255,11 +278,18 @@ def _fold(line: str) -> str:
 
 
 def build_vevent_ics(
-    uid: str, title: str, start: datetime, end: datetime, location: str = "", description: str = ""
+    uid: str,
+    title: str,
+    start: datetime,
+    end: datetime,
+    location: str = "",
+    description: str = "",
+    url: str = "",
 ) -> str:
     """Build a single-VEVENT VCALENDAR with UTC times. Inputs are escaped and
     capped; CR/LF can't inject extra properties because every newline becomes
-    the literal two characters backslash-n."""
+    the literal two characters backslash-n. ``url`` is written only when
+    ``clean_url`` accepts it (a URL value is not text-escaped)."""
 
     def utc(dt: datetime) -> str:
         return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -279,6 +309,8 @@ def build_vevent_ics(
         lines.append(f"LOCATION:{_escape(location[:MAX_LOCATION])}")
     if description:
         lines.append(f"DESCRIPTION:{_escape(description[:MAX_DESCRIPTION])}")
+    if clean_url(url):
+        lines.append(f"URL:{clean_url(url)}")
     lines += ["END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(ln) for ln in lines) + "\r\n"
 
@@ -301,6 +333,11 @@ class CalDAVCalendarClient:
         self.home = "/" + home.strip("/") + "/" if home else ""
         self.wanted = [c.strip().strip("/") for c in (shared.CALDAV_CALENDARS or "").split(",") if c.strip()]
         self.default_name = (shared.CALDAV_DEFAULT_CALENDAR or "").strip().strip("/")
+        # The After 5 scout's calendar holds suggestions, not plans: whenever
+        # EVENT_SCOUT_CALENDAR names one (scout on or off) it is left out of
+        # every read and is never a write target; event_scout.py reaches it
+        # through find_calendar. Unset (the default) hides nothing.
+        self.scout_name = (shared.EVENT_SCOUT_CALENDAR or "").strip().strip("/")
         self.is_configured = bool(shared.CALDAV_ENABLED and self.base_url and self.username and self._password)
         parts = urlsplit(self.base_url) if self.base_url else None
         self._origin = f"{parts.scheme}://{parts.netloc}" if parts else ""
@@ -331,8 +368,37 @@ class CalDAVCalendarClient:
 
     # -- Discovery -----------------------------------------------------------
 
+    @staticmethod
+    def _matches(href: str, name: str, wanted: str) -> bool:
+        """``wanted`` names this calendar by id (last path segment) or display name."""
+        return href.rstrip("/").rsplit("/", 1)[-1] == wanted or name == wanted
+
     async def calendars(self, force: bool = False) -> list[tuple[str, str]]:
-        """(href, display name) of the readable calendars under the home, cached."""
+        """(href, display name) of the readable calendars under the home, cached.
+        Honours CALDAV_CALENDARS and always leaves out the scout's calendar."""
+        found = await self._discover(force)
+        return [
+            (href, name)
+            for href, name in found
+            if not (self.scout_name and self._matches(href, name, self.scout_name))
+            and (not self.wanted or any(self._matches(href, name, w) for w in self.wanted))
+        ]
+
+    async def find_calendar(self, name: str) -> Optional[str]:
+        """Href of the calendar under the home named ``name`` (id or display
+        name), ignoring the read filter and the scout exclusion; None if absent.
+        A miss rediscovers once, so a calendar created minutes ago is found."""
+        name = (name or "").strip().strip("/")
+        if not self.is_configured or not name:
+            return None
+        for force in (False, True):
+            for href, display in await self._discover(force=force):
+                if self._matches(href, display, name):
+                    return href
+        return None
+
+    async def _discover(self, force: bool = False) -> list[tuple[str, str]]:
+        """Every calendar directly under the home, cached for _DISCOVERY_TTL."""
         if not force and self._calendars and time.time() - self._calendars_at < _DISCOVERY_TTL:
             return self._calendars
         resp = await self._request("PROPFIND", self.home, _PROPFIND_BODY, {"Depth": "1"})
@@ -350,8 +416,6 @@ class CalDAVCalendarClient:
                 continue
             name = (r.findtext(f".//{_DAV}displayname") or "").strip()
             seg = href.rstrip("/").rsplit("/", 1)[-1]
-            if self.wanted and seg not in self.wanted and name not in self.wanted:
-                continue
             found.append((href if href.endswith("/") else href + "/", name or seg))
         found.sort(key=lambda c: c[1].lower())
         self._calendars, self._calendars_at = found, time.time()
@@ -432,6 +496,7 @@ class CalDAVCalendarClient:
         end: datetime,
         description: str = "",
         location: str = "",
+        url: str = "",
     ) -> CalendarResponse:
         if not self.is_configured:
             return CalendarResponse(success=False, error="CalDAV calendar not configured")
@@ -444,7 +509,7 @@ class CalDAVCalendarClient:
                 )
             href, name = target
             uid = f"{uuid.uuid4()}@jess"
-            ics = build_vevent_ics(uid, title, start, end, location=location, description=description)
+            ics = build_vevent_ics(uid, title, start, end, location=location, description=description, url=url)
             resp = await self._request(
                 "PUT",
                 f"{href}{uid.split('@')[0]}.ics",
@@ -463,11 +528,69 @@ class CalDAVCalendarClient:
                 description=description[:MAX_DESCRIPTION],
                 calendar_name=name,
                 source=SOURCE_CALDAV,
+                url=clean_url(url),
             )
             return CalendarResponse(success=True, events=[event])
         except (httpx.HTTPError, ET.ParseError) as e:
             logger.warning(f"[CALDAV] Write failed: {type(e).__name__}", extra={"component": "calendar"})
             return CalendarResponse(success=False, error="CalDAV server unreachable")
+
+    # -- One named calendar (the After 5 scout's) ------------------------------
+    # These take a calendar href from find_calendar() and touch only resources
+    # directly inside it. Errors propagate (httpx.HTTPError / ET.ParseError):
+    # the scout reports them itself.
+
+    def _inside(self, calendar_href: str, href: str) -> bool:
+        """``href`` is one resource directly inside ``calendar_href`` (never a
+        server-supplied path elsewhere, never the calendar itself)."""
+        if not calendar_href.startswith(self.home) or not href.startswith(calendar_href):
+            return False
+        rest = href[len(calendar_href) :]
+        # A plain file name: no "/", no "..", and no "%" or "\\" the server
+        # could decode into a path outside the calendar.
+        return bool(_RESOURCE_NAME_RE.fullmatch(rest)) and ".." not in rest
+
+    async def list_calendar_events(
+        self, calendar_href: str, start: datetime, end: datetime
+    ) -> list[tuple[str, CalendarEvent]]:
+        """(resource href, event) for each event in one calendar overlapping [start, end)."""
+        resp = await self._request("REPORT", calendar_href, _report_body(start, end), {"Depth": "1"})
+        if resp.status_code != 207:
+            if resp.status_code == 404:
+                self._calendars_at = 0.0  # calendar deleted/renamed: rediscover next time
+            raise httpx.HTTPStatusError(f"REPORT {resp.status_code}", request=resp.request, response=resp)
+        tz = ZoneInfo(shared.TIMEZONE)
+        out: list[tuple[str, CalendarEvent]] = []
+        for r in ET.fromstring(resp.content).iter(f"{_DAV}response"):
+            href = (r.findtext(f"{_DAV}href") or "").strip()
+            data = r.findtext(f".//{_CALDAV}calendar-data")
+            if not data or not self._inside(calendar_href, href):
+                continue
+            for ev in parse_vevents(data, tz)[0]:
+                out.append((href, ev))
+        return out
+
+    async def put_event(self, calendar_href: str, uid: str, ics: str) -> int:
+        """PUT a new event (never overwrites: If-None-Match). Returns the status;
+        412 means an event with this file name is already there."""
+        name = re.sub(r"[^A-Za-z0-9_-]", "", uid.split("@")[0])[:80]
+        if not name:
+            raise ValueError("event uid has no usable file name")
+        resp = await self._request(
+            "PUT",
+            f"{calendar_href}{name}.ics",
+            ics,
+            {"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"},
+        )
+        return resp.status_code
+
+    async def delete_event(self, calendar_href: str, href: str) -> bool:
+        """DELETE one event resource inside ``calendar_href``. True when it is
+        gone (deleted now, or already missing)."""
+        if not self._inside(calendar_href, href):
+            return False
+        resp = await self._request("DELETE", href)
+        return resp.status_code in (200, 204, 404)
 
 
 _client: Optional[CalDAVCalendarClient] = None

@@ -286,3 +286,133 @@ async def test_create_event_server_refusal(monkeypatch, client):
     start = datetime(2026, 10, 20, 15, 0, tzinfo=UTC)
     resp = await client.create_event("x", start, start)
     assert resp.success is False and "403" in resp.error
+
+
+# ---------------------------------------------------------------------------
+# The After 5 scout's calendar (event_scout.py)
+# ---------------------------------------------------------------------------
+
+PROPFIND_WITH_SCOUT = PROPFIND_207.replace(
+    "</multistatus>",
+    " <response><href>/owner/after-5/</href><propstat><prop>\n"
+    "   <resourcetype><collection/><C:calendar/></resourcetype><displayname>After 5</displayname></prop></propstat>"
+    "</response>\n</multistatus>",
+)
+
+
+@respx.mock
+async def test_scout_calendar_is_never_read_or_written_as_a_normal_calendar(monkeypatch, client):
+    from orchestrator import shared
+
+    monkeypatch.setattr(shared, "EVENT_SCOUT_CALENDAR", "After 5")
+    monkeypatch.setattr(shared, "EVENT_SCOUT_ENABLED", True)
+    respx.request("PROPFIND", f"{BASE}/owner/").mock(return_value=httpx.Response(207, text=PROPFIND_WITH_SCOUT))
+    scout = CalDAVCalendarClient()
+    cals = await scout.calendars()
+    assert ("/owner/after-5/", "After 5") not in cals and len(cals) == 2
+    # Alphabetically "After 5" would be the first calendar: it must never be the write target.
+    assert await scout._write_target() == ("/owner/family/", "Family")
+    assert await scout.find_calendar("After 5") == "/owner/after-5/"
+    assert await scout.find_calendar("after-5") == "/owner/after-5/"
+    assert await scout.find_calendar("Nope") is None
+    # CALDAV_CALENDARS can't bring it back into reads.
+    monkeypatch.setattr(shared, "CALDAV_CALENDARS", "After 5,Family")
+    assert await CalDAVCalendarClient().calendars() == [("/owner/family/", "Family")]
+
+
+@respx.mock
+async def test_scout_calendar_list_put_delete_stay_inside_it(client):
+    cal = "/owner/after-5/"
+    body = (
+        '<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        + "".join(
+            f"<response><href>{href}</href><propstat><prop><C:calendar-data>"
+            + _vcal(
+                f"UID:{uid}\r\nDTSTART:20261216T010000Z\r\nSUMMARY:{uid}\r\nURL:https://e.example.com/{uid}\r\n"
+            ).replace("\r", "&#13;")
+            + "</C:calendar-data></prop></propstat></response>"
+            for href, uid in (
+                ("/owner/after-5/scout-1.ics", "scout-1@jess"),
+                ("/owner/personal/x.ics", "elsewhere"),
+                ("/owner/after-5/../personal/y.ics", "dotdot"),
+            )
+        )
+        + "</multistatus>"
+    )
+    respx.request("REPORT", f"{BASE}{cal}").mock(return_value=httpx.Response(207, text=body))
+    start = datetime(2026, 12, 15, tzinfo=TZ)
+    items = await client.list_calendar_events(cal, start, start + timedelta(days=2))
+    assert [(h, e.title, e.url) for h, e in items] == [
+        ("/owner/after-5/scout-1.ics", "scout-1@jess", "https://e.example.com/scout-1@jess")
+    ]
+
+    put = respx.put(f"{BASE}{cal}scout-abc.ics").mock(return_value=httpx.Response(201))
+    assert await client.put_event(cal, "scout-abc@jess", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n") == 201
+    assert put.calls[0].request.headers["If-None-Match"] == "*"
+    weird = respx.put(f"{BASE}{cal}etcpasswd.ics").mock(return_value=httpx.Response(201))
+    await client.put_event(cal, "../../etc/passwd@jess", "x")
+    assert weird.called  # path characters are dropped from the file name
+
+    gone = respx.delete(f"{BASE}{cal}scout-1.ics").mock(return_value=httpx.Response(204))
+    assert await client.delete_event(cal, "/owner/after-5/scout-1.ics") is True and gone.called
+    assert await client.delete_event(cal, "/owner/personal/x.ics") is False
+    assert await client.delete_event(cal, "/owner/after-5/sub/x.ics") is False
+    assert await client.delete_event(cal, cal) is False
+
+
+def test_event_url_round_trips_and_bad_urls_are_dropped():
+    start = datetime(2026, 12, 15, 19, tzinfo=TZ)
+    ics = build_vevent_ics("u@jess", "T", start, start, url="https://e.example.com/a?b=1")
+    assert "URL:https://e.example.com/a?b=1" in ics
+    assert parse_vevents(ics, TZ)[0][0].url == "https://e.example.com/a?b=1"
+    for bad in (
+        "https://e.example.com/\u202egnp.exe",  # right-to-left override
+        "https://e.example.com/a\u200bb",  # zero-width space
+        "https://e.example.com/\x00",
+        "https://e.example.com/\x1b[31m",
+        "https://exämple.com/",
+        "javascript:alert(1)",
+        "https://user:pw@e.example.com/",
+        "https://e.example.com/a b",
+        "x" * 600,
+        "https://e.example.com/\r\nATTENDEE:mailto:x",
+    ):
+        assert caldav_calendar.clean_url(bad) == ""
+        assert "URL:" not in build_vevent_ics("u@jess", "T", start, start, url=bad)
+
+
+@respx.mock
+async def test_the_scout_calendar_stays_hidden_with_the_scout_off_and_only_when_named(monkeypatch, client):
+    from orchestrator import shared
+
+    respx.request("PROPFIND", f"{BASE}/owner/").mock(return_value=httpx.Response(207, text=PROPFIND_WITH_SCOUT))
+    monkeypatch.setattr(shared, "EVENT_SCOUT_ENABLED", False)
+    monkeypatch.setattr(shared, "EVENT_SCOUT_CALENDAR", "After 5")
+    off = await CalDAVCalendarClient().calendars()
+    assert ("/owner/after-5/", "After 5") not in off  # leftover picks never become events
+    monkeypatch.setattr(shared, "EVENT_SCOUT_CALENDAR", "")
+    unset = await CalDAVCalendarClient().calendars()
+    assert ("/owner/after-5/", "After 5") in unset  # never set: a calendar like any other
+
+
+@respx.mock
+async def test_find_calendar_rediscovers_once_on_a_miss(client):
+    route = respx.request("PROPFIND", f"{BASE}/owner/")
+    route.side_effect = [httpx.Response(207, text=PROPFIND_207), httpx.Response(207, text=PROPFIND_WITH_SCOUT)]
+    await client.calendars()  # cached without the new calendar
+    assert await client.find_calendar("After 5") == "/owner/after-5/"
+    assert route.call_count == 2
+
+
+def test_inside_refuses_encoded_and_odd_names(client):
+    cal = "/owner/after-5/"
+    assert client._inside(cal, "/owner/after-5/scout-abc.ics")
+    for bad in (
+        "/owner/after-5/%2E%2E",
+        "/owner/after-5/..%2Fx.ics",
+        "/owner/after-5/a\\b.ics",
+        "/owner/after-5/.hidden",
+        "/owner/after-5/a..b.ics",
+        "/owner/after-5/",
+    ):
+        assert not client._inside(cal, bad), bad

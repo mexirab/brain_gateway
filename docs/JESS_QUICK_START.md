@@ -299,6 +299,19 @@ Needs the Light Phone bridge and a Jess app on the phone that has Find my phone 
 
 ---
 
+## Things to do after work (optional)
+
+The After 5 scout (`docs/EVENT_SCOUT.md`). Every Sunday at 5 pm Jess sends a list of things to do in the evenings and on the weekend, and puts a few on a separate **After 5** calendar on your phone. Keep one by moving it to Home in Calendar, or tell Jess.
+
+| Say this | What happens |
+|----------|--------------|
+| "What's on my After 5 list?" / "Anything to do this week?" | The week's picks, numbered, with day, time, place, price and link, plus the shows playing all week |
+| "Keep Tuesday" / "Keep the symphony one" / "Keep number 2" | Moves that pick to your real calendar: you get the usual countdown and leave-by alert |
+| "Skip Thursday" / "Skip the trivia one" | Takes it off the After 5 calendar; it won't come back |
+| "Find me something to do this week" | Looks again for the next 7 days (takes about a minute) |
+
+---
+
 ## Workouts (optional)
 
 | Say this | What happens |

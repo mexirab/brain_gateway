@@ -446,9 +446,11 @@ async def create_event(
     duration_minutes: int = 60,
     description: str = "",
     location: str = "",
+    url: str = "",
 ) -> CalendarResponse:
     """Create an event on the personal calendar (CalDAV), or Google when CalDAV
-    is off. The work (Exchange) calendar is never written."""
+    is off. The work (Exchange) calendar is never written. ``url`` (the event's
+    web page, CalDAV only) is kept only if ``caldav_calendar.clean_url`` accepts it."""
     tz = _tz()
     try:
         start = datetime.fromisoformat(start_time)
@@ -470,7 +472,7 @@ async def create_event(
 
     if caldav_configured():
         resp = await get_caldav_client(http_client=shared._http).create_event(
-            title, start, end, description=description, location=location
+            title, start, end, description=description, location=location, url=url
         )
         CALENDAR_WRITE.labels(target=SOURCE_CALDAV, result="ok" if resp.success else "error").inc()
         return resp

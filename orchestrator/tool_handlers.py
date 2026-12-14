@@ -2046,6 +2046,15 @@ def _ago(minutes: Optional[int]) -> str:
     return f"about {hours} hour{'s' if hours != 1 else ''} ago"
 
 
+@register_tool("event_scout")
+async def _reg_event_scout(arguments: dict) -> str:
+    """After 5 scout (event_scout.py): list / keep / skip the week's
+    suggestions, or look again. Hidden unless EVENT_SCOUT_ENABLED; self-gates."""
+    from orchestrator import event_scout
+
+    return await event_scout.tool_event_scout(arguments)
+
+
 @register_tool("find_phone")
 async def _reg_find_phone(arguments: dict) -> str:
     """Find my Light Phone (light_ring.py): ring it at its next check-in,

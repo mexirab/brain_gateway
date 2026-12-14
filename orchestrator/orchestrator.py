@@ -17,7 +17,9 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from datetime import time as dtime
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -1275,9 +1277,59 @@ async def _startup_logic():
                 f"[SCHEDULER] Wind-down registration failed (WIND_DOWN_BEDTIME={shared.WIND_DOWN_BEDTIME!r}): {e}"
             )
 
+    # After 5 scout (event_scout.py): the weekly digest of things to do after
+    # work. Day/time are validated in config.py, so registration only fails on
+    # a scheduler error — guarded like the briefings anyway.
+    if shared.EVENT_SCOUT_ENABLED:
+        try:
+            from orchestrator import event_scout
+            from orchestrator.metrics import EVENT_SCOUT_LAST_RUN
+
+            scout_h, scout_m = map(int, shared.EVENT_SCOUT_TIME.split(":"))
+            scheduler.add_job(
+                event_scout.weekly_digest,
+                trigger="cron",
+                day_of_week=shared.EVENT_SCOUT_DAY,
+                hour=scout_h,
+                minute=scout_m,
+                id="event_scout",
+                name="After 5 scout weekly digest",
+                replace_existing=True,
+            )
+            logger.info(f"[SCHEDULER] After 5 scout: {shared.EVENT_SCOUT_DAY} at {shared.EVENT_SCOUT_TIME}")
+            job_heartbeat.seed(EVENT_SCOUT_LAST_RUN, event_scout.HEARTBEAT_KEY)
+        except Exception as e:
+            logger.error(f"[SCHEDULER] After 5 scout registration failed: {type(e).__name__}")
+        # A weekly job whose slot passed while the orchestrator was down (a
+        # deploy at 17:00 Sunday) would otherwise skip a whole week: catch up
+        # shortly after startup, for the same week. Judged on when a digest
+        # last went OUT (POSTED_KEY), so a restart mid-run catches up too.
+        try:
+            from orchestrator import event_scout
+
+            raw_posted = state_store.get_app_state(event_scout.POSTED_KEY)
+            now_local = datetime.now(ZoneInfo(shared.TIMEZONE))
+            scout_day = event_scout.WEEKDAYS.index(shared.EVENT_SCOUT_DAY)
+            scout_at = dtime(*map(int, shared.EVENT_SCOUT_TIME.split(":")))
+            if event_scout.missed_recent_run(now_local, scout_day, scout_at, float(raw_posted) if raw_posted else None):
+                slot = event_scout.last_slot(now_local, scout_day, scout_at)
+                scheduler.add_job(
+                    event_scout.weekly_digest,
+                    trigger="date",
+                    run_date=now_local + timedelta(minutes=2),
+                    args=[slot.isoformat()],
+                    id="event_scout_catchup",
+                    name="After 5 scout catch-up",
+                    replace_existing=True,
+                )
+                logger.info("[SCHEDULER] After 5 scout: missed this week's run, catching up in 2 minutes")
+        except Exception as e:
+            logger.error(f"[SCHEDULER] After 5 scout catch-up check failed: {type(e).__name__}")
+
     # Heartbeats of jobs that ended up NOT scheduled (disabled, calendar not
     # configured, bad time): drop their stamps, so re-enabling later doesn't
     # page on a days-old last run. (Scheduled ones were seeded above.)
+    from orchestrator.event_scout import HEARTBEAT_KEY as EVENT_SCOUT_HEARTBEAT_KEY
     from orchestrator.jobs_calendar import EVENING_BRIEFING_HEARTBEAT_KEY, MORNING_BRIEFING_HEARTBEAT_KEY
     from orchestrator.jobs_winddown import WIND_DOWN_DIM_HEARTBEAT_KEY, WIND_DOWN_HEARTBEAT_KEY
 
@@ -1286,6 +1338,7 @@ async def _startup_logic():
         ("evening_briefing", EVENING_BRIEFING_HEARTBEAT_KEY),
         ("wind_down_nudge", WIND_DOWN_HEARTBEAT_KEY),
         ("wind_down_dim", WIND_DOWN_DIM_HEARTBEAT_KEY),
+        ("event_scout", EVENT_SCOUT_HEARTBEAT_KEY),
     ):
         if scheduler.get_job(_job_id) is None:
             job_heartbeat.forget(_hb_key)

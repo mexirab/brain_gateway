@@ -2110,6 +2110,7 @@ TOOL_INTENT_TOOLS = (
     "make_media",
     "make_music",
     "find_phone",
+    "event_scout",
 )
 TOOL_INTENT_DECISION = Counter(
     "bgw_tool_intent_decision_total",
@@ -2849,3 +2850,41 @@ for _r in (
     "expired",
 ):
     LIGHT_PHOTO_UPLOADS_TOTAL.labels(result=_r)
+
+# -- After 5 scout (event_scout.py) --------------------------------------------
+# Watched by EventScoutStale (the weekly digest job stopped firing).
+EVENT_SCOUT_LAST_RUN = Gauge(
+    "bgw_event_scout_last_run_timestamp_seconds",
+    "Unix timestamp the After 5 scout's weekly job last fired",
+)
+# trigger: scheduled | chat. outcome: ok | no_picks (nothing matched) | no_sources |
+# no_calendar (CalDAV off or the scout's calendar missing) | calendar_error | error
+EVENT_SCOUT_RUNS_TOTAL = Counter(
+    "bgw_event_scout_runs_total",
+    "After 5 scout runs",
+    ["trigger", "outcome"],
+)
+for _t in ("scheduled", "chat"):
+    for _o in ("ok", "no_picks", "no_sources", "no_calendar", "calendar_error", "error"):
+        EVENT_SCOUT_RUNS_TOTAL.labels(trigger=_t, outcome=_o)
+EVENT_SCOUT_PICKS = Gauge(
+    "bgw_event_scout_picks",
+    "New picks the After 5 scout put on its calendar in its last run",
+)
+# kind: ics | jsonld | eventbrite | cards | shopify. result: ok | empty (answered, no events
+# read: a layout change) | refused (blocked / not public / HTTP error) | timeout | error
+EVENT_SCOUT_SOURCE_FETCH_TOTAL = Counter(
+    "bgw_event_scout_source_fetch_total",
+    "After 5 scout source reads",
+    ["kind", "result"],
+)
+for _k in ("ics", "jsonld", "eventbrite", "cards", "shopify"):
+    for _r in ("ok", "empty", "refused", "timeout", "error"):
+        EVENT_SCOUT_SOURCE_FETCH_TOTAL.labels(kind=_k, result=_r)
+# action: list | keep | skip | find. result: ok | unclear | error | no_calendar |
+# calendar_error | too_soon, and for find the run outcome.
+EVENT_SCOUT_ACTIONS_TOTAL = Counter(
+    "bgw_event_scout_actions_total",
+    "event_scout chat tool calls",
+    ["action", "result"],
+)

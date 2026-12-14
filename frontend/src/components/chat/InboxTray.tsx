@@ -13,6 +13,7 @@ import {
   Moon,
   Pill,
   Sun,
+  Ticket,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ const MESSAGE_ICONS: Record<string, LucideIcon> = {
   self_audit: Activity,
   media_failed: AlertTriangle,
   music_failed: AlertTriangle,
+  event_scout: Ticket, // the After 5 scout's weekly digest
 };
 
 function iconFor(item: InboxItem): LucideIcon {
