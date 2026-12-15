@@ -36,7 +36,7 @@ Shipped: the morning briefing owns up to missed/failed reminders from the last 2
 
 ### 3. ~~Durable task backlog~~ ✅ DONE (PRs #44/#45/#46, July 2026)
 
-Tasks table, one-answer-at-a-time `what_now`, brain-dump capture, decompose linking, weekly review, dashboard + Grafana. Remaining nice-to-have: unify the older `update_data(add_project)` YAML "projects" concept with backlog tasks (projects = multi-step efforts, tasks = quick to-dos).
+Tasks table, one-answer-at-a-time `what_now`, brain-dump capture, decompose linking, weekly review, dashboard + Grafana. Work / personal lists ✅ (2026-12-15): tasks and projects tagged, work first inside Settings → Work Hours. Open: brain-dump capture picks the area too (today always personal). Remaining nice-to-have: unify the older `update_data(add_project)` YAML "projects" concept with backlog tasks (projects = multi-step efforts, tasks = quick to-dos).
 
 ## Tier 2 — HA-enabled quick wins (HA on Jupiter is the enabler)
 

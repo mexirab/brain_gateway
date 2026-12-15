@@ -772,3 +772,61 @@ def test_get_speakers_discover_returns_list(client):
     body = r.json()
     assert "speakers" in body
     assert isinstance(body["speakers"], list)
+
+
+# ---------------------------------------------------------------------------
+# Work hours
+# ---------------------------------------------------------------------------
+
+
+def test_get_work_hours_defaults(client):
+    r = client.get("/api/config/work_hours", headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == {"days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "17:00"}
+
+
+def test_put_work_hours_round_trip_and_persists(client, tmp_path):
+    import yaml
+
+    r = client.put(
+        "/api/config/work_hours",
+        json={"start": "08:30", "end": "16:00", "days": ["FRI", "mon", "mon"]},
+        headers=AUTH,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"days": ["mon", "fri"], "start": "08:30", "end": "16:00"}
+    assert client.get("/api/config/work_hours", headers=AUTH).json()["start"] == "08:30"
+    saved = yaml.safe_load((tmp_path / "user_profile_overrides.yaml").read_text())
+    assert saved["work"] == {"days": ["mon", "fri"], "start": "08:30", "end": "16:00"}
+
+
+def test_put_work_hours_allows_no_workdays(client):
+    r = client.put("/api/config/work_hours", json={"days": []}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["days"] == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"start": "17:00", "end": "09:00"}, id="backwards"),
+        pytest.param({"end": "08:00"}, id="end-before-saved-start"),
+        pytest.param({"start": "25:00"}, id="bad-hour"),
+        pytest.param({"start": "9am"}, id="not-hhmm"),
+        pytest.param({"days": ["funday"]}, id="bad-day"),
+        pytest.param({"days": ["mon"], "hours": 8}, id="unknown-key"),
+        pytest.param({}, id="empty"),
+    ],
+)
+def test_put_work_hours_rejects(client, payload):
+    r = client.put("/api/config/work_hours", json=payload, headers=AUTH)
+    assert r.status_code == 400
+    assert client.get("/api/config/work_hours", headers=AUTH).json()["start"] == "09:00"
+
+
+def test_put_work_hours_is_audited(client):
+    from orchestrator import state_store
+
+    client.put("/api/config/work_hours", json={"start": "10:00"}, headers=AUTH)
+    with state_store.get_db() as conn:
+        panels = [r[0] for r in conn.execute("SELECT panel FROM config_changes").fetchall()]
+    assert panels == ["work_hours"]

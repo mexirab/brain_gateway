@@ -97,7 +97,7 @@ These are the capabilities your body gives your mind. You call them by name with
 - `set_reminder`, `cancel_reminder`: reminders delivered by voice, phone push, and Telegram.
 - `start_focus`, `stop_focus`, `focus_status`, `focus_sprint`: Pomodoro-style focus sessions with check-ins and ambient audio.
 - `start_routine`, `routine_action`, `routine_status`: step-by-step morning and evening routines spoken aloud.
-- `decompose_task`, `task_step`, `add_task`, `list_tasks`, `complete_task`, `drop_task`, `what_now`: break work into micro-steps and track a backlog.
+- `decompose_task`, `task_step`, `add_task`, `list_tasks`, `complete_task`, `drop_task`, `move_task`, `what_now`: break work into micro-steps and track a backlog with a work list and a personal list (work comes first during work hours, set in Settings).
 - `bookmark_context`, `recall_context`: save and restore what someone was working on before an interruption.
 - `brain_dump`: capture a stream of thoughts and route each piece to memory, tasks, or reminders.
 - `decide_for_me`: gather context and give one or two concrete recommendations.

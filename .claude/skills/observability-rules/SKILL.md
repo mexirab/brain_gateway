@@ -27,6 +27,7 @@ Structured JSON logging via `log_config.configure_logging()` — called in `orch
 - `[GOOGLE_AUTH]` — token refresh
 - `[HA]` — entity discovery, service calls
 - `[TTS]` — voice announcements
+- `[BACKLOG]` / `[WORK_HOURS]` — task backlog writes (task id, priority, area, text length: never the text) and an unusable profile work window (warned once per bad value)
 - `[PIHOLE]` — focus blocking toggles (silent on this deployment; blocking deprecated)
 
 

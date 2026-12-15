@@ -749,6 +749,7 @@ def tool_update_data(arguments: Dict[str, Any]) -> str:
         priority=arguments.get("priority"),
         category=arguments.get("category"),
         completed=arguments.get("completed"),
+        area=arguments.get("area"),
     )
 
 
@@ -1816,21 +1817,39 @@ async def _reg_add_task(arguments: dict) -> str:
         source="voice" if is_voice else "chat",
         notes=arguments.get("notes"),
         due_date=arguments.get("due_date"),
+        area=arguments.get("area") or "personal",
     )
+
+
+def _area_arg(arguments: dict) -> Optional[str]:
+    """The optional area filter: only an exact area word narrows a list."""
+    from orchestrator.work_hours import is_area, normalize_area
+
+    raw = arguments.get("area")
+    return normalize_area(raw) if is_area(raw) else None
 
 
 @register_tool("list_tasks")
 async def _reg_list_tasks(arguments: dict) -> str:
     from orchestrator import backlog_manager
 
-    return await asyncio.to_thread(backlog_manager.list_open)
+    return await asyncio.to_thread(backlog_manager.list_open, area=_area_arg(arguments))
 
 
 @register_tool("what_now")
 async def _reg_what_now(arguments: dict) -> str:
     from orchestrator import backlog_manager
 
-    return await asyncio.to_thread(backlog_manager.pick_next)
+    return await asyncio.to_thread(backlog_manager.pick_next, area=_area_arg(arguments))
+
+
+@register_tool("move_task")
+async def _reg_move_task(arguments: dict) -> str:
+    from orchestrator import backlog_manager
+
+    return await asyncio.to_thread(
+        backlog_manager.set_area, str(arguments.get("task") or ""), str(arguments.get("area") or "")
+    )
 
 
 @register_tool("complete_task")

@@ -7,6 +7,8 @@ thing-at-a-time / no-guilt behaviors.
 
 import time
 
+import pytest
+
 from orchestrator import backlog_manager, state_store
 
 
@@ -159,3 +161,193 @@ class TestCompleteAndDrop:
     def test_empty_ref_prompts(self, tmp_db):
         backlog_manager.add_task("x")
         assert "which" in backlog_manager.complete("").lower()
+
+
+# ---------------------------------------------------------------------------
+# Work and personal lists (work_hours decides which area goes first)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def work_time(monkeypatch):
+    """Pin which area goes first: call with "work" or "personal"."""
+    from orchestrator import work_hours
+
+    def _set(area):
+        monkeypatch.setattr(work_hours, "preferred_area", lambda now=None: area)
+        monkeypatch.setattr(work_hours, "is_work_time", lambda now=None: area == "work")
+
+    _set("personal")
+    return _set
+
+
+class TestWorkAndPersonal:
+    def test_store_default_area_is_personal(self, tmp_db):
+        state_store.add_task("t1", "x")
+        assert state_store.get_task("t1")["area"] == "personal"
+
+    def test_update_task_moves_area(self, tmp_db):
+        state_store.add_task("t1", "x")
+        assert state_store.update_task("t1", area="work") is True
+        assert state_store.get_task("t1")["area"] == "work"
+
+    def test_add_names_the_list(self, tmp_db, work_time):
+        assert "work list" in backlog_manager.add_task("send the Q3 numbers", area="work")
+        assert "personal list" in backlog_manager.add_task("buy milk")
+        areas = {t["text"]: t["area"] for t in state_store.list_tasks("open")}
+        assert areas == {"send the Q3 numbers": "work", "buy milk": "personal"}
+
+    def test_unknown_area_word_is_personal(self, tmp_db, work_time):
+        backlog_manager.add_task("x", area="banana")
+        assert state_store.list_tasks("open")[0]["area"] == "personal"
+
+    def test_work_first_during_work_hours(self, tmp_db, work_time):
+        backlog_manager.add_task("personal high", priority="high")
+        time.sleep(0.01)
+        backlog_manager.add_task("work normal", area="work")
+        time.sleep(0.01)
+        backlog_manager.add_task("work high", priority="high", area="work")
+        work_time("work")
+        assert [t["text"] for t in backlog_manager.ordered_open()] == ["work high", "work normal", "personal high"]
+        work_time("personal")
+        assert [t["text"] for t in backlog_manager.ordered_open()] == ["personal high", "work high", "work normal"]
+
+    def test_ordered_open_first_overrides_the_clock(self, tmp_db, work_time):
+        backlog_manager.add_task("personal one")
+        backlog_manager.add_task("work one", area="work")
+        assert backlog_manager.ordered_open(first="work")[0]["text"] == "work one"
+
+    def test_pick_next_follows_work_hours_and_tags_work(self, tmp_db, work_time):
+        backlog_manager.add_task("personal high", priority="high")
+        backlog_manager.add_task("draft the budget memo", area="work")
+        work_time("work")
+        out = backlog_manager.pick_next()
+        assert "draft the budget memo (work)" in out
+        assert "personal high" not in out
+        work_time("personal")
+        assert "personal high" in backlog_manager.pick_next()
+
+    def test_pick_next_area_filter(self, tmp_db, work_time):
+        backlog_manager.add_task("personal one")
+        assert "work list is clear" in backlog_manager.pick_next(area="work")
+        backlog_manager.add_task("work one", area="work")
+        assert "work one" in backlog_manager.pick_next(area="work")
+
+    def test_list_open_groups_in_surfacing_order(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        backlog_manager.add_task("send the Q3 numbers", area="work")
+        work_time("work")
+        out = backlog_manager.list_open()
+        assert out.index("Work (1):") < out.index("Personal (1):")
+        assert out.index("send the Q3 numbers") < out.index("buy milk")
+        work_time("personal")
+        out = backlog_manager.list_open()
+        assert out.index("Personal (1):") < out.index("Work (1):")
+
+    def test_list_open_without_work_tasks_has_no_headings(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        out = backlog_manager.list_open()
+        assert "Personal (" not in out and "buy milk" in out
+
+    def test_list_open_shares_the_limit_across_groups(self, tmp_db, work_time):
+        for i in range(4):
+            backlog_manager.add_task(f"work {i}", area="work")
+            backlog_manager.add_task(f"home {i}")
+        work_time("work")
+        out = backlog_manager.list_open(limit=5)
+        shown = [ln for ln in out.splitlines() if ln.startswith(("·", "❗", "◦"))]
+        assert len(shown) == 5
+        assert "…and 3 more." in out
+
+    def test_list_open_area_filter(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        backlog_manager.add_task("send the Q3 numbers", area="work")
+        out = backlog_manager.list_open(area="work")
+        assert "work list" in out and "send the Q3 numbers" in out and "buy milk" not in out
+        personal = backlog_manager.list_open(area="personal")
+        assert "buy milk" in personal and "Q3" not in personal
+        backlog_manager.complete("buy milk")
+        assert "personal list is clear" in backlog_manager.list_open(area="personal")
+
+    def test_set_area_moves_by_description(self, tmp_db, work_time):
+        backlog_manager.add_task("send the Q3 numbers")
+        assert "Moved" in backlog_manager.set_area("Q3 numbers", "work")
+        assert state_store.list_tasks("open")[0]["area"] == "work"
+        assert "already" in backlog_manager.set_area("Q3 numbers", "work")
+
+    def test_set_area_needs_a_real_area(self, tmp_db, work_time):
+        backlog_manager.add_task("send the Q3 numbers")
+        assert "work list or your personal list" in backlog_manager.set_area("Q3 numbers", "banana")
+        assert state_store.list_tasks("open")[0]["area"] == "personal"
+
+    def test_set_area_unknown_task(self, tmp_db, work_time):
+        backlog_manager.add_task("water the plants")
+        assert "couldn't find" in backlog_manager.set_area("file taxes", "work").lower()
+
+    def test_backlog_context_tags_work_and_says_which_first(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        backlog_manager.add_task("send the Q3 numbers", area="work")
+        work_time("work")
+        ctx = backlog_manager.backlog_context()
+        assert ctx.index("send the Q3 numbers (work)") < ctx.index("buy milk")
+        assert "work tasks first" in ctx
+        work_time("personal")
+        assert "personal first" in backlog_manager.backlog_context()
+
+    def test_backlog_context_without_work_tasks_is_unchanged(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        assert backlog_manager.backlog_context() == "Open tasks (1): buy milk"
+
+    def test_weekly_review_counts_areas(self, tmp_db, work_time):
+        backlog_manager.add_task("buy milk")
+        backlog_manager.add_task("send the Q3 numbers", area="work")
+        assert "(1 work, 1 personal)" in backlog_manager.weekly_review_summary()
+
+
+def test_migration_adds_area_to_an_old_tasks_table(tmp_path, monkeypatch):
+    """A DB from before the split gains tasks.area; old rows read as personal."""
+    import sqlite3
+
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', "
+        "priority TEXT NOT NULL DEFAULT 'normal', source TEXT NOT NULL DEFAULT 'chat', notes TEXT, "
+        "due_date TEXT, created_at TEXT NOT NULL, done_at TEXT)"
+    )
+    conn.execute("INSERT INTO tasks (id, text, created_at) VALUES ('old', 'old task', '2026-01-01T00:00:00')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(state_store, "DB_PATH", path)
+    state_store.init_db()
+    assert state_store.get_task("old")["area"] == "personal"
+
+
+class TestAreaTools:
+    """The voice/chat tools, through the real tool registry."""
+
+    async def test_add_task_tool_passes_area(self, tmp_db, work_time):
+        from orchestrator.tool_handlers import execute_tool
+
+        assert "work list" in await execute_tool("add_task", {"task": "send the Q3 numbers", "area": "work"})
+        assert "personal list" in await execute_tool("add_task", {"task": "buy milk"})
+
+    async def test_move_task_tool(self, tmp_db, work_time):
+        from orchestrator.tool_handlers import execute_tool
+
+        backlog_manager.add_task("send the Q3 numbers")
+        assert "Moved" in await execute_tool("move_task", {"task": "Q3 numbers", "area": "work"})
+        assert state_store.list_tasks("open")[0]["area"] == "work"
+
+    async def test_list_and_what_now_area_filters(self, tmp_db, work_time):
+        from orchestrator.tool_handlers import execute_tool
+
+        backlog_manager.add_task("buy milk")
+        backlog_manager.add_task("send the Q3 numbers", area="work")
+        work_only = await execute_tool("list_tasks", {"area": "work"})
+        assert "Q3" in work_only and "milk" not in work_only
+        # Not an area word: no filter, both lists shown.
+        both = await execute_tool("list_tasks", {"area": "banana"})
+        assert "Q3" in both and "milk" in both
+        assert "Q3" in await execute_tool("what_now", {"area": "work"})

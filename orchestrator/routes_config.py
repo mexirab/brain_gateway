@@ -6,6 +6,7 @@ Backs the four panels in the dashboard `/settings` page:
 - Identity & tone   → user_profile.yaml overrides
 - Selfcare nudges   → data/selfcare_schedule.yaml (categories.*)
 - Quiet hours       → data/selfcare_schedule.yaml (quiet_hours.*)
+- Work hours        → user_profile.yaml overrides (work.*), read by work_hours.py
 - Vacation mode     → app_state `vacation_mode` (vacation_mode.py, not YAML)
 - Recurring reminders → routes_config_recurring.py (separate file to keep
   this one focused on YAML-backed settings)
@@ -366,6 +367,81 @@ async def put_quiet_hours(req: Request):
     after = saved.get("quiet_hours", {})
     log_config_change("quiet_hours", before, after)
     logger.info(f"[CONFIG] Quiet hours updated: {sorted(updates)}")
+    return JSONResponse(after)
+
+
+# ---------------------------------------------------------------------------
+# Work hours panel
+# ---------------------------------------------------------------------------
+
+
+class WorkHoursIn(BaseModel):
+    """Partial update for `/api/config/work_hours`. Inside this window work
+    tasks and projects come first (work_hours.py). An empty days list is
+    allowed: never work time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    end: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    days: Optional[List[str]] = Field(default=None, max_length=7)
+
+    @field_validator("days")
+    @classmethod
+    def _day_choice(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        from orchestrator.work_hours import WEEKDAYS
+
+        norm: List[str] = []
+        for d in v:
+            if not isinstance(d, str) or d.lower() not in WEEKDAYS:
+                raise ValueError(f"day '{d}' must be one of {list(WEEKDAYS)}")
+            if d.lower() not in norm:
+                norm.append(d.lower())
+        # Calendar order, so the saved YAML (and the audit diff) is stable.
+        return [d for d in WEEKDAYS if d in norm]
+
+
+@router.get("/work_hours")
+async def get_work_hours():
+    from orchestrator.work_hours import current_settings
+
+    return JSONResponse(current_settings())
+
+
+@router.put("/work_hours")
+async def put_work_hours(req: Request):
+    body = await _parse_json_body(req)
+
+    try:
+        payload = WorkHoursIn.model_validate(body)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=_format_validation_errors(e)) from None
+
+    updates = payload.model_dump(exclude_none=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields provided")
+
+    from orchestrator.config_writer import log_config_change
+    from orchestrator.user_profile import save_profile_partial
+    from orchestrator.work_hours import current_settings, window_problem
+
+    before = current_settings()
+    merged = {**before, **updates}
+    problem = window_problem(merged["start"], merged["end"])
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+
+    try:
+        save_profile_partial({f"work_{key}": value for key, value in updates.items()})
+    except OSError as e:
+        logger.error("[CONFIG] Work hours write failed: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to persist work hours") from None
+
+    after = current_settings()
+    log_config_change("work_hours", before, after)
+    logger.info(f"[CONFIG] Work hours updated: {sorted(updates)}")
     return JSONResponse(after)
 
 

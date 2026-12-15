@@ -12,6 +12,7 @@ from typing import Any, Dict, Tuple
 import yaml
 
 from orchestrator.config_writer import atomic_write_yaml, log_config_change
+from orchestrator.work_hours import WORK, is_area, normalize_area, preferred_area, sort_by_area
 
 logger = logging.getLogger(__name__)
 
@@ -456,8 +457,11 @@ def save_projects(data: Dict[str, Any]) -> bool:
         return False
 
 
-def add_project(name: str, goal: str = "", priority: str = "medium", category: str = "active") -> str:
-    """Add a new project."""
+def add_project(
+    name: str, goal: str = "", priority: str = "medium", category: str = "active", area: str = "personal"
+) -> str:
+    """Add a new project. ``area`` (work | personal) is kept on active projects
+    only: someday/parking-lot entries are bare names."""
     data = get_projects()
 
     if category == "active":
@@ -467,6 +471,7 @@ def add_project(name: str, goal: str = "", priority: str = "medium", category: s
             "name": name,
             "status": "not_started",
             "priority": priority,
+            "area": normalize_area(area),
             "goal": goal,
             "completed": [],
             "next_steps": [],
@@ -485,8 +490,27 @@ def add_project(name: str, goal: str = "", priority: str = "medium", category: s
         return f"Unknown category: {category}. Use active, someday_maybe, or parking_lot."
 
     if save_projects(data):
+        if category == "active" and normalize_area(area) == WORK:
+            return f"Added work project '{name}' to {category}."
         return f"Added project '{name}' to {category}."
     return f"Failed to save project '{name}'."
+
+
+def set_project_area(name: str, area: str) -> str:
+    """Move an active project between work and personal."""
+    if not is_area(area):
+        return "Is that a work project or a personal one?"
+    want = normalize_area(area)
+    data = get_projects()
+    for project in data.get("active", []):
+        if isinstance(project, dict) and str(project.get("name", "")).lower() == name.lower():
+            if normalize_area(project.get("area")) == want:
+                return f"'{project['name']}' is already a {want} project."
+            project["area"] = want
+            if save_projects(data):
+                return f"'{project['name']}' is now a {want} project."
+            return "Failed to save the project change."
+    return f"Project '{name}' not found in active projects."
 
 
 def remove_project(name: str) -> str:
@@ -620,6 +644,7 @@ def _generate_projects_md(data: Dict[str, Any]) -> None:
         lines.append(f"### {project.get('name', 'Unnamed Project')}")
         lines.append(f"**Status:** {project.get('status', 'Unknown').replace('_', ' ').title()}")
         lines.append(f"**Priority:** {project.get('priority', 'Medium').title()}")
+        lines.append(f"**Area:** {normalize_area(project.get('area')).title()}")
         lines.append(f"**Goal:** {project.get('goal', '')}")
         lines.append("")
 
@@ -792,13 +817,19 @@ _PRIORITY_ORDER = {"high": 0, "medium": 1, "normal": 1, "low": 2}
 
 
 def render_projects_compact(data: Dict[str, Any] | None = None, top_n: int = 5) -> str:
-    """Top-N active project names, highest priority first."""
+    """Top-N active project names: during work hours work projects first,
+    outside them personal ones (work_hours.py), then highest priority first.
+    Work projects are tagged "(work)"."""
     data = get_projects() if data is None else data
     # Guard non-dict entries — the schema allows bare strings under some project
     # buckets, and remove_project treats a string under `active` as reachable.
     active = [p for p in (data.get("active") or []) if isinstance(p, dict) and p.get("name")]
-    ordered = sorted(active, key=lambda p: _PRIORITY_ORDER.get(str(p.get("priority", "medium")).lower(), 1))
-    names = [str(p.get("name", "")).strip() for p in ordered[:top_n]]
+    by_priority = sorted(active, key=lambda p: _PRIORITY_ORDER.get(str(p.get("priority", "medium")).lower(), 1))
+    ordered = sort_by_area(by_priority, preferred_area(), lambda p: p.get("area"))
+    names = [
+        str(p.get("name", "")).strip() + (" (work)" if normalize_area(p.get("area")) == WORK else "")
+        for p in ordered[:top_n]
+    ]
     return "; ".join(names) if names else "(none)"
 
 
@@ -871,12 +902,17 @@ def handle_update_data(action: str, name: str, **kwargs) -> str:
             days=days,
         ),
         "remove_project": lambda: remove_project(name),
+        # `or`, not a .get default: tool_update_data passes every field, so an
+        # omitted one arrives as None (a bare add_project used to fail with
+        # "Unknown category: None").
         "add_project": lambda: add_project(
             name=name,
-            goal=kwargs.get("goal", ""),
-            priority=kwargs.get("priority", "medium"),
-            category=kwargs.get("category", "active"),
+            goal=kwargs.get("goal") or "",
+            priority=kwargs.get("priority") or "medium",
+            category=kwargs.get("category") or "active",
+            area=kwargs.get("area") or "personal",
         ),
+        "set_project_area": lambda: set_project_area(name, str(kwargs.get("area") or "")),
         "update_project_status": lambda: update_project_status(
             name=name,
             status=kwargs.get("status", "in_progress"),

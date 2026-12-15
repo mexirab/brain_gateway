@@ -13,6 +13,7 @@ import type {
   AmbientStatus,
   ShoppingItem,
   Task,
+  TaskArea,
   TaskPriority,
   Conversation,
   SavedMessage,
@@ -165,11 +166,11 @@ export const api = {
   // Task backlog
   tasks: (status: 'open' | 'done' | 'dropped' = 'open') =>
     fetcher<Task[]>(`/api/tasks?status=${status}`),
-  addTask: (text: string, priority: TaskPriority = 'normal') =>
+  addTask: (text: string, priority: TaskPriority = 'normal', area: TaskArea = 'personal') =>
     fetcher<Task>('/api/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, priority }),
+      body: JSON.stringify({ text, priority, area }),
     }),
   completeTask: (id: string) =>
     fetcher<{ ok: boolean }>(`/api/tasks/${id}/complete`, { method: 'POST' }),
@@ -180,6 +181,12 @@ export const api = {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ priority }),
+    }),
+  setTaskArea: (id: string, area: TaskArea) =>
+    fetcher<{ ok: boolean }>(`/api/tasks/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ area }),
     }),
   // Chat conversations
   listConversations: (limit = 50) =>

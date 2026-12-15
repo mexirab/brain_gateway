@@ -2,14 +2,15 @@
 
 import Link from 'next/link';
 import { ListTodo, Check, ArrowRight } from 'lucide-react';
-import { Card, ErrorState, Skeleton } from '@/components/ui';
+import { Badge, Card, ErrorState, Skeleton } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useTasks } from '@/lib/hooks';
 
 export default function TasksCard() {
   const { data, error, isLoading, mutate } = useTasks('open');
   const tasks = data ?? [];
-  // The list arrives pre-ordered (high → normal → low, then oldest first), so
+  // The list arrives in the order Jess surfaces tasks (work first during work
+  // hours, personal first outside them, then high → low, oldest first), so
   // the first item is the anti-choice-paralysis "start here" pick.
   const [next, ...rest] = tasks;
 
@@ -58,11 +59,15 @@ export default function TasksCard() {
           <div className="flex items-center gap-3 p-2.5 rounded-lg bg-brand-500/5 border border-brand-500/30">
             <ArrowRight size={16} className="text-brand-400 shrink-0" />
             <div className="flex-1 min-w-0">
-              <p className="text-[11px] uppercase tracking-wider text-content-muted">Start here</p>
+              <p className="text-[11px] uppercase tracking-wider text-content-muted flex items-center gap-2">
+                Start here
+                {next.area === 'work' && <Badge tone="info">Work</Badge>}
+              </p>
               <p className="text-sm font-medium text-content-primary truncate">{next.text}</p>
             </div>
             <button
               onClick={() => handleComplete(next.id)}
+              aria-label={`Complete: ${next.text}`}
               className="p-1.5 rounded-lg hover:bg-success/20 text-content-muted hover:text-success transition-colors shrink-0"
               title="Complete"
             >
@@ -76,8 +81,14 @@ export default function TasksCard() {
               className="flex items-center gap-3 p-2.5 rounded-lg bg-surface-raised/40 border border-ink/30"
             >
               <span className="flex-1 min-w-0 text-sm text-content-primary truncate">{t.text}</span>
+              {t.area === 'work' && (
+                <Badge tone="info" className="shrink-0">
+                  Work
+                </Badge>
+              )}
               <button
                 onClick={() => handleComplete(t.id)}
+                aria-label={`Complete: ${t.text}`}
                 className="p-1.5 rounded-lg hover:bg-success/20 text-content-muted hover:text-success transition-colors shrink-0"
                 title="Complete"
               >

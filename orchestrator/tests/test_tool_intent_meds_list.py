@@ -715,6 +715,10 @@ def test_the_refusal_says_how_to_ask_for_the_change():
             {"action": "add_project_step", "name": "Garden", "step": "call the vendor tomorrow"},
             "add a step to the garden project: call the vendor tomorrow",
         ),
+        # Work / personal (work_hours.py): the area is said.
+        ({"action": "add_project", "name": "Website", "area": "work"}, "add a work project called Website"),
+        ({"action": "set_project_area", "name": "Website", "area": "work"}, "make the website project a work one"),
+        ({"action": "set_project_area", "name": "Garden", "area": "personal"}, "move the garden project to personal"),
     ],
 )
 def test_a_project_write_stating_the_change_runs(arguments, text):
@@ -776,6 +780,12 @@ def test_a_project_write_stating_the_change_runs(arguments, text):
             {"action": "add_project_step", "name": "Garden", "step": "logo"},
             "I told Sam to add a logo step to the garden project",
         ),
+        # Work / personal: an area nobody said, the other area, a question.
+        ({"action": "add_project", "name": "Garden", "area": "work"}, "add a project called Garden"),
+        ({"action": "set_project_area", "name": "Website", "area": "work"}, "move the website project to personal"),
+        ({"action": "set_project_area", "name": "Website", "area": "personal"}, "the website project is done"),
+        ({"action": "set_project_area", "name": "Website", "area": "work"}, "is the website project work?"),
+        ({"action": "set_project_area", "name": "Website", "area": "work"}, "how are my work projects going?"),
     ],
 )
 def test_a_project_write_needs_its_words(arguments, text):
@@ -806,6 +816,10 @@ def test_a_yes_to_a_project_offer_runs():
     assert _check({"action": "complete_step", "name": "Garden", "step": ""}, "yes", mark_step) == REFUSED
     question = "Did you finish the logo step on the Garden project?"
     assert _check({"action": "remove_project", "name": "Garden"}, "yes", question) == REFUSED
+    area_offer = "Want me to move the Website project to work?"
+    to_work = {"action": "set_project_area", "name": "Website", "area": "work"}
+    assert _check(to_work, "yes", area_offer) is None
+    assert _check({**to_work, "area": "personal"}, "yes", area_offer) == REFUSED
 
 
 # ---------------------------------------------------------------------------

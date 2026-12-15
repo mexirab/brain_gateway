@@ -224,7 +224,9 @@ STATIC_TOOLS = [
             "name": "update_data",
             "description": (
                 "Add, remove, or modify the user's medications or projects in the source-of-truth YAML. "
-                "`days` / `skip_weekends` restrict which weekdays a medication is taken (drug holidays)."
+                "`days` / `skip_weekends` restrict which weekdays a medication is taken (drug holidays). "
+                "A project is 'work' only when the user says it's for work; set_project_area moves one "
+                "('the website project is work')."
             ),
             "parameters": {
                 "type": "object",
@@ -239,6 +241,7 @@ STATIC_TOOLS = [
                             "update_project_status",
                             "add_project_step",
                             "complete_step",
+                            "set_project_area",
                         ],
                         "description": "The action to perform",
                     },
@@ -281,6 +284,11 @@ STATIC_TOOLS = [
                         "description": "Project category",
                     },
                     "completed": {"type": "boolean", "description": "Whether to add step as already completed"},
+                    "area": {
+                        "type": "string",
+                        "enum": ["work", "personal"],
+                        "description": "Project area for add_project / set_project_area (default personal)",
+                    },
                 },
                 "required": ["action", "name"],
             },
@@ -823,6 +831,14 @@ STATIC_TOOLS = [
                         "type": "string",
                         "description": "Optional ISO date (YYYY-MM-DD) if there's a soft deadline",
                     },
+                    "area": {
+                        "type": "string",
+                        "enum": ["work", "personal"],
+                        "description": (
+                            "'work' when the user says it's for work, their job or a work project "
+                            "('work task: …', 'add to my work list'); otherwise 'personal' (default)"
+                        ),
+                    },
                 },
                 "required": ["task"],
             },
@@ -832,8 +848,20 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "list_tasks",
-            "description": "Show the user's open backlog tasks (their to-do list). Use for 'what's on my list', 'what do I need to do', 'show my tasks'.",
-            "parameters": {"type": "object", "properties": {}},
+            "description": (
+                "Show the user's open backlog tasks (their to-do list). Use for 'what's on my list', "
+                "'what do I need to do', 'show my tasks'. Set area only for one list ('my work list')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "area": {
+                        "type": "string",
+                        "enum": ["work", "personal"],
+                        "description": "Optional: only the work or only the personal list",
+                    },
+                },
+            },
         },
     },
     {
@@ -843,9 +871,42 @@ STATIC_TOOLS = [
             "description": (
                 "Surface a SINGLE task for the user to do right now, to beat overwhelm/choice paralysis. "
                 "Use when they ask 'what should I do?', 'what's next?', 'I don't know where to start', "
-                "'pick something for me'. Returns one task, not a list."
+                "'pick something for me'. Returns one task, not a list. Work tasks come first during "
+                "the user's work hours, personal ones outside them. Set area only when they name one "
+                "('what work should I do?')."
             ),
-            "parameters": {"type": "object", "properties": {}},
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "area": {
+                        "type": "string",
+                        "enum": ["work", "personal"],
+                        "description": "Optional: pick only from the work or the personal list",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_task",
+            "description": (
+                "Move a backlog task between the work and personal lists. Use for 'that's a work task', "
+                "'move X to work', 'X is personal, not work'. Match by description or task id."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "A description or id of the task to move"},
+                    "area": {
+                        "type": "string",
+                        "enum": ["work", "personal"],
+                        "description": "The list it belongs on",
+                    },
+                },
+                "required": ["task", "area"],
+            },
         },
     },
     {
@@ -2032,6 +2093,7 @@ VOICE_TOOL_NAMES: frozenset = frozenset(
         "what_now",
         "complete_task",
         "drop_task",
+        "move_task",  # "that's a work task" is a spoken correction
         # Pantry (F-015): "do we have ground turkey?", "we're out of milk",
         # "what's for dinner?" are natural spoken requests (the dashboard mic
         # and HA Assist both take this path). ~2.2k chars of schema; both

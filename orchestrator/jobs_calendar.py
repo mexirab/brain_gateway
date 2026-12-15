@@ -730,20 +730,28 @@ async def evening_briefing():
 
         # Park one unfinished thing (F-007): active focus task first, else the
         # top open backlog task. Persisted in app_state so the morning
-        # briefing can offer it back even across a restart.
+        # briefing can offer it back even across a restart. The pick follows
+        # tomorrow, not tonight's clock: a work task when tomorrow is a
+        # workday, a personal one when it isn't (work_hours.py).
         parked = None
+        parked_area = "focus"
         parked_from_focus = False
         if shared.current_focus_session.get("active"):
             parked = shared.current_focus_session.get("task_description") or shared.current_focus_session.get("task")
             parked_from_focus = bool(parked)
         if not parked:
             try:
-                open_tasks = state_store.list_tasks("open")
+                from orchestrator import backlog_manager
+                from orchestrator.work_hours import preferred_area_on
+
+                tomorrow = (datetime.now() + timedelta(days=1)).date()
+                open_tasks = backlog_manager.ordered_open(first=preferred_area_on(tomorrow))
             except Exception as task_err:
-                logger.warning(f"[EVENING_BRIEFING] Backlog lookup failed: {task_err}")
+                logger.warning("[EVENING_BRIEFING] Backlog lookup failed: %s", type(task_err).__name__)
                 open_tasks = []
             if open_tasks:
                 parked = open_tasks[0]["text"]
+                parked_area = "work" if open_tasks[0].get("area") == "work" else "personal"
         if parked:
             try:
                 state_store.set_app_state("parked_item", parked)
@@ -805,7 +813,7 @@ async def evening_briefing():
             EVENING_BRIEFING_OUTCOME_TOTAL.labels(outcome="failed").inc()
         logger.info(
             f"[EVENING_BRIEFING] {outcome}: source={cal_source}, {len(events)} tomorrow events, "
-            f"meds={'n/a' if meds is None else meds['confirmed']}, parked={'yes' if parked else 'no'}"
+            f"meds={'n/a' if meds is None else meds['confirmed']}, parked={parked_area if parked else 'no'}"
         )
 
     except Exception as e:

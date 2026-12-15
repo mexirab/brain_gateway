@@ -80,6 +80,22 @@ Brain dumps are the highest-leverage feature for ADHD use. You never have to kno
 
 ---
 
+## To-do list (work and personal)
+
+| Say this | What happens |
+|----------|--------------|
+| "Add call the dentist to my list" | Goes on your personal list |
+| "Work task: send the Q3 numbers" / "Add the deck to my work list" | Goes on your work list (Jess says which list, so a wrong guess is easy to catch) |
+| "What should I do next?" | ONE task. During your work hours a work task comes first, outside them a personal one |
+| "What's on my work list?" / "What's on my list?" | One list, or both with Work and Personal headings |
+| "Move the report to my work list" / "That's a personal task" | Moves it between lists |
+| "Add a work project called Vendor review" / "Make the website project a work one" | Same for projects |
+| "I finished the report" / "Drop the garage cleanup" | Done, or off the list (no guilt) |
+
+Set your work days and hours in **Settings → Work Hours** (default Monday to Friday, 9 to 5). Medications you haven't taken still come before any task. Tasks from a brain dump land on the personal list: say "move it to work" if one belongs there.
+
+---
+
 ## Reminders & calendar
 
 | Say this | What happens |
@@ -414,6 +430,7 @@ Visit `/settings` to tune things without restarting:
 - **Identity & Tone** — assistant name, your name, ADHD mode toggle, tone preset (warm / balanced / direct), timezone
 - **Selfcare Nudges** — turn each category (medication, meal, water, movement) on or off, set the interval, set the active hours
 - **Quiet Hours** — start/end + day-of-week filter (no more nudges on Sunday mornings if you don't want them)
+- **Work Hours** — your work days and hours: inside them Jess puts work tasks and projects first, outside them personal ones
 - **Routines** — edit step labels, change trigger times, set per-routine nudge limits
 - **Speakers** — map each announcement category to a specific HA `media_player.*` entity (or multiple, comma-separated)
 - **Recurring Reminders** — cron-based rules ("every weekday at 9am, take meds") that auto-materialize into the normal reminder pipeline
