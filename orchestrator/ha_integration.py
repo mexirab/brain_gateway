@@ -46,10 +46,16 @@ logger = logging.getLogger(__name__)
 # available"), so a reply built on that 200 claims something that never
 # happened: "Done! Playing on Bedroom speaker." from a speaker that had been
 # offline for days (2026-12-13). "missing" = the entity is gone from HA (404)
-# since the cache was filled. Steerable calls (chat tool, NLP/fast path) check
-# the live state first and refuse these.
+# since the cache was filled. These check the live state first and don't send
+# to a dead target: the chat tool, the NLP/fast path, focus audio, Light Phone
+# shortcuts and rooms, routine steps, wind-down scenes
+# (``call_service(check_live=...)`` / ``dead_target``) and announcements
+# (``reminder_manager``, through ``fetch_live_state``). Not checked: the
+# Helios wake (``helios_power``), the ambient LED, ``notify.*``, the structured
+# ``/api/ha/command``; and only the named entity is read, so a group or scene
+# whose members are dead still reads live.
 DEAD_STATES = frozenset({"unavailable", "missing"})
-# ExecutionResult.reason of the NLP path's refusal, per dead state.
+# ExecutionResult.reason of a dead-target refusal (NLP path, call_service check_live), per dead state.
 DEAD_TARGET_REASON = {state: f"target {state}" for state in DEAD_STATES}
 LIVE_STATE_TIMEOUT_S = 3  # a slow HA can't stall a voice turn on the check
 
@@ -58,9 +64,62 @@ _CONTENT_BEFORE_DEVICE_RE = re.compile(r"\b(?:on|in|through|to|at|from|via|for|w
 
 
 def count_target_check(path: str, state: Optional[str]) -> None:
-    """Count one live state check (``bgw_ha_target_check_total``)."""
+    """Count one live state check (``bgw_ha_target_check_total``). ``path`` is
+    a constant from ``HA_TARGET_CHECK_PATHS`` (metrics.py, pre-seeded)."""
     result = state if state in DEAD_STATES else ("unknown" if state is None else "live")
     HA_TARGET_CHECK.labels(path=path, result=result).inc()
+
+
+async def fetch_live_state(
+    http: httpx.AsyncClient,
+    base_url: str,
+    headers: Dict[str, str],
+    entity_id: str,
+    *,
+    timeout: Optional[float] = None,
+) -> Optional[str]:
+    """An entity's state in HA right now: its state string, "missing" on a
+    404, None when it can't be known (HA slow, down or answering oddly).
+
+    None means "don't know": callers go ahead with the call, as they did
+    before this check existed, so a flaky state API never blocks a command.
+    Why it was unknowable goes to DEBUG (class / status only); callers log
+    the dead-target outcome. ``timeout`` (default ``LIVE_STATE_TIMEOUT_S``)
+    caps the whole read (httpx's own timeout is per phase). The one
+    implementation: ``HomeAssistantClient.live_state`` uses it with its own
+    client, announcements (``reminder_manager``) with theirs.
+    """
+    # Same format check as call_service: no caller-made id reaches the URL.
+    if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
+        return None
+    timeout = LIVE_STATE_TIMEOUT_S if timeout is None else timeout
+    try:
+        resp = await asyncio.wait_for(
+            http.get(
+                f"{base_url}/api/states/{quote(entity_id, safe='')}",
+                headers=headers,
+                timeout=timeout,
+            ),
+            timeout=timeout,
+        )
+    except Exception as e:  # noqa: BLE001 - unknowable, never fatal
+        logger.debug("[HA] Live state read failed (%s); calling anyway", type(e).__name__)
+        return None
+    if resp.status_code == 404:
+        return "missing"
+    if resp.status_code != 200:
+        logger.debug("[HA] Live state read got HTTP %s; calling anyway", resp.status_code)
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        logger.debug("[HA] Live state read got a non-JSON body; calling anyway")
+        return None
+    state = data.get("state") if isinstance(data, dict) else None
+    if not isinstance(state, str):
+        logger.debug("[HA] Live state read had no state string; calling anyway")
+        return None
+    return state
 
 
 def _live_last(entities: List["Entity"]) -> List["Entity"]:
@@ -206,11 +265,20 @@ class ExecutionResult:
         """Why a call failed, safe to log: the HTTP status, exception class or
         validation failure ``call_service`` put in ``details["error"]``. Log this,
         never ``message``, which can carry HA's error body. ``call_service``
-        failures set it, and so do the NLP path's dead-target refusal
-        ("target unavailable" / "target missing") and its failed POST; a
+        failures set it (a ``check_live`` dead-target refusal reads "target
+        unavailable" / "target missing"), and so do the NLP path's
+        dead-target refusal and its failed POST; a
         success, or any other failure from the NLP path (``execute_command``:
         no match, guard refusal, compound command), reads "unknown"."""
         return str((self.details or {}).get("error") or "unknown")
+
+    @property
+    def dead_state(self) -> Optional[str]:
+        """HA's "unavailable" / "missing" when nothing was sent because it reports
+        the target dead (``call_service(check_live=...)``, the NLP path), else
+        None. The caller reports it honestly instead of "done"."""
+        state = (self.details or {}).get("dead_state")
+        return state if state in DEAD_STATES else None
 
 
 class HomeAssistantClient:
@@ -756,16 +824,15 @@ class HomeAssistantClient:
             )
         service_data = {"entity_id": entity.entity_id, **service_data}
 
-        state = await self.live_state(entity.entity_id)
-        count_target_check("nlp", state)
-        if state in DEAD_STATES:
+        state = await self.dead_target(entity.entity_id, "nlp")
+        if state:
             logger.warning(f"[HA] Legacy command not sent: {domain}.{service}: {entity.entity_id} is {state} in HA")
             return ExecutionResult(
                 success=False,
                 action=cmd.action,
                 entity_id=entity.entity_id,
                 message=unavailable_refusal(entity.friendly_name, state),
-                details={"error": DEAD_TARGET_REASON[state]},
+                details={"error": DEAD_TARGET_REASON[state], "dead_state": state},
             )
 
         # Make the API call
@@ -845,7 +912,14 @@ class HomeAssistantClient:
 
         return None
 
-    async def call_service(self, entity_id: str, service: str, data: Dict[str, Any] = None) -> ExecutionResult:
+    async def call_service(
+        self,
+        entity_id: str,
+        service: str,
+        data: Dict[str, Any] = None,
+        *,
+        check_live: Optional[str] = None,
+    ) -> ExecutionResult:
         """
         Call a Home Assistant service directly (no NLP parsing).
 
@@ -855,6 +929,12 @@ class HomeAssistantClient:
             entity_id: e.g., "light.bedroom_fan_lights"
             service: e.g., "turn_on", "turn_off", "toggle"
             data: Optional service data, e.g., {"brightness": 128, "rgb_color": [0,0,255]}
+            check_live: a ``HA_TARGET_CHECK_PATHS`` label (metrics.py). Set, the entity's live
+                state is read first (``dead_target``): unavailable or 404 →
+                nothing is sent and the result is a failure whose
+                ``dead_state`` says which (HA would answer 200 and do
+                nothing). Unreadable state → sent anyway. Unset: no check
+                (stop / off calls, where "already off" is harmless).
         """
         if not entity_id or not service:
             return ExecutionResult(
@@ -891,6 +971,18 @@ class HomeAssistantClient:
 
         # Extract domain from entity_id
         domain = entity_id.split(".")[0]
+
+        if check_live:
+            state = await self.dead_target(entity_id, check_live)
+            if state:
+                entity = self._entities.get(entity_id)
+                return ExecutionResult(
+                    success=False,
+                    action=f"{domain}.{service}",
+                    entity_id=entity_id,
+                    message=unavailable_refusal(entity.friendly_name if entity else entity_id, state),
+                    details={"error": DEAD_TARGET_REASON[state], "dead_state": state},
+                )
 
         # Build service data
         service_data = {"entity_id": entity_id}
@@ -947,46 +1039,20 @@ class HomeAssistantClient:
             )
 
     async def live_state(self, entity_id: str) -> Optional[str]:
-        """The entity's state in HA right now: its state string, "missing" on a
-        404, None when it can't be known (HA slow, down or answering oddly).
+        """The entity's state in HA right now (``fetch_live_state``): its state
+        string, "missing" on a 404, None when it can't be known (fail open),
+        the whole read capped at ``LIVE_STATE_TIMEOUT_S``."""
+        return await fetch_live_state(self._client(), self.url, self._headers, entity_id)
 
-        None means "don't know": callers go ahead with the call, as they did
-        before this check existed, so a flaky state API never blocks a command.
-        Why it was unknowable goes to DEBUG (class / status only); callers log
-        the dead-target outcome. ``LIVE_STATE_TIMEOUT_S`` caps the whole read
-        (httpx's own timeout is per phase).
-        """
-        # Same format check as call_service: today's callers ran the guard
-        # first, but this is a public method.
-        if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
-            return None
-        try:
-            resp = await asyncio.wait_for(
-                self._client().get(
-                    f"{self.url}/api/states/{quote(entity_id, safe='')}",
-                    headers=self._headers,
-                    timeout=LIVE_STATE_TIMEOUT_S,
-                ),
-                timeout=LIVE_STATE_TIMEOUT_S,
-            )
-        except Exception as e:  # noqa: BLE001 - unknowable, never fatal
-            logger.debug("[HA] Live state read failed (%s); calling anyway", type(e).__name__)
-            return None
-        if resp.status_code == 404:
-            return "missing"
-        if resp.status_code != 200:
-            logger.debug("[HA] Live state read got HTTP %s; calling anyway", resp.status_code)
-            return None
-        try:
-            data = resp.json()
-        except ValueError:
-            logger.debug("[HA] Live state read got a non-JSON body; calling anyway")
-            return None
-        state = data.get("state") if isinstance(data, dict) else None
-        if not isinstance(state, str):
-            logger.debug("[HA] Live state read had no state string; calling anyway")
-            return None
-        return state
+    async def dead_target(self, entity_id: str, path: str) -> Optional[str]:
+        """HA's "unavailable" / "missing" when it reports the entity can't act right
+        now, else None (live, or unknowable: go ahead). Every read is counted
+        on ``bgw_ha_target_check_total{path}`` (``HA_TARGET_CHECK_PATHS``). The
+        caller logs the outcome: entity id and state only, never the friendly
+        name."""
+        state = await self.live_state(entity_id)
+        count_target_check(path, state)
+        return state if state in DEAD_STATES else None
 
     async def get_entity_state(self, entity_id: str) -> Optional[Dict[str, Any]]:
         """Get current state of a specific entity."""

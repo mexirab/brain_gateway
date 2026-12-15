@@ -321,7 +321,9 @@ WIND_DOWN_DIM_LAST_RUN = Gauge(
 )
 
 # Per-scene outcomes for the T-60 lights rung — the forensic answer to
-# "lights didn't dim last night" (result: ok | failed | error).
+# "lights didn't dim last night" (result: ok | failed | error | offline: HA
+# reports the scene unavailable or gone, nothing sent). Pre-created per
+# configured scene at startup (jobs_winddown.seed_scene_metrics).
 WIND_DOWN_SCENE_RESULT = Counter(
     "bgw_wind_down_scene_result_total",
     "Wind-down scene activations by outcome",
@@ -2009,20 +2011,24 @@ HA_CALL_REFUSED = Counter(
 )
 for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
-# Live state check before every steerable HA call (ha_integration.live_state).
+# Live state check before HA calls whose outcome Jess reports (ha_integration.dead_target).
 # HA answers 200 to a call on an unavailable entity and does nothing, so Jess
 # would say "Done!" (2026-12-13: "Playing on Bedroom speaker" from a speaker
 # offline for days). result: live (sent), unavailable / missing (not sent),
 # unknown (state unreadable: sent anyway, fail open; a rising share means the
 # check is off). path: tool (chat home_assistant tool), nlp (fast path +
-# /api/ha/command text). One fast-path fall-through on a dead target can
-# count on nlp and again on tool.
+# /api/ha/command text), focus (focus audio speaker), light (Light Phone
+# shortcuts and rooms), routine (a routine step's ha_action), winddown
+# (wind-down scenes), announce (announcement speakers; their own alert is
+# AnnouncementSpeakerUnavailable). One fast-path fall-through on a dead
+# target can count on nlp and again on tool.
+HA_TARGET_CHECK_PATHS = ("tool", "nlp", "focus", "light", "routine", "winddown", "announce")
 HA_TARGET_CHECK = Counter(
     "bgw_ha_target_check_total",
-    "Live state checks before steerable Home Assistant calls, by result",
+    "Live state checks before Home Assistant calls, by result",
     ["path", "result"],
 )
-for _p in ("tool", "nlp"):
+for _p in HA_TARGET_CHECK_PATHS:
     for _r in ("live", "unavailable", "missing", "unknown"):
         HA_TARGET_CHECK.labels(path=_p, result=_r)
 
@@ -2520,24 +2526,25 @@ LIGHT_CHAT_DURATION_SECONDS = Histogram(
     "Light Phone chat turn time, message in to reply ready (includes a Helios wake)",
     buckets=(1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600),
 )
-# result: ok | refused (ha_guard) | unknown_entity | ha_error | unknown (no such shortcut) |
+# result: ok | refused (ha_guard) | unknown_entity | offline (HA reports a device
+#         unavailable: nothing sent) | ha_error | unknown (no such shortcut) |
 #         config_error (HA not configured)
 LIGHT_SHORTCUT_RUNS_TOTAL = Counter(
     "bgw_light_shortcut_runs_total",
     "Home Assistant shortcuts run from a Light Phone",
     ["result"],
 )
-for _r in ("ok", "refused", "unknown_entity", "ha_error", "unknown", "config_error"):
+for _r in ("ok", "refused", "unknown_entity", "offline", "ha_error", "unknown", "config_error"):
     LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=_r)
 # Room lights from the phone (light_shortcuts.set_room). action: on | off | dim.
-# result: ok | refused (ha_guard) | unknown_room | unknown_entity | ha_error | config_error
+# result: ok | refused (ha_guard) | unknown_room | unknown_entity | offline | ha_error | config_error
 LIGHT_ROOM_CHANGES_TOTAL = Counter(
     "bgw_light_room_changes_total",
     "Room lights switched or dimmed from a Light Phone",
     ["action", "result"],
 )
 for _a in ("on", "off", "dim"):
-    for _r in ("ok", "refused", "unknown_room", "unknown_entity", "ha_error", "config_error"):
+    for _r in ("ok", "refused", "unknown_room", "unknown_entity", "offline", "ha_error", "config_error"):
         LIGHT_ROOM_CHANGES_TOTAL.labels(action=_a, result=_r)
 # kind: turn (the phone spoke) | speak ("Hear it" on a typed reply).
 # result: done | empty (nothing heard) | stt_down | tts_down | brain_error |

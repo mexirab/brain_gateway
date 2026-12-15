@@ -339,8 +339,8 @@ HA returns 200 for `play_media` on an `unavailable` Cast entity, so a dead speak
 
 - If every routed speaker is dead, falls back to the live reminder-route speakers — for every `announcement_type` except `manual` (`/api/announce` naming a speaker), which fails honestly (HTTP 502), and calls with `allow_fallback=False` (voice satellite replies).
 - Return dict may carry `unavailable` (dead targets) and `fallback` (speakers used instead).
-- Speaker ids must match `media_player\.[a-z0-9_]+` — enforced at announce time, in the Speakers panel validator (`announcement_routes._validate_speaker_string`), and on a routine's `speaker` (`routines_config`). The state GET URL-encodes the entity id.
-- Metrics: `bgw_announcement_speaker_unavailable_total{speaker}` (configured speakers, else `other`; pre-seeded at 0 by `seed_announcement_metrics` at startup) and `bgw_announcement_fallback_total{type}`. Alert `AnnouncementSpeakerUnavailable` — see `monitoring/README.md`.
+- Speaker ids must match `media_player\.[a-z0-9_]+` — enforced at announce time, in the Speakers panel validator (`announcement_routes._validate_speaker_string`), and on a routine's `speaker` (`routines_config`). The state read is `ha_integration.fetch_live_state` (shared with the chat and device paths), over the announcer's own client, `HA_URL` and token, 10 s cap on the whole read; an id that fails the entity format check is not read (treated live).
+- Metrics: `bgw_announcement_speaker_unavailable_total{speaker}` (configured speakers, else `other`; pre-seeded at 0 by `seed_announcement_metrics` at startup), `bgw_announcement_fallback_total{type}`, and every read on `bgw_ha_target_check_total{path="announce"}` (one per target speaker, satellite replies included). Alert `AnnouncementSpeakerUnavailable` — see `monitoring/README.md`.
 - Fix for a dead speaker is physical: power-cycle it; a stereo pair that doesn't return in HA needs re-pairing in Google Home.
 
 ## VoxCPM2 TTS server (port 8004)

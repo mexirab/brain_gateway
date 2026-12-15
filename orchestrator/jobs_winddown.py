@@ -52,6 +52,26 @@ def _configured_scenes() -> list[str]:
     return scenes
 
 
+# Every outcome wind_down_dim counts, per scene.
+SCENE_RESULTS = ("ok", "failed", "error", "offline")
+
+
+def seed_scene_metrics() -> None:
+    """Startup: create each configured scene's outcome series at 0.
+
+    The rung runs once a night and a deploy restarts the process, so without
+    this the first failure after a restart is a new series that increase()
+    can't see ("Scene Failures (7d)" would stay 0). Scenes come from
+    WIND_DOWN_SCENE, so the label set is bounded by config.
+    """
+    try:
+        for scene in _configured_scenes():
+            for result in SCENE_RESULTS:
+                WIND_DOWN_SCENE_RESULT.labels(scene=scene, result=result)
+    except Exception as e:  # noqa: BLE001 - a metrics seed never blocks startup
+        logger.warning("[WIND_DOWN] Scene metric seed failed: %s", type(e).__name__)
+
+
 async def wind_down_dim():
     """T-60 rung: activate the configured wind-down scene(s). Silent.
 
@@ -84,10 +104,15 @@ async def wind_down_dim():
     logger.info(f"[WIND_DOWN] Lights rung firing: {len(scenes)} scene(s)")
     for scene in scenes:
         try:
-            result = await shared.ha_client.call_service(scene, "turn_on")
+            # check_live: HA answers 200 for an `unavailable` scene and does
+            # nothing, which would count as "ok" here.
+            result = await shared.ha_client.call_service(scene, "turn_on", check_live="winddown")
             if result.success:
                 WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="ok").inc()
                 logger.info(f"[WIND_DOWN] Scene activated: {scene}")
+            elif result.dead_state:
+                WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="offline").inc()
+                logger.warning(f"[WIND_DOWN] Scene skipped: {scene} is {result.dead_state} in HA")
             else:
                 WIND_DOWN_SCENE_RESULT.labels(scene=scene, result="failed").inc()
                 logger.warning(f"[WIND_DOWN] Scene activation failed: {scene}: {result.reason}")

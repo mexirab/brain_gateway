@@ -26,6 +26,29 @@ Nothing required: with no presets saved, play requests get an honest "nothing to
 
 ---
 
+## [Unreleased] — Home Assistant: the offline-device check on every path that reports an outcome (2026-12-14)
+
+Builds on "Home Assistant: no more "done" from an offline device" further down (same release).
+
+### Why
+The live state check covered only the chat tool and the fast path. Focus audio still said "Focus session started with lo-fi on the office" for a speaker HA had marked unavailable (HA answers 200 and plays nothing), a Light Phone shortcut or room said "Done", a routine step logged its light as switched on, and a wind-down scene counted "ok". Announcements had their own copy of the check.
+
+### Changed
+- **`ha_integration.py`**: one live-state read, `fetch_live_state(http, base_url, headers, entity_id, timeout=)` (`HomeAssistantClient.live_state` uses it). `HomeAssistantClient.dead_target(entity_id, path)` reads and counts. `call_service(..., check_live=<path>)`: a dead target is not sent and comes back with `ExecutionResult.dead_state` ("unavailable" / "missing"). The chat tool and the NLP path use `dead_target`.
+- **Focus audio** (`focus_manager.py`): `play_media` uses `check_live="focus"`; the start functions return `AudioStart(started, offline)` (truthy only when started) instead of a bool. `start_focus` and `focus_sprint` next_sprint say the speaker is offline (the sprint announcement is unchanged). A model-picked `media_player.…` speaker must pass the entity id format, so free text no longer reaches HA or the logs.
+- **Fast path**: detects the offline refusal by `ExecutionResult.dead_state`, not the reason string.
+- **Light Phone** (`light_shortcuts.py`): every device's live state is read before the first call; unavailable → 409 `offline`, gone → 404 `unknown_entity`. `offline` added to `bgw_light_shortcut_runs_total` and `bgw_light_room_changes_total`.
+- **Routine step `ha_action`** and **wind-down scenes**: `check_live`; a dead target is skipped and logged. Wind-down counts `bgw_wind_down_scene_result_total{result="offline"}`, and the "Scene Failures (7d)" stat includes it. Each configured scene's outcome series are now pre-created at startup (`jobs_winddown.seed_scene_metrics`): the rung runs once a night, so the first failure after a deploy used to be a new series that `increase()` missed.
+- **Announcements** (`reminder_manager.py`): `_DEAD_SPEAKER_STATES` / `_speaker_state` removed; `_filter_live_speakers` calls `fetch_live_state` with its own client, `HA_URL` and token (10 s cap). Same behaviour, except a speaker id that fails the entity format check is no longer read (treated live, as an unreadable state was).
+- `bgw_ha_target_check_total{path}` gains `focus`, `light`, `routine`, `winddown`, `announce` (28 series pre-created). Grafana: "HA: Unknown or offline targets" and "Scene Outcomes" now draw only non-zero lines (`> 0`); descriptions updated.
+- Not checked (documented): the Helios plug wake / sleep, the ambient LED, `notify.*`, structured `/api/ha/command`, and dead members behind a live group or scene.
+- Docs: `TECHNICAL_REFERENCE.md` → home_assistant (Live state on the other paths), `/light/v1/ha/*`, start_focus; `monitoring/README.md`; `docs/LIGHT_PHONE.md` → Rooms; `docs/VOICE_AND_TTS.md` → speaker liveness; `jess-features/F-006-routine-scaffolding.md`; CLAUDE.md `ha_guard.py` row (the `check_live` rule).
+
+### Upgrade
+Nothing. The phone's Jess app shows "Error: offline" for the new 409 until it gets its own text for it.
+
+---
+
 ## [Unreleased] — Jess hears "yeah, do that" for device changes (2026-12-14)
 
 ### Why
