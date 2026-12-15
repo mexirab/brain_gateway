@@ -4208,7 +4208,7 @@
     },
     {
       "type": "timeseries",
-      "title": "HA: Unknown entity_id refusals (/1h)",
+      "title": "HA: Unknown or offline targets (/1h)",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -4221,10 +4221,34 @@
           },
           "editorMode": "code",
           "expr": "sum(increase(bgw_ha_unknown_entity_total[1h])) or vector(0)",
-          "legendFormat": "refused",
+          "legendFormat": "unknown id",
           "range": true,
           "instant": false,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=~\"unavailable|missing\"}[1h]))",
+          "legendFormat": "offline {{path}}",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=\"unknown\"}[1h]))",
+          "legendFormat": "state unreadable {{path}}",
+          "range": true,
+          "instant": false,
+          "refId": "C"
         }
       ],
       "fieldConfig": {
@@ -4283,7 +4307,7 @@
           "sort": "desc"
         }
       },
-      "description": "home_assistant calls refused because the entity_id doesn't exist (the model guessed; closest matches were returned). Sustained non-zero = the schema listing is over its budget ('+N more not listed') or entities were renamed in HA.",
+      "description": "unknown id: home_assistant calls refused because the entity_id doesn't exist (the model guessed; closest matches were returned). Sustained non-zero = the schema listing is over its budget ('+N more not listed') or entities were renamed in HA. offline: chat/fast-path calls not sent because HA reports the device unavailable or gone (HA would answer 200 and do nothing); the WARNING '[HA] ... not sent' line names it. state unreadable: the live check couldn't read the state and the call went ahead (fail open).",
       "gridPos": {
         "h": 8,
         "w": 3,

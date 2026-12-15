@@ -28,6 +28,24 @@ Only Jess's closing sentence is read: "I'd turn off the lights. Say yes and I'll
 
 ---
 
+## [Unreleased] — Home Assistant: no more "done" from an offline device (2026-12-14)
+
+### Why
+Asked for meditation music in the bedroom, Jess said it was playing twice while nothing played. HA answers 200 to a service call on an `unavailable` entity and does nothing: one target was a ghost left over from the HA move, the other a speaker that is online a few seconds a day. The chat tool and the fast path trusted that 200. A healthy speaker group answered 500 three times: the model had guessed a radio station id, and HA's bare "500 Internal Server Error" told it nothing, so it retried. The fast path also read "play meditation music on the bedroom speaker" as "resume the bedroom speaker".
+
+### Changed
+- **`ha_integration.py`**: `HomeAssistantClient.live_state` (GET `/api/states/<id>`, 3 s cap, `None` = unknowable). The NLP path (fast path + `/api/ha/command` text) checks it before calling: unavailable or 404 → not sent, `ExecutionResult.reason` "target unavailable|missing". A failed POST now carries its reason too. `parse_command` no longer reads "play <content> on/in/through/… <device>" as `media_play`. `call_service` HTTP errors carry `details["status"]`.
+- **`tool_handlers.tool_home_assistant`**: same check after the guard; a dead target gets "Failed: … unavailable …" plus up to 3 working look-alikes (ask before using one). A media_player `play_media` / `media_play` HA 500 says why (a guessed id / nothing loaded to resume) and not to retry the same id.
+- **`fast_path.py`**: an unavailable target gets a direct "X is offline in Home Assistant right now" reply (no brain round trip, no Helios wake; `bgw_fast_path_total{action="offline"}`); a 404 still falls through. Fall-through lines log `reason=`. On a friendly-name clash the name match now picks the live entity (a ghost from the HA move used to win when HA listed it last).
+- **`tool_definitions.py`**: the home_assistant schema's media_player line says never to make up a media id and that `media_play` only resumes.
+- Metric `bgw_ha_target_check_total{path,result}`; Grafana panel "HA: Unknown or offline targets (/1h)" (was "HA: Unknown entity_id refusals"). No alert.
+- Docs: `TECHNICAL_REFERENCE.md` → home_assistant, `monitoring/README.md`, `docs/HA.md` → Ghost entities and log size.
+
+### Upgrade
+Nothing. Owner steps on HA (not code): delete ghost (`restored`) entities, fix or remove the speaker that is rarely online, quiet the integration that floods HA's log (`docs/HA.md` → Ghost entities and log size).
+
+---
+
 ## [Unreleased] — After 5 scout: things to do after work (2026-12-13)
 
 Default off (`EVENT_SCOUT_ENABLED`). **Owner steps after merge:** create the `After 5` calendar in Radicale, copy `data/event_scout.example.yaml` to `data/app/event_scout.yaml` on Jupiter, set `EVENT_SCOUT_ENABLED=true` and `EVENT_SCOUT_CALENDAR="After 5"`, recreate the orchestrator (`docs/EVENT_SCOUT.md` → Setup).
