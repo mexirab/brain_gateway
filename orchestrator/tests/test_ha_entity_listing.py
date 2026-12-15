@@ -510,9 +510,10 @@ class TestToolHomeAssistant:
 
     async def test_known_entity_does_not_refresh(self, ha):
         client, fake = ha
-        before = fake.calls
+        before = len(fake.paths)
         await tool_handlers.tool_home_assistant("light.kitchen", "turn_off")
-        assert fake.calls == before
+        # Only the live state read of this one entity: no /api/states refresh.
+        assert fake.paths[before:] == ["GET /api/states/light.kitchen"]
 
     async def test_call_service_failure_reported(self, ha):
         client, _ = ha

@@ -2009,6 +2009,22 @@ HA_CALL_REFUSED = Counter(
 )
 for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
+# Live state check before every steerable HA call (ha_integration.live_state).
+# HA answers 200 to a call on an unavailable entity and does nothing, so Jess
+# would say "Done!" (2026-12-13: "Playing on Bedroom speaker" from a speaker
+# offline for days). result: live (sent), unavailable / missing (not sent),
+# unknown (state unreadable: sent anyway, fail open; a rising share means the
+# check is off). path: tool (chat home_assistant tool), nlp (fast path +
+# /api/ha/command text). One fast-path fall-through on a dead target can
+# count on nlp and again on tool.
+HA_TARGET_CHECK = Counter(
+    "bgw_ha_target_check_total",
+    "Live state checks before steerable Home Assistant calls, by result",
+    ["path", "result"],
+)
+for _p in ("tool", "nlp"):
+    for _r in ("live", "unavailable", "missing", "unknown"):
+        HA_TARGET_CHECK.labels(path=_p, result=_r)
 
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
 HA_REGISTRY_FETCH = Counter(

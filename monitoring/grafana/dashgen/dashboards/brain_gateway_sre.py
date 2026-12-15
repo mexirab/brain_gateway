@@ -752,12 +752,25 @@ def build() -> dict:
             stack=True,
         ),
         timeseries(
-            "HA: Unknown entity_id refusals (/1h)",
-            [("sum(increase(bgw_ha_unknown_entity_total[1h])) or vector(0)", "refused")],
+            "HA: Unknown or offline targets (/1h)",
+            [
+                ("sum(increase(bgw_ha_unknown_entity_total[1h])) or vector(0)", "unknown id"),
+                (
+                    'sum by (path) (increase(bgw_ha_target_check_total{result=~"unavailable|missing"}[1h]))',
+                    "offline {{path}}",
+                ),
+                (
+                    'sum by (path) (increase(bgw_ha_target_check_total{result="unknown"}[1h]))',
+                    "state unreadable {{path}}",
+                ),
+            ],
             unit="none",
-            description="home_assistant calls refused because the entity_id doesn't exist (the model guessed; "
-            "closest matches were returned). Sustained non-zero = the schema listing is over its budget "
-            "('+N more not listed') or entities were renamed in HA.",
+            description="unknown id: home_assistant calls refused because the entity_id doesn't exist (the "
+            "model guessed; closest matches were returned). Sustained non-zero = the schema listing is over "
+            "its budget ('+N more not listed') or entities were renamed in HA. offline: chat/fast-path calls "
+            "not sent because HA reports the device unavailable or gone (HA would answer 200 and do nothing); "
+            "the WARNING '[HA] ... not sent' line names it. state unreadable: the live check couldn't read "
+            "the state and the call went ahead (fail open).",
         ),
         timeseries(
             "HA: Guard refusals (/1h)",
