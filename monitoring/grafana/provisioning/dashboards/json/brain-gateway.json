@@ -4503,7 +4503,7 @@
           "sort": "desc"
         }
       },
-      "description": "Chat-model home_assistant calls refused by the did-the-user-ask gate (ha_intent): the user's message showed no device intent, so nothing ran and the model was told to ask. Blocked calls never reach execute_tool, so 'executed' counts real executions. A rise after a brain change = the model acts unasked; a rise after an ha_intent change = real requests refused ('allowed after a yes' climbing too: the user had to confirm). A burst can mean injected content. With HA_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
+      "description": "Chat-model home_assistant calls refused by the did-the-user-ask gate (ha_intent): the user's message showed no device intent, so nothing ran and the model was told to ask. Blocked calls never reach execute_tool, so 'executed' counts real executions. A rise after a brain change = the model acts unasked. Blocks then 'allowed after a yes' = Jess asked and the user agreed; repeated blocks with no 'allowed after a yes' and then executions = the user's yes wasn't read and they had to reword (yes-path miss). A burst can mean injected content. With HA_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
       "gridPos": {
         "h": 8,
         "w": 3,

@@ -208,7 +208,7 @@ bash scripts/orchestrator_state_perms.sh [--apply]
 docker compose --profile models config
 
 # Run tests in a throwaway container, never inside brain-orchestrator (why each flag is there: the unit-test skill)
-docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -w /app gateway_nerves-orchestrator \
+docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -v "$PWD/data:/app/data:ro" -w /app gateway_nerves-orchestrator \
   sh -c "pip install -q pytest pytest-asyncio respx && python -m pytest -o asyncio_mode=auto -p no:cacheprovider orchestrator/tests -q"
 
 # Run specific test file: swap orchestrator/tests for orchestrator/tests/test_progress_tracker.py
