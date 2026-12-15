@@ -14,6 +14,8 @@ import random
 import re
 from dataclasses import dataclass
 
+from orchestrator.ha_integration import DEAD_TARGET_REASON
+
 logger = logging.getLogger(__name__)
 
 
@@ -139,6 +141,17 @@ _TEMPLATES = {
     ],
 }
 
+# The NLP path refused because HA reports the device unavailable (HA would
+# have answered 200 and done nothing). The answer is known, so say it here:
+# falling through would make the brain (or a Helios wake) say the same. A 404
+# ("missing") still falls through: the cache can hold a just-renamed id for up
+# to its TTL, and the model's tool path offers the new one.
+_OFFLINE_REASON = DEAD_TARGET_REASON["unavailable"]
+_OFFLINE_TEMPLATES = [
+    "{name} is offline in Home Assistant right now, so nothing happened.",
+    "I can't reach {name}: Home Assistant shows it offline. Nothing changed.",
+]
+
 
 def _plural_verb(name: str) -> str:
     """Return 'are' for plural names (ending in 's'), 'is' for singular."""
@@ -218,9 +231,21 @@ async def try_fast_path(text: str, ha_client) -> FastPathResult:
         return FastPathResult(handled=False)
 
     # 4. Check result
+    if not result.success and result.reason == _OFFLINE_REASON:
+        entity = ha_client.get_entity(result.entity_id)
+        entity_name = entity.friendly_name if entity else result.entity_id
+        logger.info(f"[FAST-PATH] Target offline, answered: action={parsed.action}, reason={result.reason}")
+        # action "offline": bgw_fast_path_total counts it apart from real actions.
+        return FastPathResult(
+            handled=True,
+            response_text=random.choice(_OFFLINE_TEMPLATES).format(name=entity_name),
+            action="offline",
+            entity_name=entity_name,
+        )
     if not result.success:
         # Not result.message: it can quote the user's text ("Could not understand command: ...").
-        logger.info(f"[FAST-PATH] Execution failed, falling through: action={result.action}")
+        # reason is content-free (HTTP status / exception class / "unknown").
+        logger.info(f"[FAST-PATH] Execution failed, falling through: action={result.action}, reason={result.reason}")
         return FastPathResult(handled=False)
 
     # 5. Build confirmation

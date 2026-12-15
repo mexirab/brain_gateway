@@ -143,7 +143,7 @@ SERVICES:
 - cover: close_cover, stop_cover (opening needs a confirmation step chat doesn't have)
 - lock: lock (unlocking needs a confirmation step chat doesn't have)
 - scene: turn_on
-- media_player: play_media (media_content_id: media-source://media_source/... or media-source://radio_browser/..., media_content_type: "music"), media_pause, media_stop, volume_set (volume_level: 0.0-1.0)
+- media_player: play_media (media_content_id: media-source://media_source/... or media-source://radio_browser/..., media_content_type: "music"), media_pause, media_stop, volume_set (volume_level: 0.0-1.0). play_media needs a real id from the user, memory or a tool result: never make up a station or file id (an unknown one fails). media_play only resumes what is already loaded.
 
 COLORS: rgb_color as [R,G,B]. BRIGHTNESS: 0-255 (50%=128).""",
             "parameters": {

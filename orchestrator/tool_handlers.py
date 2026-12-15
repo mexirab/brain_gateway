@@ -27,6 +27,7 @@ from orchestrator.ha_guard import (
     ha_device_setting,
     ha_tool_denied,
 )
+from orchestrator.ha_integration import DEAD_STATES, count_target_check, unavailable_refusal
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
 from orchestrator.metrics import (
     CALCULATE_TOTAL,
@@ -213,6 +214,14 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
                 "if it's ambiguous, ask the user."
             )
 
+    # HA answers 200 to a call on an unavailable entity and does nothing, so
+    # the model would report it done. Unknowable (None) → call as before.
+    state = await ha_client.live_state(entity_id)
+    count_target_check("tool", state)
+    if state in DEAD_STATES:
+        logger.warning(f"[HA] {domain}.{service} not sent: {entity_id} is {state} in HA")
+        return _dead_target_reply(entity_id, state)
+
     logger.info(
         f"[HA] Calling {service} on {entity_id} with data keys: {sorted(data or {})}",
         extra={"component": "ha", "entity_id": entity_id},
@@ -223,7 +232,56 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
         logger.info(f"[HA] Success: {result.message}")
         return result.message
     logger.warning("[HA] %s.%s failed: %s", domain, service, result.reason)
+    hint = _MEDIA_500_HINTS.get(service) if domain == "media_player" else None
+    if hint and (result.details or {}).get("status") == 500:
+        return hint.format(name=_entity_label(entity_id))
     return result.message if result.message.startswith("Failed:") else f"Failed: {result.message}"
+
+
+# HA's 500 body is a bare "500 Internal Server Error", which told the model
+# nothing: it retried the same made-up radio station id three times
+# (2026-12-13). The HA log's cause, per service: play_media → the media id
+# didn't resolve ("Radio station is no longer available"); media_play →
+# pychromecast "no session is active" (nothing loaded to resume).
+_MEDIA_500_HINTS = {
+    "play_media": (
+        "Failed: Home Assistant couldn't start that media on {name} (HA error 500). Usually the "
+        "media_content_id doesn't exist, e.g. a radio station or file id that was guessed. Nothing is "
+        "playing. Don't retry the same id; tell the user it didn't work."
+    ),
+    "media_play": (
+        "Failed: {name} probably has nothing loaded to resume (HA error 500); media_play only resumes. "
+        "Nothing is playing. Tell the user it didn't work."
+    ),
+}
+
+
+def _entity_label(entity_id: str) -> str:
+    entity = ha_client.get_entity(entity_id)
+    return ha_entity_token(entity) if entity is not None else entity_id
+
+
+def _dead_target_reply(entity_id: str, state: str) -> str:
+    """Refusal for an unavailable/missing target, plus working look-alikes in
+    the same domain so the model can offer one (it must ask first: the user
+    named this device)."""
+    domain = entity_id.split(".", 1)[0]
+    alternatives = [
+        e
+        for e in ha_client.suggest_entities(entity_id, limit=8)
+        if e.entity_id != entity_id
+        and e.domain == domain
+        and e.state not in DEAD_STATES
+        and not ha_tool_denied(e.entity_id)
+        and not ha_device_setting(e.entity_id)
+    ][:3]
+    reply = unavailable_refusal(_entity_label(entity_id), state)
+    if alternatives:
+        listed = ", ".join(ha_entity_token(e) for e in alternatives)
+        reply += f" Working ones with similar names: {listed}. Tell the user; ask before using one of these instead."
+    else:
+        reply += " Tell the user."
+    return reply
 
 
 def _is_known_wing(wing: str) -> bool:
