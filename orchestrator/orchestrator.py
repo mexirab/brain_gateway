@@ -970,6 +970,12 @@ async def _startup_logic():
 
     seed_announcement_metrics()
 
+    # Wind-down scene outcomes: once a night, so the first failure after a
+    # deploy must not be a brand-new series ("Scene Failures (7d)").
+    from orchestrator.jobs_winddown import seed_scene_metrics
+
+    seed_scene_metrics()
+
     # First-boot setup wizard state (does not gate startup — informational)
     from orchestrator.routes_setup import is_first_boot
 

@@ -21,6 +21,7 @@ from prometheus_client import REGISTRY
 
 from orchestrator import inbox, light_auth, light_chat, light_push, light_shortcuts, routes_light, state_store
 from orchestrator.config import Settings, settings
+from orchestrator.tests._helpers import capture_logs
 from orchestrator.tests.fixtures_delivery import drain_tasks
 
 API = "test-api-token-0123456789-abcdefghij"  # nosec B105 — test-only constants
@@ -1072,6 +1073,8 @@ class FakeHA:
         self.last_refresh_ok = True
         self.fail = set()
         self.states = {}  # entity_id -> (state, attributes); default ("off", {})
+        self.dead = {}  # entity_id -> live "unavailable" / "missing" (dead_target)
+        self.checked = []
 
     def get_entity(self, entity_id):
         if entity_id not in self.known:
@@ -1081,6 +1084,10 @@ class FakeHA:
 
     async def refresh_entities(self, force=False, max_age_seconds=None):
         return len(self.known)
+
+    async def dead_target(self, entity_id, path):
+        self.checked.append((entity_id, path))
+        return self.dead.get(entity_id)
 
     async def call_service(self, entity_id, service, data=None):
         self.calls.append((entity_id, service, data))
@@ -1393,6 +1400,120 @@ class TestRooms:
         monkeypatch.setattr("orchestrator.shared.ha_client", None)
         status, body = await light_shortcuts.set_room("kitchen", True, None)
         assert status == 503 and body["error"] == "ha_not_configured"
+
+
+class TestShortcutsLiveState:
+    """HA answers 200 to a call on an ``unavailable`` entity and does nothing,
+    so a shortcut or room on a dead device used to come back "Done". Every
+    device's live state is read before the first call (whole or nothing):
+    unavailable → 409 ``offline``, gone (404) → 404 ``unknown_entity``,
+    unreadable → run anyway. Counted on bgw_ha_target_check_total{path="light"}."""
+
+    async def test_every_device_read_before_any_call(self, shortcuts):
+        shortcuts.dead = {"light.bedroom": "unavailable"}  # the second one
+        with capture_logs("orchestrator.light_shortcuts") as logs:
+            status, body = await light_shortcuts.run("lights_off")
+        assert status == 409
+        assert body == {
+            "ok": False,
+            "error": "offline",
+            "message": "A device in 'All lights off' is offline in Home Assistant right now. Nothing was changed.",
+        }
+        assert shortcuts.checked == [("light.kitchen", "light"), ("light.bedroom", "light")]
+        assert shortcuts.calls == []  # not even the live first one
+        assert "[LIGHT] Shortcut lights_off not run: 1 of 2 devices dead in HA (unavailable)" in logs.text
+        assert "light.bedroom" not in logs.text
+
+    async def test_one_device_shortcut_says_that_device(self, shortcuts):
+        shortcuts.dead = {"climate.main": "unavailable"}
+        status, body = await light_shortcuts.run("heat_68")
+        assert status == 409 and body["message"].startswith("That device is offline")
+        assert shortcuts.calls == []
+
+    async def test_gone_device_is_unknown_entity(self, shortcuts):
+        shortcuts.dead = {"light.kitchen": "missing", "light.bedroom": "unavailable"}
+        status, body = await light_shortcuts.run("lights_off")
+        assert status == 404 and body["error"] == "unknown_entity"
+        assert shortcuts.calls == []
+
+    async def test_offline_counted(self, shortcuts):
+        from orchestrator.metrics import LIGHT_SHORTCUT_RUNS_TOTAL
+
+        before = LIGHT_SHORTCUT_RUNS_TOTAL.labels(result="offline")._value.get()
+        shortcuts.dead = {"light.kitchen": "unavailable"}
+        await light_shortcuts.run("lights_off")
+        assert LIGHT_SHORTCUT_RUNS_TOTAL.labels(result="offline")._value.get() == before + 1
+
+    async def test_guard_refusal_reads_nothing(self, shortcuts):
+        status, _ = await light_shortcuts.run("unlock")
+        assert status == 403 and shortcuts.checked == []
+
+    async def test_room_offline_light(self, rooms):
+        from orchestrator.metrics import LIGHT_ROOM_CHANGES_TOTAL
+
+        before = LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="offline")._value.get()
+        rooms.dead = {"light.kitchen": "unavailable"}
+        with capture_logs("orchestrator.light_shortcuts") as logs:
+            status, body = await light_shortcuts.set_room("kitchen", None, 40)
+        assert status == 409 and body["error"] == "offline"
+        assert body["message"] == "'Kitchen' is offline in Home Assistant right now. Nothing was changed."
+        assert rooms.calls == []
+        assert LIGHT_ROOM_CHANGES_TOTAL.labels(action="dim", result="offline")._value.get() == before + 1
+        assert "[LIGHT] Room kitchen: dim not sent, its light is unavailable in HA" in logs.text
+
+    async def test_room_gone_light(self, rooms):
+        rooms.dead = {"light.kitchen": "missing"}
+        status, body = await light_shortcuts.set_room("kitchen", True, None)
+        assert status == 404 and body["error"] == "unknown_entity"
+        assert rooms.calls == []
+
+    async def test_real_client_dead_device_sends_nothing(self, shortcuts, ha_voice_ha_client, monkeypatch):
+        """End to end over FakeHAServer: GET /api/states/<id> for each, no POST."""
+        from orchestrator.metrics import HA_TARGET_CHECK
+
+        client, fake = await ha_voice_ha_client(
+            [
+                {"entity_id": "light.kitchen", "state": "off", "attributes": {"friendly_name": "Kitchen"}},
+                {"entity_id": "light.bedroom", "state": "unavailable", "attributes": {"friendly_name": "Bedroom"}},
+            ]
+        )
+        monkeypatch.setattr("orchestrator.shared.ha_client", client)
+        before = HA_TARGET_CHECK.labels(path="light", result="unavailable")._value.get()
+        fake.paths.clear()
+
+        status, body = await light_shortcuts.run("lights_off")
+
+        assert status == 409 and body["error"] == "offline"
+        assert fake.service_calls == []
+        assert sorted(fake.paths) == ["GET /api/states/light.bedroom", "GET /api/states/light.kitchen"]
+        assert HA_TARGET_CHECK.labels(path="light", result="unavailable")._value.get() == before + 1
+
+    async def test_real_client_live_devices_run(self, rooms, ha_voice_ha_client, monkeypatch):
+        client, fake = await ha_voice_ha_client(
+            [
+                {"entity_id": "light.kitchen", "state": "on", "attributes": {"friendly_name": "Kitchen"}},
+                {"entity_id": "light.bedroom", "state": "off", "attributes": {"friendly_name": "Bedroom"}},
+            ]
+        )
+        monkeypatch.setattr("orchestrator.shared.ha_client", client)
+        status, _ = await light_shortcuts.run("lights_off")
+        assert status == 200
+        assert [d["entity_id"] for _, d in fake.service_calls] == ["light.kitchen"]  # ROOMS' lights_off
+        status, body = await light_shortcuts.set_room("bedroom", None, 30)
+        assert status == 200 and body["brightness"] == 30
+
+    async def test_real_client_unreadable_state_runs_anyway(self, rooms, ha_voice_ha_client, monkeypatch):
+        client, fake = await ha_voice_ha_client(
+            [{"entity_id": "light.kitchen", "state": "unavailable", "attributes": {"friendly_name": "Kitchen"}}]
+        )
+
+        async def unknowable(entity_id):
+            return None
+
+        monkeypatch.setattr(client, "live_state", unknowable)
+        monkeypatch.setattr("orchestrator.shared.ha_client", client)
+        status, _ = await light_shortcuts.set_room("kitchen", False, None)
+        assert status == 200 and len(fake.service_calls) == 1
 
 
 # ===========================================================================

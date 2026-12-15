@@ -198,7 +198,7 @@ export function SaveBar({
   onDiscard: () => void;
 }) {
   return (
-    <div className="flex items-center gap-3 pt-2 border-t border-line-subtle">
+    <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-line-subtle">
       <Button
         type="button"
         variant="primary"
@@ -219,8 +219,16 @@ export function SaveBar({
       {dirty && !saving && !statusMsg && (
         <span className="text-xs text-warning">Unsaved changes</span>
       )}
-      {statusMsg && !error && <span className="text-xs text-success">{statusMsg}</span>}
-      {error && <span className="text-xs text-danger">{error}</span>}
+      {/* Always rendered: screen readers announce a live region's changes, not
+          one that appears with its text already in it. */}
+      <span role="status" className="text-xs text-success">
+        {statusMsg && !error ? statusMsg : ''}
+      </span>
+      {error && (
+        <span role="alert" className="basis-full text-xs text-danger [overflow-wrap:anywhere]">
+          {error}
+        </span>
+      )}
     </div>
   );
 }

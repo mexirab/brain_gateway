@@ -27,7 +27,7 @@ from orchestrator.ha_guard import (
     ha_device_setting,
     ha_tool_denied,
 )
-from orchestrator.ha_integration import DEAD_STATES, count_target_check, unavailable_refusal
+from orchestrator.ha_integration import DEAD_STATES, unavailable_refusal
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
 from orchestrator.metrics import (
     CALCULATE_TOTAL,
@@ -216,9 +216,8 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
 
     # HA answers 200 to a call on an unavailable entity and does nothing, so
     # the model would report it done. Unknowable (None) → call as before.
-    state = await ha_client.live_state(entity_id)
-    count_target_check("tool", state)
-    if state in DEAD_STATES:
+    state = await ha_client.dead_target(entity_id, "tool")
+    if state:
         logger.warning(f"[HA] {domain}.{service} not sent: {entity_id} is {state} in HA")
         return _dead_target_reply(entity_id, state)
 
@@ -242,12 +241,14 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
 # nothing: it retried the same made-up radio station id three times
 # (2026-12-13). The HA log's cause, per service: play_media → the media id
 # didn't resolve ("Radio station is no longer available"); media_play →
-# pychromecast "no session is active" (nothing loaded to resume).
+# pychromecast "no session is active" (nothing loaded to resume). Since media
+# presets, ha_guard only lets a saved preset (or Jess's own audio) through, so
+# a play_media 500 means that preset's station or file has gone.
 _MEDIA_500_HINTS = {
     "play_media": (
-        "Failed: Home Assistant couldn't start that media on {name} (HA error 500). Usually the "
-        "media_content_id doesn't exist, e.g. a radio station or file id that was guessed. Nothing is "
-        "playing. Don't retry the same id; tell the user it didn't work."
+        "Failed: Home Assistant couldn't start that media on {name} (HA error 500). Usually the saved "
+        "preset's radio station or file doesn't exist any more. Nothing is playing. Don't retry the same "
+        "preset; tell the user it didn't work and that the preset may need changing in Settings → Media presets."
     ),
     "media_play": (
         "Failed: {name} probably has nothing loaded to resume (HA error 500); media_play only resumes. "

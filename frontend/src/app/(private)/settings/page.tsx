@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { User, Heart, Moon, Plane, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette } from 'lucide-react';
+import { User, Heart, Moon, Plane, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette, Music } from 'lucide-react';
 import AppearancePanel from '@/components/settings/AppearancePanel';
 import IdentityPanel from '@/components/settings/IdentityPanel';
+import MediaPresetsPanel from '@/components/settings/MediaPresetsPanel';
 import SelfcarePanel from '@/components/settings/SelfcarePanel';
 import QuietHoursPanel from '@/components/settings/QuietHoursPanel';
 import RecurringRemindersPanel from '@/components/settings/RecurringRemindersPanel';
@@ -26,6 +27,7 @@ export type PanelKey =
   | 'vacation'
   | 'routines'
   | 'speakers'
+  | 'media'
   | 'voice'
   | 'recurring'
   | 'workouts'
@@ -46,6 +48,7 @@ const TABS: Tab[] = [
   { key: 'vacation', label: 'Vacation Mode', icon: Plane, description: 'Keep Jess off the house speakers' },
   { key: 'routines', label: 'Routines', icon: Sunrise, description: 'Morning + evening step-by-step flows' },
   { key: 'speakers', label: 'Speakers', icon: Volume2, description: 'Per-category speaker routing' },
+  { key: 'media', label: 'Media Presets', icon: Music, description: 'Sounds and music Jess can play' },
   { key: 'voice', label: 'Voice Style', icon: AudioLines, description: 'How Jess sounds in each situation' },
   { key: 'recurring', label: 'Recurring Reminders', icon: Repeat, description: 'Schedules + cron rules' },
   { key: 'workouts', label: 'Workouts', icon: Dumbbell, description: 'Program + gym equipment' },
@@ -69,6 +72,7 @@ export default function SettingsPage() {
     vacation: false,
     routines: false,
     speakers: false,
+    media: false,
     voice: false,
     recurring: false,
     workouts: false,
@@ -165,6 +169,7 @@ export default function SettingsPage() {
           {active === 'vacation' && <VacationPanel onChange={setVacationOn} />}
           {active === 'routines' && <RoutinesPanel registerDirty={registerDirty} />}
           {active === 'speakers' && <SpeakersPanel registerDirty={registerDirty} />}
+          {active === 'media' && <MediaPresetsPanel registerDirty={registerDirty} />}
           {active === 'voice' && <VoiceStylePanel registerDirty={registerDirty} />}
           {active === 'recurring' && <RecurringRemindersPanel registerDirty={registerDirty} />}
           {active === 'workouts' && <WorkoutsPanel registerDirty={registerDirty} />}

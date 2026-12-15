@@ -483,11 +483,11 @@ class TestFireStepHaAction:
         await _REAL_FIRE_STEP(
             self._step({"entity_id": "light.kitchen", "service": "turn_on", "data": {"brightness": 50}})
         )
-        ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {"brightness": 50})
+        ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {"brightness": 50}, check_live="routine")
 
     async def test_data_defaults_to_empty_dict(self, ha):
         await _REAL_FIRE_STEP(self._step({"entity_id": "light.kitchen", "service": "turn_on"}))
-        ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {})
+        ha.call_service.assert_awaited_once_with("light.kitchen", "turn_on", {}, check_live="routine")
 
     async def test_skipped_under_dnd(self, ha, monkeypatch):
         monkeypatch.setattr(shared, "DND_ACTIVE", True)

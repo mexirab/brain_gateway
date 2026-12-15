@@ -314,6 +314,9 @@ class Settings(BaseSettings):
     # missing categories fall back to reminder_speaker / morning_briefing_speaker
     # / focus_audio_player as appropriate.
     announcement_routes_path: str = "/app/data/announcement_routes.yaml"
+    # Sounds / music Jess may play by name (`/settings → Media presets`,
+    # media_presets.py). Read via settings in media_presets.py.
+    media_presets_path: str = "/app/data/media_presets.yaml"
 
     # -- Focus -------------------------------------------------------------------
     focus_audio_player: str = ""

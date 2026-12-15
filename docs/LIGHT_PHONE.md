@@ -97,7 +97,7 @@ Otherwise the reminder retries like any undelivered one.
 2. **Push host.** Until push works, the phone polls every 15 minutes.
    - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
    - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
-3. **Shortcuts and rooms** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring. See [Rooms](#rooms).
+3. **Shortcuts and rooms** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring. See [Rooms](#rooms). A shortcut that plays sounds or music uses `service: play_media` with `data: {preset: <name>}` (a Settings → Media presets name); any other media id is refused by `ha_guard`.
 4. **Edge.** Add `light` to `COMPOSE_PROFILES` in `.env`, then:
    ```
    docker compose --profile light up -d light-edge
@@ -278,6 +278,7 @@ rooms:
 - **`features.rooms`** is on while the file lists a room. Jess shows the Home button for shortcuts or rooms. The phone sees a change at its next registration (an app update, or every 6 hours); the Home page itself reads both lists every time it opens.
 - **Logs:** INFO `[LIGHT] Room <id>: on|off|dim`; WARNING `[LIGHT] Room <id> refused by the HA guard`, `… Home Assistant doesn't know its light`, `[LIGHT] Room <id>: <action> failed: <reason>` (the HTTP status or exception class, never HA's text). Metric `bgw_light_room_changes_total{action,result}` (`monitoring/README.md`).
 - **A refusal** answers a fixed message, never the guard's text (it names the HA entity, and this is the Funnel surface).
+- **Offline devices:** HA answers 200 to a call on an `unavailable` light and does nothing, so Jupiter reads each device's live state first, for rooms and shortcuts alike. One that's unavailable fails the whole change before anything is sent: 409 `offline` (the message names the room or shortcut label, never the entity); one gone from HA is 404 `unknown_entity`. If HA can't say, the change goes ahead. Jess 1.5.x has no text for either: it shows "Error: offline", and "Off on Jupiter." for `unknown_entity` (it reads every 404 it doesn't know as a feature that is off). WARNING `[LIGHT] Shortcut <id> not run: <n> of <m> devices dead in HA (<states>)` / `[LIGHT] Room <id>: <action> not sent, its light is <state> in HA`.
 
 ## Find my phone
 

@@ -65,6 +65,9 @@ PRESEEDED = (
     ("bgw_light_photo_uploads_total", {"result": "bad_image"}),
     ("bgw_light_photo_uploads_total", {"result": "too_large"}),
     ("bgw_light_photo_uploads_total", {"result": "expired"}),
+    # A dead device behind a Light shortcut or room: 409 offline, nothing sent.
+    ("bgw_light_shortcut_runs_total", {"result": "offline"}),
+    *(("bgw_light_room_changes_total", {"action": a, "result": "offline"}) for a in ("on", "off", "dim")),
     # LightPantryDailyLimit fires on the first daily_limit refusal after a restart.
     *(
         ("bgw_light_tool_actions_total", {"tool": "pantry", "action": a, "result": "daily_limit"})

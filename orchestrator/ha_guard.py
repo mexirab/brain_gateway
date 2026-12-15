@@ -14,8 +14,11 @@ One policy, enforced in one place:
   (``allow_device_settings=True``) may change those;
 - only allow-listed services per domain (no unlock, no cover open);
 - targeting keys stripped from ``data`` so a call can't re-aim at another entity;
-- ``media_player.play_media`` only plays local-library / radio media-source
-  ids or the orchestrator's own audio/stream URLs (other data keys dropped); ``media_player.join`` only groups
+- ``media_player.play_media`` only plays an operator-saved media preset
+  (``media_presets.py``: ``data.preset`` by name, or a preset's own id) or the
+  orchestrator's own audio/stream URLs (other data keys dropped). Any other
+  ``media-source://`` id or URL is refused before HA: the model has no way to
+  find a real one, so it would be made up. ``media_player.join`` only groups
   listed, non-denied media players.
 
 Internal callers (reminder announcements, focus audio, routines) go through
@@ -31,12 +34,15 @@ imports this module.
 from __future__ import annotations
 
 import fnmatch
+import logging
 import re
 from typing import Any, Dict, Optional, Tuple
 
 from orchestrator import ha_registry
 from orchestrator.bearer_auth import is_public_segment
 from orchestrator.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Domains listed in the home_assistant tool schema, in listing order.
 HA_LISTED_DOMAINS = ("light", "switch", "fan", "climate", "cover", "scene", "lock", "media_player")
@@ -93,12 +99,12 @@ HA_ALLOWED_SERVICES = {
 ENTITY_ID_RE = re.compile(r"[a-z_]{1,64}\.[a-z0-9_]{1,128}")
 SERVICE_RE = re.compile(r"[a-z_]{1,64}")
 _JOIN_MAX_MEMBERS = 16
-_MEDIA_SOURCES = ("media-source://media_source/", "media-source://radio_browser/")
 # play_media / join keep only these data keys: HA's play_media also takes a
 # nested `media` object (rewritten to the top level) and `extra` (Cast image
 # URLs the device fetches), either of which would bypass the URL check.
+# `preset` is ours: resolved to the preset's id here and never sent to HA.
 _MEDIA_DATA_KEYS = {
-    "play_media": {"media_content_id", "media_content_type", "announce", "enqueue"},
+    "play_media": {"media_content_id", "media_content_type", "announce", "enqueue", "preset"},
     "join": {"group_members"},
 }
 
@@ -224,22 +230,20 @@ def ha_entity_allowed(entity_id: str) -> bool:
     )
 
 
-def _allowed_media_url(media_id: str) -> bool:
-    """Local-library and radio media-source:// ids plus the
-    URLs the orchestrator itself plays: its /api/audio/ clips and the
-    configured focus streams. Anything else would turn a speaker into a
-    fetcher of an arbitrary URL (HA does the GET, on the LAN)."""
+def _allowed_jess_audio(media_id: str) -> bool:
+    """What the orchestrator itself plays: the configured focus streams
+    (exact, operator-set) and its /api/audio/ clips. Media presets are
+    checked before this (``_check_play_media``). Anything else would turn a
+    speaker into a fetcher of an arbitrary URL (HA does the GET, on the LAN),
+    or, for a media-source:// id, a made-up station or file (or tts, which
+    speaks arbitrary text past the announcement DND gate, or a camera feed)."""
     from orchestrator import shared
 
-    if any(c.isspace() for c in media_id) or ".." in media_id:
-        return False
-    if media_id.startswith("media-source://"):
-        # Local media library + radio only. Not tts (speaks arbitrary text on
-        # any speaker, past the announcement DND gate) or camera feeds.
-        return media_id.startswith(_MEDIA_SOURCES)
     streams = {getattr(shared, "FOCUS_AUDIO_LOFI_URL", ""), getattr(shared, "FOCUS_AUDIO_COFFEE_URL", "")}
     if media_id in {s for s in streams if s}:
         return True
+    if any(c.isspace() for c in media_id) or ".." in media_id or media_id.startswith("media-source://"):
+        return False
     base = (settings.orchestrator_url or "").rstrip("/")
     prefix = f"{base}/api/audio/"
     # One clip filename, the same rule the tokenless /api/audio/ route gets:
@@ -254,18 +258,74 @@ def _allowed_media_url(media_id: str) -> bool:
     return not is_stream_name(media_id[len(prefix) :])
 
 
+def _check_play_media(data: Dict[str, Any]) -> Optional[str]:
+    """Resolve ``data.preset`` (or a preset name sent as the media id) to the
+    saved preset's id and type; otherwise allow only a preset's own id or
+    Jess's own audio. Mutates ``data``; ``preset`` never reaches HA."""
+    from orchestrator import media_presets
+    from orchestrator.metrics import HA_PLAY_MEDIA_TOTAL
+
+    presets = media_presets.load_presets()
+
+    def count(result: str, preset: Optional[media_presets.MediaPreset] = None) -> None:
+        HA_PLAY_MEDIA_TOTAL.labels(result=result).inc()
+        # Position in saved order, never the name: ties an HA 500 for a station
+        # that has gone to its preset (Settings → Media presets, row index+1).
+        index = presets.index(preset) if preset is not None else "-"
+        logger.info(f"[HA] play_media: result={result} preset_index={index} presets={len(presets)}")
+
+    def refuse(asked: Any) -> str:
+        if not presets:
+            count("none_configured")
+        else:
+            count("raw_refused" if asked is None else "unknown")
+        return media_presets.no_match_refusal(asked, presets)
+
+    def play(preset: media_presets.MediaPreset) -> None:
+        data["media_content_id"] = preset.media_content_id
+        data["media_content_type"] = preset.media_content_type
+        count("preset", preset)
+
+    asked = data.pop("preset", None)
+    media_id = data.get("media_content_id")
+    if asked is not None:
+        # An id or URL in the preset slot is a made-up id, not a name: never
+        # match it by its words ("https://x/rain.mp3" is not "Rain").
+        if not (isinstance(asked, str) and media_presets.looks_like_name(asked)):
+            return refuse(None)
+        preset = media_presets.find_preset(asked, presets)
+        if preset is None:
+            return refuse(asked)
+        play(preset)
+        return None
+    if not isinstance(media_id, str) or not media_id:
+        count("missing")
+        return 'Failed: play_media needs data {"preset": "<name>"}. Nothing was changed.'
+    if len(media_id) > media_presets.ID_MAX:
+        return refuse(None)
+    # A preset name sent as the media id. Only text worded like a name (no
+    # "/", ".", ":", "_") gets here, so an id or path ("radio_browser/abc",
+    # "/api/audio/x.mp3") never matches a preset by its words.
+    if media_presets.looks_like_name(media_id):
+        preset = media_presets.find_preset(media_id, presets)
+        if preset is None:
+            return refuse(media_id)
+        play(preset)
+        return None
+    preset = media_presets.preset_for_id(media_id, presets)
+    if preset is not None:
+        play(preset)
+        return None
+    if _allowed_jess_audio(media_id):
+        count("jess_audio")
+        return None
+    return refuse(None)
+
+
 def _check_media_data(service: str, data: Dict[str, Any]) -> Optional[str]:
     if service == "play_media":
-        media_id = data.get("media_content_id")
-        if not isinstance(media_id, str) or not media_id or len(media_id) > 2048:
-            return "Failed: play_media needs a media_content_id. Nothing was changed."
-        if not _allowed_media_url(media_id):
-            return (
-                "Failed: play_media can only play the media library (media-source://media_source/...), "
-                "radio (media-source://radio_browser/...) or Jess's own audio, not an arbitrary URL. "
-                "Nothing was changed."
-            )
-    elif service == "join":
+        return _check_play_media(data)
+    if service == "join":
         members = data.get("group_members")
         if isinstance(members, str):
             members = [members]

@@ -6,7 +6,11 @@ one by id. Each call is still held to ``ha_guard.check_ha_call`` — the chat
 tool's policy (listed domains, deny list, no device settings, allow-listed
 services, no unlock / cover open) — so a shortcut can't do anything Jess
 couldn't do from chat. Every entity is checked (guard + known to HA) before
-the first call: a shortcut runs whole or not at all.
+the first call: a shortcut runs whole or not at all. Known to HA includes
+its live state: HA answers 200 to a call on an ``unavailable`` entity and
+does nothing, so a dead device fails the run (409 ``offline``) before any
+call, and so does a dead room light (``ha_integration.dead_target``, path
+``light``; an unreadable state goes ahead).
 
 File format::
 
@@ -45,12 +49,15 @@ import math
 import os
 import re
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import yaml
 
 from orchestrator.config import settings
 from orchestrator.metrics import HA_CALL_REFUSED, LIGHT_ROOM_CHANGES_TOTAL, LIGHT_SHORTCUT_RUNS_TOTAL
+
+if TYPE_CHECKING:
+    from orchestrator.ha_integration import HomeAssistantClient
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +73,28 @@ _NO_STATE = {"unavailable", "unknown"}
 
 _cache: Dict[str, Any] = {"key": None, "items": [], "rooms": []}
 _cache_lock = threading.Lock()
+
+
+async def _dead_states(ha_client: HomeAssistantClient, entity_ids: List[str]) -> List[str]:
+    """HA's live "unavailable" / "missing" for each dead entity, read
+    concurrently (each capped at ``LIVE_STATE_TIMEOUT_S``); live or unknowable
+    ones are left out. ``dead_target`` doesn't raise; if it ever did, that
+    entity counts as unknowable (go ahead), since run() / set_room() never raise."""
+    states = await asyncio.gather(*(ha_client.dead_target(e, "light") for e in entity_ids), return_exceptions=True)
+    return [s for s in states if isinstance(s, str) and s]
+
+
+def _offline_reply(dead: List[str], what: str) -> Tuple[int, Dict[str, Any]]:
+    """404 ``unknown_entity`` if a device is gone from HA, else 409
+    ``offline``. ``what`` is the operator's label (never the HA entity: it
+    doesn't go back over Funnel)."""
+    if "missing" in dead:
+        return 404, {"ok": False, "error": "unknown_entity", "message": "Home Assistant doesn't know that device."}
+    return 409, {
+        "ok": False,
+        "error": "offline",
+        "message": f"{what} is offline in Home Assistant right now. Nothing was changed.",
+    }
 
 
 def _entry_problem(entry: Any, seen: set) -> Optional[str]:
@@ -292,6 +321,14 @@ async def set_room(room_id: Any, on: Optional[bool], brightness: Optional[int]) 
             logger.warning("[LIGHT] Room %s: Home Assistant doesn't know its light", room_id)
             return 404, {"ok": False, "error": "unknown_entity", "message": "Home Assistant doesn't know that light."}
 
+    # HA also answers 200 for an `unavailable` light and does nothing.
+    dead = await _dead_states(ha_client, [entity_id])
+    if dead:
+        status, body = _offline_reply(dead, f"{room['label']!r}")
+        LIGHT_ROOM_CHANGES_TOTAL.labels(action=action, result=body["error"]).inc()
+        logger.warning("[LIGHT] Room %s: %s not sent, its light is %s in HA", room_id, action, dead[0])
+        return status, body
+
     try:
         result = await ha_client.call_service(entity_id, service, data)
         ok, reason = bool(result.success), result.reason
@@ -348,6 +385,21 @@ async def run(shortcut_id: str) -> Tuple[int, Dict[str, Any]]:
             LIGHT_SHORTCUT_RUNS_TOTAL.labels(result="unknown_entity").inc()
             logger.warning("[LIGHT] Shortcut %s: %d unknown entities", shortcut_id, missing)
             return 404, {"ok": False, "error": "unknown_entity", "message": "Home Assistant doesn't know that device."}
+
+    # HA also answers 200 for an `unavailable` entity and does nothing: read
+    # every one's live state before the first call (whole or nothing).
+    dead = await _dead_states(ha_client, [e for e, _ in calls])
+    if dead:
+        status, body = _offline_reply(dead, f"A device in {shortcut['label']!r}" if len(calls) > 1 else "That device")
+        LIGHT_SHORTCUT_RUNS_TOTAL.labels(result=body["error"]).inc()
+        logger.warning(
+            "[LIGHT] Shortcut %s not run: %d of %d devices dead in HA (%s)",
+            shortcut_id,
+            len(dead),
+            len(calls),
+            ",".join(sorted(set(dead))),
+        )
+        return status, body
 
     failed = 0
     reason = ""
