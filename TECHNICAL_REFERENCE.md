@@ -210,6 +210,18 @@ Movement entries with `detail` `health:steps` / `health:stand` come from phone-s
 
 **`/health` `calendar` block** (authenticated): `{configured, caldav: {configured, last}, google: {configured, last}, phone_sync: {expected, source, last, age_minutes, event_count}, poll_interval_min, morning_briefing}` where `last` = `{result, at}` of the most recent read (`ok|error|timeout|stale|corrupt`) or `null`.
 
+### After 5 scout (dashboard card)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/event-scout` | The scout's current picks + "playing this week" (`AfterFiveCard`; also on the kiosk allow-list) |
+| POST | `/api/event-scout/picks/{pick_id}/keep` | Put one pick on the real calendar, drop the suggestion (same code as the `event_scout` tool's keep) |
+| POST | `/api/event-scout/picks/{pick_id}/skip` | Delete one pick for good |
+
+**`GET /api/event-scout`** (bearer) → `{ok: true, enabled, calendar_ready, calendar_name, schedule, problem: "" | "no_calendar" | "calendar_error", picks: [{id, title, start, end, when, venue, price, url}], playing: [{title, venue, first, last, url}]}`. Always 200 (a calendar problem is `problem`). `calendar_name` = `EVENT_SCOUT_CALENDAR`; `schedule` = "Sunday at 5 pm" from `EVENT_SCOUT_DAY` / `EVENT_SCOUT_TIME`. Scout off → `{ok: true, enabled: false, …}` with empty values and no calendar call. Each read counts `bgw_event_scout_dashboard_reads_total{result}`; its failure WARNING is change-only (one per outage, INFO on recovery). `picks` = events on the scout calendar in the next 14 days whose UID and file name start `scout-`, not marked kept / skipped, soonest first; `id` = the 24-hex part of the UID; `when` = "Wed Dec 16, 7 pm" (local); `price` = the "Price: …" line the scout wrote into the description; `url` passed `clean_url`. `playing` = the last digest's shows (`app_state` `event_scout_last_digest`, its `items`), empty once that week is over. Event text comes from public web pages: render as text, links only after an http(s) check.
+
+**`POST /api/event-scout/picks/{pick_id}/{keep|skip}`** (bearer) → `{ok, message}`, plus `error` when not ok. `pick_id` must fullmatch `[0-9a-f]{24}` and is looked up among the current picks (never a client-supplied href), under the same lock as the chat tool's keep / skip, so two actions on one pick can't both run (the second gets `gone`). Status: 200; 400 `bad_request`; 404 `gone` (or `feature_off` with the scout off); 409 `no_calendar`; 503 `calendar_error`; 502 `failed` (`message` says why). Every outcome is counted in `bgw_event_scout_actions_total{action,result,via="dashboard"}` (the chat tool counts `via="chat"`). Logic: `event_scout.dashboard_state` / `act_on_pick` / `keep_pick` / `skip_pick`.
+
 ### Progress Tracking
 
 | Method | Path | Purpose |

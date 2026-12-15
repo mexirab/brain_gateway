@@ -4,6 +4,24 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — After 5 scout: a dashboard card with Keep / Skip (2026-12-15)
+
+Branch `feat/after5-dashboard-card`. No owner steps: the card appears on its own while the scout is on.
+
+### Why
+The weekly digest reached the dashboard only as a long inbox card with plain-text links and no buttons; picks could be kept or skipped only on the phone or by telling Jess.
+
+### Added
+- **`AfterFiveCard`** on `/dashboard` (after the Calendar card): the week's picks (day/time, title, venue · price, hostname link) with Keep / Skip, and "Playing this week". Hidden while the scout is off.
+- **`GET /api/event-scout`**, **`POST /api/event-scout/picks/{pick_id}/{keep|skip}`** (`orchestrator/routes_event_scout.py`).
+- `/api/event-scout` on the kiosk GET allow-list (read-only on the closet screen).
+
+### Changed
+- **`event_scout.py`**: keep / skip moved into shared `keep_pick` / `skip_pick` (the chat tool and the routes run the same code) under one lock, so two actions on one pick can't both run; `dashboard_state`, `act_on_pick`, `pick_payload`, `schedule_label`; the saved digest also keeps the "playing this week" shows structured (`items`); event text loses bidi direction overrides.
+- **Metrics:** `bgw_event_scout_actions_total` gains `via` (`chat` | `dashboard`) and result `gone`; new `bgw_event_scout_dashboard_reads_total{result}`; the card's read-failure log is change-only. Grafana: the After 5 actions panel splits by `via`, plus a failed-reads panel.
+
+---
+
 ## [Unreleased] — Media presets: sounds and music Jess can play by name (2026-12-14)
 
 **Owner step after merge:** add presets in Dashboard → Settings → Media Presets (e.g. "Rain", "Meditation"). Until then Jess says there is nothing set up to play. A radio preset needs Home Assistant's Radio Browser integration; its id is `media-source://radio_browser/` plus the station's `stationuuid` from radio-browser.info.

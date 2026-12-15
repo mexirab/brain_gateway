@@ -46,6 +46,7 @@ from orchestrator.routes_calendar import router as calendar_router
 from orchestrator.routes_chat import router as chat_router
 from orchestrator.routes_coder import router as coder_router
 from orchestrator.routes_documents import router as documents_router
+from orchestrator.routes_event_scout import router as event_scout_router
 from orchestrator.routes_inbox import router as inbox_router
 from orchestrator.routes_meals import router as meals_router
 from orchestrator.routes_media import router as media_router
@@ -119,6 +120,7 @@ router.include_router(calendar_router)
 router.include_router(chat_router)
 router.include_router(coder_router)
 router.include_router(documents_router)
+router.include_router(event_scout_router)
 router.include_router(inbox_router)
 router.include_router(media_router)
 router.include_router(music_router)
