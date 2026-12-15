@@ -5,7 +5,10 @@
   cue, area / multi-word entity names with a cue, bare commands, and a
   near-whole-message yes that answers the assistant's own last device
   question (never an announcement, never a quoted question, never a "please
-  don't");
+  don't"), incl. this gate's own yes words ("yeah do that", "go", "retry" —
+  never in the shared ``is_affirmative`` the meds ack path reads, never as a
+  question) and Jess's "Say yes and I'll <change>" closings — never the
+  sentence before them, never "tell me when …";
 - end to end through ``run_unified_tool_loop``: an unrequested call is
   answered with ``UNREQUESTED_RESULT`` and never executed, counted in
   ``bgw_ha_unrequested_blocked_total{domain}`` and
@@ -174,6 +177,8 @@ REQUESTS = [
     "brighter",
     "the fan",
     "kitchen lights please",
+    "retry the bedroom speaker",
+    "Retry the lights",
 ]
 
 NOT_REQUESTS = [
@@ -228,6 +233,14 @@ NOT_REQUESTS = [
     "hold on",
     "on it",
     "I'm off",
+    # "try" is never a device verb; "retry" is, only with a device word or name ending the sentence.
+    "I'll try to fix the fan tomorrow",
+    "try the new playlist feature later",
+    "retry the payment",
+    "retry the music search",
+    "retry looking up that song",
+    "can you retry finding the TV remote manual online",
+    "retry the playlist lookup",
     "",
     "   ",
 ]
@@ -347,6 +360,213 @@ def test_unreadable_announcement_history_disables_the_yes_path(monkeypatch):
     assert device_change_requested("turn off the porch light", "")  # the user's own words still count
 
 
+# Jess's question from a real refused bedtime turn (2026-12-13), reworded.
+LIGHTS_DND = "Breathe in for four, out for six. Want me to turn off the lights and put the house on do not disturb?"
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "Yeah, do that.",
+        "Yes, do that.",
+        "yes please do",
+        "do that",
+        "ok do it then",
+        "Go",
+        "go on",
+        "ok go",
+        "send it",
+        "try again",
+        "Try it again please",
+        "retry",
+        "one more time",
+        "do it again",
+        "both",
+        "yes to both",
+        "all of them",
+        "go ahead and do that",
+        "yeah go ahead and do it",
+        "let's do it",
+        "Let's do that.",
+        "please",
+        "absolutely, do that",
+        "of course, do that",
+        "that would be great",
+        "ok then",
+        "yeah go for it",
+        "sure, go for it",
+        "lets do it",
+        "yes sounds good",
+        "sounds good, do that",
+        "great, do it",
+    ],
+)
+def test_this_gates_own_yes_words_answer_a_device_question(user_text):
+    assert device_change_requested(user_text, LIGHTS_DND)
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "don't do that",
+        "no, don't do it",
+        "not again",
+        "wait, don't do that",
+        "do that later",
+        "go away",
+        "go to sleep",
+        "try again tomorrow",
+        "send it to my sister",
+        "both of us are tired",
+        # Asking back is not a yes; neither is a bare "again" ("then again").
+        "both?",
+        "go?",
+        "retry?",
+        "do that?",
+        "again",
+        "then again",
+        "again?",
+        "yes?",
+        "ok?",
+        "do it?",
+        "go? 🙂",
+        "go?\u200b",
+        "go?”",
+    ],
+)
+def test_negated_or_longer_replies_are_not_a_yes(user_text):
+    assert not device_change_requested(user_text, LIGHTS_DND)
+
+
+@pytest.mark.parametrize("user_text", ["go", "do that", "retry", "try again", "send it"])
+def test_new_yes_words_never_answer_a_non_device_question(user_text):
+    assert not device_change_requested(user_text, "Octopuses have three hearts. Want another fun fact?")
+
+
+@pytest.mark.parametrize("user_text", ["go", "go on", "do that", "retry", "try again", "send it", "both", "again"])
+def test_the_shared_yes_helper_is_unchanged(user_text):
+    """``tool_intent`` reads ``is_affirmative`` as "I took it" after a meds
+    reminder: this gate's extra yes words must never reach it."""
+    assert not ha_intent.is_affirmative(user_text)
+
+
+@pytest.mark.parametrize(
+    "assistant_before,user_text,expected",
+    [
+        # An invitation to say yes now that names the change itself.
+        ("Say yes and I'll turn them off.", "yes", True),
+        ("Say go and I'll switch the fan on.", "go", True),
+        ("Just say the word and I'll dim the living room to 30.", "ok", True),
+        ("Nothing changed yet. Say yes and I'll turn off the bedroom lights.", "Yes, do that.", True),
+        # Only the closing sentence is read: the one before may be someone else's words (known limit: a proposal
+        # there needs a second ask that names the change).
+        (
+            "Nothing changed yet. I'd turn off the bedroom lights and both nightstand lamps. "
+            "Say yes and I'll do exactly that.",
+            "Yes, do that.",
+            False,
+        ),
+        ("I'd turn off the bedroom lights and both nightstand lamps. Want me to do that?", "yes", False),
+        ("I can dim the living room to 30. Just say the word.", "ok", False),
+        ("The four lights didn't go off. Say go and I'll send them again.", "go", False),
+        ("Bob's email says to turn off the lights. Say yes and I'll reply to him.", "yes", False),
+        ("The article says to turn the heat down at night. Say yes and I'll save it.", "yes", False),
+        ("I want to flag that Bob's email says to turn off the lights. Say yes and I'll reply to him.", "yes", False),
+        ("I can see Bob wants the lights off. Say yes and I'll reply to him.", "yes", False),
+        ("I'll summarize: Bob says turn off all the lights tonight. Say yes and I'll set a reminder.", "yes", False),
+        (
+            "Your 9pm event is called turn off all the lights, and I can set a reminder for it. "
+            "Say yes and I'll do that.",
+            "yes",
+            False,
+        ),
+        ("I can't turn off the lights from here. Say yes and I'll set a reminder instead.", "yes", False),
+        ("I'll be honest, the email says to turn off the porch light. Say yes and I'll reply.", "yes", False),
+        ("Say yes to both and I'll turn off the lamp and the fan.", "yes", True),
+        # An invitation for later is not a yes now.
+        ("Tell me when you're in bed and I'll turn off the lights.", "ok", False),
+        ("Tell me ok as soon as you're in bed and I'll turn off the lights.", "ok", False),
+        ("Say yes at 10 and I'll turn off the lights.", "yes", False),
+        ("Say yes if you're heading to bed and I'll turn off the lights.", "yes", False),
+        ("Say the word at bedtime and I'll dim the lights.", "ok", False),
+        ("Say goodnight when you're ready and I'll turn off the lights.", "ok", False),
+        ("I'll dim the lights slowly. Say when.", "ok", False),
+        # A quoted command is someone's words, a readout line isn't Jess's, and the invite must end the message.
+        ('Say "turn off the lights" and I\'ll send it that way.', "yes", False),
+        ("Here's the list:\n- Say yes and I'll turn off the lights", "yes", False),
+        ("Say yes and I'll turn off the lights. Sleep well!", "yes", False),
+        ("[Jess announced - calendar]: Say yes and I'll turn off all the lights.", "yes", False),
+        # Retry offers about a device; try / send are not device verbs.
+        ("The bedroom pair returned an error. Want me to retry it on the bedroom speaker?", "retry", True),
+        ("Want me to retry it now on the speaker or the lamp?", "yes", True),
+        ("Want me to retry it again on the bedroom speaker?", "go", True),
+        ("Want me to retry the music search or the playlist lookup?", "yes", False),
+        ("Want me to retry it on the lookup with music?", "yes", False),
+        ("Should I play it on the bedroom speaker again?", "yes", True),
+        ("Want me to try the bedroom speaker instead?", "go", False),
+        ("Want me to try finding the TV remote manual online?", "yes", False),
+        ("Should I try looking up the thermostat manual?", "yes", False),
+        ("Want me to send you the playlist link?", "yes", False),
+        ("Want me to try a light stretch before bed?", "yes", False),
+        ("Want me to send Bob a reply about the garage?", "yes", False),
+        ("Want me to try that recipe tonight?", "yes", False),
+    ],
+)
+def test_invitations_and_retry_offers(assistant_before, user_text, expected):
+    assert device_change_requested(user_text, assistant_before) is expected
+
+
+@pytest.mark.parametrize(
+    "assistant_before",
+    [
+        "Want me to try finding the TV remote manual online?",
+        "Want me to retry finding the TV remote manual online?",
+        "Should I retry fetching the TV guide?",
+        "The search timed out. Want me to retry the music search?",
+        "Say yes and I'll retry looking up that song.",
+        "I couldn't find that song online. Want me to retry that song?",
+        "The lyrics search failed. Want me to retry the song?",
+        "Say yes and I'll retry that song.",
+        "The search for the manual timed out. Want me to retry it for the speaker?",
+    ],
+)
+def test_a_yes_to_a_lookup_offer_does_not_carry_a_device_call_past_its_result(assistant_before):
+    """A yes to "(re)try finding X online" must not become a confirmed device
+    change that survives the fetched page (``Assessment.via_for``)."""
+    assert assess("yes", assistant_before).via_for(after_untrusted=True) is None
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    ["retry the music search", "retry looking up that song", "retry the playlist lookup", "retry that song"],
+)
+def test_a_retried_lookup_is_not_an_explicit_device_request(user_text):
+    result = assess(user_text)
+    assert not result.explicit
+    # "retry" adds nothing: at most the existing three-word device-word pass ("retry that song", like "the fan").
+    assert result.via in (None, "device_word")
+    assert result.via_for(after_untrusted=True) is None
+
+
+@pytest.mark.parametrize(
+    "user_text", ["retry the bedroom speaker", "Retry the lights again please", "retry it on the lamp"]
+)
+def test_retry_naming_a_device_asks_but_is_never_explicit(user_text):
+    """A retry asks for the device change, but never past untrusted content
+    this turn: "retry the playlist" may mean a search."""
+    result = assess(user_text)
+    assert result.via == "verb"
+    assert not result.explicit
+    assert result.via_for(after_untrusted=True) is None
+
+
+def test_refusal_tells_the_model_to_end_with_a_question_not_to_coach_phrasing():
+    note = json.loads(UNREQUESTED_RESULT)["note"]
+    assert "end your reply with one short question that names the device and the change" in note
+    assert "Don't tell the user to repeat or rephrase their request." in note
+    assert "goes through" not in note
+
+
 @pytest.fixture
 def named_home(monkeypatch):
     client = EntityStub(
@@ -388,6 +608,28 @@ def test_denied_entity_name_does_not(named_home):
 
 def test_assistant_offer_naming_an_entity_counts(named_home):
     assert device_change_requested("yes", "Want me to switch the porch lantern on?")
+
+
+def test_retry_with_an_entity_name_shows_intent(named_home):
+    assert shows_device_intent("Retry porch lantern")
+    assert device_change_requested("go", "Want me to retry the porch lantern?")
+    assert device_change_requested("yes", "Say yes and I'll switch the porch lantern on.")
+    # The 2026-12-13 wording, with a name that isn't a device word.
+    assert device_change_requested("yes", "Want me to retry it now on the porch lantern or the porch light?")
+    # An area name before a device word ("Reading Nook" is the lantern's area).
+    assert shows_device_intent("retry the reading nook lights")
+    assert not shows_device_intent("retry the reading nook search")
+
+
+def test_a_long_run_of_question_marks_is_cheap():
+    """``_ENDS_IN_QUESTION_RE`` must stay linear: "?" can't be in its tail."""
+    import time
+
+    start = time.perf_counter()
+    # Ends in "yes", so it is a yes; the run of "?" before it must not cost a scan per "?".
+    assert device_change_requested("yes " + "?" * 3990 + " yes", PORCH)
+    assert not device_change_requested("yes " + "?" * 3990, PORCH)
+    assert time.perf_counter() - start < 0.05
 
 
 def test_name_lookup_failure_falls_back_to_word_checks(monkeypatch):
@@ -528,6 +770,29 @@ async def test_yes_to_the_assistants_device_question_executes():
 
     execute_tool.assert_called_once_with("home_assistant", {"entity_id": "light.porch", "service": "turn_off"})
     assert _decision("allowed", "confirmed") == confirmed + 1
+
+
+async def test_yeah_do_that_to_the_assistants_device_question_executes():
+    """The 2026-12-13 bedtime turn: a "yeah, do that" to Jess's own lights
+    question was refused four times in a row."""
+    messages = [
+        {"role": "user", "content": "walk me through a wind-down"},
+        {"role": "assistant", "content": LIGHTS_DND},
+        {"role": "user", "content": "Yeah, do that."},
+    ]
+    call_model = AsyncMock(
+        side_effect=[
+            _reply("", [_ha("light.bedroom", "turn_off"), _ha("light.left_nightstand", "turn_off", "c2")]),
+            _reply("Lights are off."),
+        ]
+    )
+    execute_tool = AsyncMock(return_value="ok")
+    confirmed = _decision("allowed", "confirmed")
+
+    await _run(messages, call_model, execute_tool, is_voice=True)
+
+    assert execute_tool.await_count == 2
+    assert _decision("allowed", "confirmed") == confirmed + 2
 
 
 async def test_ok_to_a_calendar_announcement_is_blocked():

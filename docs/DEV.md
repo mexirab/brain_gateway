@@ -76,7 +76,7 @@ docker logs brain-orchestrator --tail 50 -f
 # Run the test suite (tests live in orchestrator/tests/; throwaway container from the orchestrator image;
 # /tmp on tmpfs because the suite fsyncs heavily (SQLite, atomic writes) — ~4x slower on Jupiter's busy NVMe without it,
 # ~2 min with it; the data/ mount is needed by test_palace_system_wing.py, which reads data/palace.yaml)
-docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -w /app gateway_nerves-orchestrator \
+docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -v "$PWD/data:/app/data:ro" -w /app gateway_nerves-orchestrator \
   sh -c "pip install -q pytest pytest-asyncio respx && python -m pytest -o asyncio_mode=auto -p no:cacheprovider orchestrator/tests -q"
 # The image carries the deployed requirements.txt: a branch that adds a package (e.g. anthropic + httpx2/httpcore2,
 # 2026-11-24) must add its pinned lines to that pip install until it deploys, or collection fails on the import.

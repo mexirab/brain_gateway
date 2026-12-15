@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -35,10 +36,51 @@ from orchestrator.ha_guard import (
 )
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
 from orchestrator.log_config import exc_where
-from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED
+from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED, HA_TARGET_CHECK
 from orchestrator.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
+
+# HA answers 200 to a service call on an `unavailable` entity and does nothing
+# (it only logs "Referenced entities ... are missing or not currently
+# available"), so a reply built on that 200 claims something that never
+# happened: "Done! Playing on Bedroom speaker." from a speaker that had been
+# offline for days (2026-12-13). "missing" = the entity is gone from HA (404)
+# since the cache was filled. Steerable calls (chat tool, NLP/fast path) check
+# the live state first and refuse these.
+DEAD_STATES = frozenset({"unavailable", "missing"})
+# ExecutionResult.reason of the NLP path's refusal, per dead state.
+DEAD_TARGET_REASON = {state: f"target {state}" for state in DEAD_STATES}
+LIVE_STATE_TIMEOUT_S = 3  # a slow HA can't stall a voice turn on the check
+
+# A preposition inside a "play …" target: "<content> on/in/through <device>".
+_CONTENT_BEFORE_DEVICE_RE = re.compile(r"\b(?:on|in|through|to|at|from|via|for|with)\b")
+
+
+def count_target_check(path: str, state: Optional[str]) -> None:
+    """Count one live state check (``bgw_ha_target_check_total``)."""
+    result = state if state in DEAD_STATES else ("unknown" if state is None else "live")
+    HA_TARGET_CHECK.labels(path=path, result=result).inc()
+
+
+def _live_last(entities: List["Entity"]) -> List["Entity"]:
+    """Cached-dead entities first (stable otherwise): built into a name map,
+    the live one of two same-named entities wins."""
+    return sorted(entities, key=lambda e: e.state not in DEAD_STATES)
+
+
+def unavailable_refusal(name: str, state: str) -> str:
+    """The "Failed: … Nothing was changed." text for a dead target. ``name`` is
+    shown to the user/model, never logged."""
+    if state == "missing":
+        return (
+            f"Failed: Home Assistant doesn't know {name} right now (removed, renamed, or HA is still "
+            "starting). Nothing was changed."
+        )
+    return (
+        f"Failed: {name} is unavailable in Home Assistant right now (offline, unplugged or off the network), "
+        "so it can't do anything. Nothing was changed."
+    )
 
 
 def _failure_reason(exc: BaseException) -> str:
@@ -163,9 +205,11 @@ class ExecutionResult:
     def reason(self) -> str:
         """Why a call failed, safe to log: the HTTP status, exception class or
         validation failure ``call_service`` put in ``details["error"]``. Log this,
-        never ``message``, which can carry HA's error body. Only ``call_service``
-        failures set it: a success, or a failure from the NLP path
-        (``execute_command``), reads "unknown"."""
+        never ``message``, which can carry HA's error body. ``call_service``
+        failures set it, and so do the NLP path's dead-target refusal
+        ("target unavailable" / "target missing") and its failed POST; a
+        success, or any other failure from the NLP path (``execute_command``:
+        no match, guard refusal, compound command), reads "unknown"."""
         return str((self.details or {}).get("error") or "unknown")
 
 
@@ -322,8 +366,8 @@ class HomeAssistantClient:
         self._entities_by_domain.clear()
         self._name_to_entity.clear()
 
-        for state_data in states:
-            entity = Entity.from_ha_state(state_data)
+        entities = [Entity.from_ha_state(state_data) for state_data in states]
+        for entity in entities:
             self._entities[entity.entity_id] = entity
 
             # Group by domain
@@ -331,7 +375,9 @@ class HomeAssistantClient:
                 self._entities_by_domain[entity.domain] = []
             self._entities_by_domain[entity.domain].append(entity)
 
-            # Build name mapping for fuzzy matching
+        # Name mapping for fuzzy matching. Dead entities first, so a live one
+        # wins a name clash (a ghost left by an HA move keeps its old name).
+        for entity in _live_last(entities):
             # Use multiple variations for better matching
             name_lower = entity.friendly_name.lower()
             self._name_to_entity[name_lower] = entity.entity_id
@@ -399,15 +445,14 @@ class HomeAssistantClient:
         """
         target_lower = target_text.lower().strip()
 
-        # Build candidate list based on preferred domain
+        # Build candidate list based on preferred domain. Live entities last, so
+        # on a name clash (a ghost and its replacement) the live one is kept.
         if preferred_domain and preferred_domain in self._entities_by_domain:
-            candidates = {e.friendly_name.lower(): e.entity_id for e in self._entities_by_domain[preferred_domain]}
+            pool = self._entities_by_domain[preferred_domain]
         else:
             # Search controllable domains
-            candidates = {}
-            for domain in self.CONTROLLABLE_DOMAINS:
-                for entity in self._entities_by_domain.get(domain, []):
-                    candidates[entity.friendly_name.lower()] = entity.entity_id
+            pool = [e for d in self.CONTROLLABLE_DOMAINS for e in self._entities_by_domain.get(d, [])]
+        candidates = {e.friendly_name.lower(): e.entity_id for e in _live_last(pool)}
 
         if not candidates:
             return None
@@ -484,6 +529,15 @@ class HomeAssistantClient:
                 # Extract target and optional value
                 target = groups[0] if groups else ""
                 value = None
+
+                # "play meditation music on the bedroom speaker" / "play jazz in
+                # the bedroom": a request for content. media_play only resumes
+                # what the speaker already has, so this path can't do it; leave
+                # it to the model. ("play music on the X" is still a resume: the
+                # pattern eats "music on the".) Only media_play starts with
+                # play/resume, so this is "no fast-path match".
+                if action == "media_play" and _CONTENT_BEFORE_DEVICE_RE.search(target):
+                    return None
 
                 if len(groups) > 1 and groups[1]:
                     # For color commands, value is the color name
@@ -702,6 +756,18 @@ class HomeAssistantClient:
             )
         service_data = {"entity_id": entity.entity_id, **service_data}
 
+        state = await self.live_state(entity.entity_id)
+        count_target_check("nlp", state)
+        if state in DEAD_STATES:
+            logger.warning(f"[HA] Legacy command not sent: {domain}.{service}: {entity.entity_id} is {state} in HA")
+            return ExecutionResult(
+                success=False,
+                action=cmd.action,
+                entity_id=entity.entity_id,
+                message=unavailable_refusal(entity.friendly_name, state),
+                details={"error": DEAD_TARGET_REASON[state]},
+            )
+
         # Make the API call
         try:
             url = f"{self.url}/api/services/{domain}/{service}"
@@ -731,6 +797,7 @@ class HomeAssistantClient:
                 action=cmd.action,
                 entity_id=entity.entity_id,
                 message=f"Failed to execute: {_failure_reason(e)}",
+                details={"error": _failure_reason(e)},
             )
 
     def _get_service_for_action(self, action: str, domain: str) -> Optional[str]:
@@ -868,7 +935,7 @@ class HomeAssistantClient:
                 action=f"{domain}.{service}",
                 entity_id=entity_id,
                 message=f"HA API error: {e.response.status_code} - {redact_secrets(e.response.text[:100])}",
-                details={"error": _failure_reason(e)},
+                details={"error": _failure_reason(e), "status": e.response.status_code},
             )
         except Exception as e:
             return ExecutionResult(
@@ -878,6 +945,48 @@ class HomeAssistantClient:
                 message=f"Failed: {_failure_reason(e)}",
                 details={"error": _failure_reason(e)},
             )
+
+    async def live_state(self, entity_id: str) -> Optional[str]:
+        """The entity's state in HA right now: its state string, "missing" on a
+        404, None when it can't be known (HA slow, down or answering oddly).
+
+        None means "don't know": callers go ahead with the call, as they did
+        before this check existed, so a flaky state API never blocks a command.
+        Why it was unknowable goes to DEBUG (class / status only); callers log
+        the dead-target outcome. ``LIVE_STATE_TIMEOUT_S`` caps the whole read
+        (httpx's own timeout is per phase).
+        """
+        # Same format check as call_service: today's callers ran the guard
+        # first, but this is a public method.
+        if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
+            return None
+        try:
+            resp = await asyncio.wait_for(
+                self._client().get(
+                    f"{self.url}/api/states/{quote(entity_id, safe='')}",
+                    headers=self._headers,
+                    timeout=LIVE_STATE_TIMEOUT_S,
+                ),
+                timeout=LIVE_STATE_TIMEOUT_S,
+            )
+        except Exception as e:  # noqa: BLE001 - unknowable, never fatal
+            logger.debug("[HA] Live state read failed (%s); calling anyway", type(e).__name__)
+            return None
+        if resp.status_code == 404:
+            return "missing"
+        if resp.status_code != 200:
+            logger.debug("[HA] Live state read got HTTP %s; calling anyway", resp.status_code)
+            return None
+        try:
+            data = resp.json()
+        except ValueError:
+            logger.debug("[HA] Live state read got a non-JSON body; calling anyway")
+            return None
+        state = data.get("state") if isinstance(data, dict) else None
+        if not isinstance(state, str):
+            logger.debug("[HA] Live state read had no state string; calling anyway")
+            return None
+        return state
 
     async def get_entity_state(self, entity_id: str) -> Optional[Dict[str, Any]]:
         """Get current state of a specific entity."""

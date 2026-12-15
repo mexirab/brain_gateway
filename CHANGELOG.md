@@ -26,6 +26,48 @@ Nothing required: with no presets saved, play requests get an honest "nothing to
 
 ---
 
+## [Unreleased] — Jess hears "yeah, do that" for device changes (2026-12-14)
+
+### Why
+On 2026-12-13 Jess asked "Want me to turn off the lights?" and the did-the-user-ask gate (`ha_intent`) refused "Yeah, do that.", then "Yes, do that." and "Go" to her follow-ups, four turns in a row; a "retry" naming a speaker was refused too. Its yes list had "do it" but not "do that", the model's "Say yes and I'll do exactly that." wasn't read as a question, and the model then told the user to repeat the full command. Prometheus showed `allowed{via="confirmed"}` at 0 for 30 days.
+
+### Changed
+- **`orchestrator/ha_intent.py`**:
+  - A gate-only yes list `_HA_YES_RE` ("yeah do that", "go", "let's do it", "go for it", "ok then", "send it", "try again", "retry", "both", …), kept out of the shared `is_affirmative` that `tool_intent` reads as "I took my meds".
+  - No yes ending in "?" counts in this gate ("yes?", "go? 🙂").
+  - Jess's closing "Say yes and I'll <change>" counts like her question when the same sentence names the change and nothing defers it ("Tell me when you're in bed and …" does not).
+  - "retry <device word or name>" asks for the device change, but is never explicit, so it doesn't count after untrusted content; "retry the music search" never counts.
+  - The refusal note tells the model to end its reply with one question naming the device and change, and not to tell the user to rephrase.
+  - `closing_sentences` (shared with `tool_intent`) is split into `_own_sentences` + `_is_ask`, with identical behaviour.
+- **Alert `HAUnrequestedCallsBlocked`, the "HA: Unrequested calls blocked" panel, `monitoring/README.md` and `TECHNICAL_REFERENCE.md`**: explain the yes-path-miss pattern (repeated blocks, no `confirmed`, then the user rewords). Queries unchanged.
+- **Test command** (CLAUDE.md, `docs/DEV.md`, unit-test skill): also mounts `data/` at `/app/data`, which `test_event_scout.py` reads.
+
+### Upgrade
+Nothing. Metrics and labels are unchanged.
+
+### Known limits
+Only Jess's closing sentence is read: "I'd turn off the lights. Say yes and I'll do that." still needs a second ask that names the change (reading the sentence before would trust text the model repeats from an email or page).
+
+---
+
+## [Unreleased] — Home Assistant: no more "done" from an offline device (2026-12-14)
+
+### Why
+Asked for meditation music in the bedroom, Jess said it was playing twice while nothing played. HA answers 200 to a service call on an `unavailable` entity and does nothing: one target was a ghost left over from the HA move, the other a speaker that is online a few seconds a day. The chat tool and the fast path trusted that 200. A healthy speaker group answered 500 three times: the model had guessed a radio station id, and HA's bare "500 Internal Server Error" told it nothing, so it retried. The fast path also read "play meditation music on the bedroom speaker" as "resume the bedroom speaker".
+
+### Changed
+- **`ha_integration.py`**: `HomeAssistantClient.live_state` (GET `/api/states/<id>`, 3 s cap, `None` = unknowable). The NLP path (fast path + `/api/ha/command` text) checks it before calling: unavailable or 404 → not sent, `ExecutionResult.reason` "target unavailable|missing". A failed POST now carries its reason too. `parse_command` no longer reads "play <content> on/in/through/… <device>" as `media_play`. `call_service` HTTP errors carry `details["status"]`.
+- **`tool_handlers.tool_home_assistant`**: same check after the guard; a dead target gets "Failed: … unavailable …" plus up to 3 working look-alikes (ask before using one). A media_player `play_media` / `media_play` HA 500 says why (a guessed id / nothing loaded to resume) and not to retry the same id.
+- **`fast_path.py`**: an unavailable target gets a direct "X is offline in Home Assistant right now" reply (no brain round trip, no Helios wake; `bgw_fast_path_total{action="offline"}`); a 404 still falls through. Fall-through lines log `reason=`. On a friendly-name clash the name match now picks the live entity (a ghost from the HA move used to win when HA listed it last).
+- **`tool_definitions.py`**: the home_assistant schema's media_player line says never to make up a media id and that `media_play` only resumes.
+- Metric `bgw_ha_target_check_total{path,result}`; Grafana panel "HA: Unknown or offline targets (/1h)" (was "HA: Unknown entity_id refusals"). No alert.
+- Docs: `TECHNICAL_REFERENCE.md` → home_assistant, `monitoring/README.md`, `docs/HA.md` → Ghost entities and log size.
+
+### Upgrade
+Nothing. Owner steps on HA (not code): delete ghost (`restored`) entities, fix or remove the speaker that is rarely online, quiet the integration that floods HA's log (`docs/HA.md` → Ghost entities and log size).
+
+---
+
 ## [Unreleased] — After 5 scout: things to do after work (2026-12-13)
 
 Default off (`EVENT_SCOUT_ENABLED`). **Owner steps after merge:** create the `After 5` calendar in Radicale, copy `data/event_scout.example.yaml` to `data/app/event_scout.yaml` on Jupiter, set `EVENT_SCOUT_ENABLED=true` and `EVENT_SCOUT_CALENDAR="After 5"`, recreate the orchestrator (`docs/EVENT_SCOUT.md` → Setup).

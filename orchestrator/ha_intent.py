@@ -27,14 +27,22 @@ text already stripped; the first ``_MAX_CHARS`` only):
   single-word entity names never count — Hue scenes are called "Relax",
   "Read", "Concentrate");
 - a bare command: "off", "back on", "stop", "pause", "next", "68 degrees";
-- a near-whole-message yes ("yes", "ok", "yes please", "go ahead") with no
-  negation, when the assistant's previous message ENDS with its own question
-  or offer about a device ("Want me to turn off the porch light?"). Quoted
+- a near-whole-message yes with no negation ("yes", "ok", "yes please", "go
+  ahead", and for this gate only also "yeah do that", "go", "let's do it",
+  "send it", "try again", "retry" — ``_HA_YES_RE``; never a message ending in
+  "?") when the assistant's previous message ENDS with its own question or
+  offer about a device ("Want me to turn off the porch light?", "Want me to
+  retry it on the bedroom speaker?"), or with an invitation to say
+  yes now that names the change itself ("Say yes and I'll turn off the
+  bedroom lights.", not "Tell me when you're in bed and I'll …" or "Say yes
+  at ten and I'll …"). Quoted
   text, bulleted / numbered / time-prefixed readout lines and the end beyond
   ``_MAX_CHARS`` are ignored, and a spoken announcement (``[Jess announced -
   …]``, or text matching recent announcement history) is never treated as
   Jess's question — calendar titles are read out verbatim and anyone can send
-  an invite.
+  an invite. The extra yes words stay out of the shared ``is_affirmative``:
+  ``tool_intent`` reads that as "I took my meds" after a reminder, where "go"
+  or "retry" must not count.
 
 How-to questions are not requests: the rest of a sentence after "how do I",
 "how to", "tips for" … is not read ("how do I turn off the lights?").
@@ -58,6 +66,19 @@ everything risky. Known limits:
   heat is too high today");
 - indirect requests are refused ("I'm cold", "it's dark in here") — the model
   asks first;
+- the yes path reads only Jess's closing sentence: "I'd turn off the bedroom
+  lights. Say yes and I'll do that." or "…Want me to do that?" needs a second
+  ask that names the change. Reading the sentence before would trust
+  whatever the model repeats there (an email's "turn off the lights");
+- "retry" counts only right before a device word or name that ends the
+  sentence ("retry the bedroom speaker", "retry it on the lamp again"), so
+  "retry the music search", "retry that song" or "retry finding the TV
+  manual" never does, and it is never ``explicit``; a "retry" with more after
+  the device ("retry the speaker and tell me a joke"), a device word after an
+  -ing word ("retry the ceiling fan", unless "ceiling fan" or the part before
+  "fan" is a Home Assistant name, as "living room" in "retry the living room
+  lights" is), or Jess's bare "Want me to retry the speaker?" (not a name)
+  needs a second ask;
 - with real streaming, words the model wrote before a blocked call ("turning
   it off…") already reached the screen;
 - the memory / RAG context in the system prompt is auto-learned text too, but
@@ -99,7 +120,8 @@ UNREQUESTED_RESULT = json.dumps(
         "executed": False,
         "reason": "the user didn't ask for a device change — ask before acting",
         "note": "Nothing was changed. Don't call home_assistant again this turn. If a device change would "
-        "help, ask first and name the device and the change, e.g. 'Want me to turn off the living room speaker?'",
+        "help, end your reply with one short question that names the device and the change, e.g. 'Want me to "
+        "turn off the living room speaker?' Don't tell the user to repeat or rephrase their request.",
     },
     ensure_ascii=False,
 )
@@ -211,6 +233,25 @@ _ACTION_VERB_RE = re.compile(
     r"raise|lower|open|kill|cut|bring|crank|bump|skip|restart|dim|brighten|mute|unmute|pause|resume|play|"
     r"activate|deactivate|toggle)\b"
 )
+# "retry" names a device change only when a device word or name ends the
+# sentence right after it: "retry bedroom pair", "retry it on the bedroom
+# speaker again", "retry it now on the bedroom pair or the speaker". Not
+# "retry the music search", "retry finding the TV manual", "retry that song":
+# a retried lookup must not count as asking for a device change that
+# survives the page it fetches. In Jess's question a bare "retry the X" needs
+# X to be a Home Assistant name; a device word needs "retry it on the X".
+_RETRY_LEAD_RE = re.compile(
+    r"\bretry\s+(?:(?P<obj>it|them)\s+)?(?:(?:now|again)\s+)?(?:(?P<place>on|in|with|to)\s+)?(?:the\s+|my\s+)?"
+)
+_RETRY_TAIL = frozenset({"again", "instead", "please", "now", "too", "then", "thanks", "thank", "you"})
+_RETRY_MAX_PHRASE_WORDS = 3
+# Words before the device word that make it something else's object.
+_RETRY_MODIFIER_STOP = frozenset(
+    {
+        *("up", "for", "about", "of", "a", "an", "some", "that", "this", "the", "my", "your"),
+        *("on", "in", "with", "to", "at", "from"),
+    }
+)
 _REQUEST_CUE_RE = re.compile(
     r"\b(?:i\s+want|i'd\s+like|i\s+would\s+like|let's|lets|how\s+about|too\s+(?:hot|cold|warm|chilly|high|low))\b"
     r"|\b(?:to|at)\s+\d{1,3}\b|\d+\s*(?:%|percent\b|degrees?\b|°)"
@@ -269,12 +310,37 @@ _AFFIRMATIVE_RE = re.compile(
     r"(?:\s+(?:yes|yeah|please|thanks|thank\s+you|do\s+it|go\s+ahead|sure|thing|ok|okay|great|perfect|"
     r"that\s+would\s+be\s+great|that\s+d\s+be\s+great))*$"
 )
+# More ways to say yes to Jess's device question, for this gate only (not
+# ``is_affirmative``: see the module docstring). "yeah, do that", "go",
+# "send it", "try again", "retry", "one more time".
+_HA_YES_RE = re.compile(
+    r"^(?:(?:yes|yeah|yep|yup|yea|ya|sure|ok|okay|k|alright|all\s+right|please|so|absolutely|definitely|"
+    r"of\s+course|go\s+ahead|go\s+for\s+it|sounds\s+good|perfect|great)\s+)*"
+    r"(?:(?:do|send)\s+(?:it|that|this|them|those|both|all\s+of\s+them)|please(?:\s+do)?|do\s+so|go(?:\s+on)?|"
+    r"go\s+for\s+it|sounds\s+good|ok|okay|alright|sure|"
+    r"go\s+ahead\s+and\s+(?:do\s+)?(?:it|that|this|them|both)|(?:let\s+s|lets)\s+do\s+(?:it|that|this|them|both)|"
+    r"(?:try|do|send)\s+(?:it\s+|that\s+|them\s+)?again|retry(?:\s+(?:it|that|them))?|one\s+more\s+time|"
+    r"(?:yes\s+)?(?:to\s+)?both(?:\s+of\s+them)?|all\s+of\s+them|that\s+would\s+be\s+great|that\s+d\s+be\s+great)"
+    r"(?:\s+(?:please|now|again|thanks|thank\s+you|then))*$"
+)
+# A reply that ends in "?" (after any emoji, quote or invisible character)
+# asks back rather than agreeing.
+_ENDS_IN_QUESTION_RE = re.compile(r"\?[^a-z0-9?]*$")  # "?" not in the tail: linear on "????…a"
 _NEGATION_RE = re.compile(
     r"\b(?:no|not|don't|dont|do\s+not|nope|nah|never|nvm|never\s+mind|cancel|stop|wait|leave\s+it|hold\s+off|later)\b"
 )
 _OFFER_RE = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|do\s+you\s+want\s+me\s+to|"
     r"if\s+you\s+want|if\s+you'd\s+like|let\s+me\s+know\s+if)\b"
+)
+# Jess inviting a yes now instead of asking: "Say yes and I'll turn them
+# off.", "Just say the word and I'll dim the lights." Counts only when the
+# sentence itself names the change (``_asks_about_device``) and the yes word
+# is followed straight by "and". Not "Tell me when you're in bed and I'll …",
+# "Say yes at ten and …" or "Say when": an ok to those means later.
+_INVITE_RE = re.compile(
+    r"^(?:just\s+|so\s+|then\s+)?(?:say|tell\s+me)\s+(?:yes|yeah|ok|okay|go|the\s+word)(?:\s+to\s+both)?\s*,?\s+and\b"
+    r"(?!.*\b(?:when|once|after|whenever|later|tonight|tomorrow|until|before)\b)"
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])[\"')\]]*\s+|\n+")
 # Bulleted, numbered or time-prefixed lines in the assistant's message are a
@@ -384,6 +450,53 @@ def _verb_governs_device(words: str, names: List[str]) -> bool:
     return False
 
 
+def _device_phrase_ends(rest: List[str], names: List[str], depth: int = 0, *, names_only: bool = False) -> bool:
+    """``rest`` is a device phrase (a name, or — unless ``names_only`` —
+    modifiers + a device word), then only ``_RETRY_TAIL`` words, or "or" /
+    "and" and another such phrase ("the bedroom pair or the bedroom
+    speaker"). Modifiers are a name ("living room" + "lights") or words that
+    are never an -ing verb or a function word ("finding the TV", "looking up
+    that song")."""
+    longest_name = max((len(n.split()) for n in names), default=0)
+    for k in range(1, min(len(rest), max(_RETRY_MAX_PHRASE_WORDS, longest_name + 1)) + 1):
+        phrase, after = rest[:k], rest[k:]
+        modifiers = phrase[:-1]
+        is_device = " ".join(phrase) in names or (
+            not names_only
+            and bool(_NOUN_RE.fullmatch(phrase[-1]))
+            and (
+                " ".join(modifiers) in names
+                or (
+                    len(phrase) <= _RETRY_MAX_PHRASE_WORDS
+                    and not any(w.endswith("ing") or w in _RETRY_MODIFIER_STOP for w in modifiers)
+                )
+            )
+        )
+        if not is_device:
+            continue
+        if all(t in _RETRY_TAIL for t in after):
+            return True
+        if depth < 2 and after[:1] in (["or"], ["and"]):
+            nxt = after[2:] if after[1:2] in (["the"], ["my"]) else after[1:]
+            if _device_phrase_ends(nxt, names, depth + 1, names_only=names_only):
+                return True
+    return False
+
+
+def _retry_names_device(words: str, names: List[str], *, assistant: bool = False) -> bool:
+    """ "retry" right before a device phrase that ends the text: "retry
+    bedroom pair", "retry it now on the bedroom pair or the bedroom speaker"
+    (``_device_phrase_ends``). In Jess's own question (``assistant``) a
+    device word counts only after "retry it/them on/in/with/to"; a bare
+    "retry the X" needs X to be a name ("Want me to retry the song?" asks
+    about a search as often as a speaker)."""
+    for m in _RETRY_LEAD_RE.finditer(words):
+        names_only = assistant and not (m.group("obj") and m.group("place"))
+        if _device_phrase_ends(words[m.end() :].split(), names, names_only=names_only):
+            return True
+    return False
+
+
 def _matched_names(words: str) -> List[str]:
     padded = f" {words} "
     return [p for p in _name_phrases() if f" {p} " in padded]
@@ -442,20 +555,25 @@ def _assess_text(text: str, *, allow_short: bool) -> Assessment:
             governed = (noun or bool(_names())) and _verb_governs_device(words, _names())
         return governed
 
+    def _asked() -> bool:
+        # An action verb on a device, or "retry <device>" — which asks, but is
+        # never ``explicit``: a retried lookup's page must not ride on it.
+        return _governed() or ((noun or bool(_names())) and _retry_names_device(words, _names()))
+
     via: Optional[str] = None
     if strong:
         via = "verb"
     elif allow_short and (any(r.match(words) for r in _SHORT_COMMAND_RES) or _NUMBER_ONLY_RE.match(lowered)):
         via = "short"
     elif noun and (
-        _governed()
+        _asked()
         or len(words.split()) <= _SHORT_NOUN_MESSAGE_WORDS
         or _NOUN_CUE_RE.search(lowered)
         or _REQUEST_CUE_RE.search(lowered)
     ):
-        via = "verb" if _governed() else "device_word"
-    elif _names() and (_governed() or _REQUEST_CUE_RE.search(lowered) or _name_has_cue(words, _names())):
-        via = "verb" if _governed() else "name"
+        via = "verb" if _asked() else "device_word"
+    elif _names() and (_asked() or _REQUEST_CUE_RE.search(lowered) or _name_has_cue(words, _names())):
+        via = "verb" if _asked() else "name"
     explicit = via is not None and _governed()
     return Assessment(via, explicit)
 
@@ -468,6 +586,18 @@ def shows_device_intent(text: str) -> bool:
 def _is_affirmative(text: str) -> bool:
     words = _words(text)
     return bool(words) and not _NEGATION_RE.search(words) and bool(_AFFIRMATIVE_RE.match(words))
+
+
+def _is_ha_yes(text: str) -> bool:
+    """A yes to Jess's device question: ``is_affirmative`` or one of this
+    gate's own yes phrases ("yeah do that", "go", "try again"), the whole
+    message, no negation (read on the word string and the lowered text, so
+    "don't" counts). Never as a question: "yes?", "both?" or "go? 🙂" asks
+    back."""
+    words = _words(text)
+    if not words or has_negation(text) or _ENDS_IN_QUESTION_RE.search(_lower(text)):
+        return False
+    return bool(_AFFIRMATIVE_RE.match(words) or _HA_YES_RE.match(words))
 
 
 # Public text helpers, shared with the write-tool gate (``tool_intent``). That
@@ -585,11 +715,10 @@ def strip_announcement_label(text: str) -> str:
     return re.sub(r"^\s*:\s*", "", text[m.end() :])
 
 
-def closing_sentences(assistant_text: str) -> List[str]:
-    """The assistant message's own sentences, lowercased, when it ENDS with
-    its own question or offer (the last item); [] otherwise. Read from the
-    end, with quoted spans, readout lines and how-to clauses removed, closing
-    pleasantries skipped; a spoken announcement is never Jess asking."""
+def _own_sentences(assistant_text: str) -> List[str]:
+    """The assistant message's own sentences, lowercased, read from the end:
+    quoted spans, readout lines and how-to clauses removed, closing
+    pleasantries skipped; [] for a spoken announcement."""
     if not assistant_text or not assistant_text.strip() or _is_announcement(assistant_text):
         return []
     text = _lower(assistant_text[-_MAX_CHARS:])
@@ -601,27 +730,48 @@ def closing_sentences(assistant_text: str) -> List[str]:
     # Skip a closing emoji or pleasantry ("…lights? Just let me know!").
     while sentences and (not re.search(r"[a-z]", sentences[-1]) or _PLEASANTRY_RE.match(sentences[-1])):
         sentences.pop()
-    if not sentences:
-        return []
-    ask = sentences[-1]
-    if not (ask.rstrip("\"')]*_ ").endswith("?") or _OFFER_RE.search(ask)):
+    return sentences
+
+
+def _is_ask(sentence: str) -> bool:
+    return sentence.rstrip("\"')]*_ ").endswith("?") or bool(_OFFER_RE.search(sentence))
+
+
+def closing_sentences(assistant_text: str) -> List[str]:
+    """The assistant message's own sentences, lowercased, when it ENDS with
+    its own question or offer (the last item); [] otherwise. Read from the
+    end, with quoted spans, readout lines and how-to clauses removed, closing
+    pleasantries skipped; a spoken announcement is never Jess asking."""
+    sentences = _own_sentences(assistant_text)
+    if not sentences or not _is_ask(sentences[-1]):
         return []
     return sentences
 
 
+def _offers_device_change(sentence: str) -> bool:
+    """A control verb ("turn it off"), an action verb governing a device
+    word or name ("resume playback", "retry the bedroom speaker"), or a
+    device word with on/off ("the lights off")."""
+    if any(r.search(sentence) for r in _VERB_RES) or _NOUN_ONOFF_RE.search(sentence):
+        return True
+    words = _words(sentence)
+    names = _matched_names(words)
+    return _verb_governs_device(words, names) or _retry_names_device(words, names, assistant=True)
+
+
 def _asks_about_device(assistant_text: str) -> bool:
     """The assistant's message ENDS with its own question or offer about a
-    device: a control verb ("want me to turn it off?"), an action verb
-    governing a device word or name ("want me to resume playback?"), or a
-    device word with on/off ("want the lights off?")."""
-    sentences = closing_sentences(assistant_text)
+    device ("want me to turn it off?", "want me to retry it on the bedroom
+    speaker?", "want the lights off?") or its own invitation to say yes now
+    that names the change ("Say yes and I'll turn them off.",
+    ``_INVITE_RE``). Only that last sentence is read: the one before may be
+    someone else's words the model repeats ("Bob's email says to turn off
+    the lights. Say yes and I'll reply.")."""
+    sentences = _own_sentences(assistant_text)
     if not sentences:
         return False
     ask = sentences[-1]
-    if any(r.search(ask) for r in _VERB_RES) or _NOUN_ONOFF_RE.search(ask):
-        return True
-    words = _words(ask)
-    return _verb_governs_device(words, _matched_names(words))
+    return (_is_ask(ask) or bool(_INVITE_RE.match(ask))) and _offers_device_change(ask)
 
 
 def assess(user_text: str, assistant_before: str = "") -> Assessment:
@@ -629,7 +779,7 @@ def assess(user_text: str, assistant_before: str = "") -> Assessment:
     latest message; ``assistant_before`` the assistant message right before
     it ("" if none) — what a bare yes is answering."""
     result = _assess_text(user_text, allow_short=True)
-    if result.via is None and _is_affirmative(user_text) and _asks_about_device(assistant_before):
+    if result.via is None and _is_ha_yes(user_text) and _asks_about_device(assistant_before):
         return Assessment("confirmed")
     return result
 

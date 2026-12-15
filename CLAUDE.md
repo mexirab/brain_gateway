@@ -73,7 +73,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 
 | Tool | Purpose |
 |------|---------|
-| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?") and `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings). `play_media` plays only a Settings → Media presets item (`media_presets.py`) or Jess's own audio. |
+| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?"), `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings), then a live state check (an offline device is never called: HA would say 200). `play_media` plays only a Settings → Media presets item (`media_presets.py`) or Jess's own audio. |
 | search_memory | Semantic search of the memory palace, optional wing/room filter. |
 | update_memory | Store a correction or new fact; replaces only clearly matching older facts. Meds/projects go through `update_data`. |
 | set_reminder / cancel_reminder | Voice/phone reminders. |
@@ -208,7 +208,7 @@ bash scripts/orchestrator_state_perms.sh [--apply]
 docker compose --profile models config
 
 # Run tests in a throwaway container, never inside brain-orchestrator (why each flag is there: the unit-test skill)
-docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -w /app gateway_nerves-orchestrator \
+docker run --rm --tmpfs /tmp:rw,exec,size=8g -v "$PWD/orchestrator:/app/orchestrator:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/data:/app/data_repo:ro" -v "$PWD/data:/app/data:ro" -w /app gateway_nerves-orchestrator \
   sh -c "pip install -q pytest pytest-asyncio respx && python -m pytest -o asyncio_mode=auto -p no:cacheprovider orchestrator/tests -q"
 
 # Run specific test file: swap orchestrator/tests for orchestrator/tests/test_progress_tracker.py

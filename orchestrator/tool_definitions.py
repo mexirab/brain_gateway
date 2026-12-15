@@ -143,8 +143,8 @@ SERVICES:
 - cover: close_cover, stop_cover (opening needs a confirmation step chat doesn't have)
 - lock: lock (unlocking needs a confirmation step chat doesn't have)
 - scene: turn_on
-- media_player: {media_presets.schema_listing()}; never make up a media id or URL. media_pause, media_stop, \
-volume_set (volume_level: 0.0-1.0)
+- media_player: {media_presets.schema_listing()}; never make up a media id or URL. media_play only resumes what is \
+already loaded. media_pause, media_stop, volume_set (volume_level: 0.0-1.0)
 
 COLORS: rgb_color as [R,G,B]. BRIGHTNESS: 0-255 (50%=128).""",
             "parameters": {

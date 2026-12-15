@@ -100,3 +100,29 @@ RTO is a few minutes, manual. For an HA-only crash (Jupiter fine),
   (`10.0.0.248:8123`), not `localhost` (they're in different network namespaces).
 - Rollback target if HA_URL ever needs reverting: the old Pi was
   `http://10.0.0.106:8123`.
+
+## Ghost entities and log size
+
+- **Ghost entities.** After a move or restore, an entity whose integration no
+  longer provides it stays in the registry as `unavailable` with
+  `"restored": true` in its attributes. Jess still lists it to the model (the
+  listing ignores state), the model can pick it, and only the live state check
+  stops the call (`TECHNICAL_REFERENCE.md` → home_assistant). Two devices with
+  the same friendly name, one of them a ghost, also confuse the fast path's
+  name match. After any move or restore, list them and remove the ones you
+  don't need (Settings → Entities → filter "Unavailable" / "Restored" →
+  Remove):
+
+  ```bash
+  curl -s -H "Authorization: Bearer $HA_TOKEN" http://127.0.0.1:8123/api/states \
+    | python3 -c 'import json,sys; [print(s["entity_id"]) for s in json.load(sys.stdin) if s["attributes"].get("restored")]'
+  ```
+
+- **Log size.** HA writes `config/home-assistant.log` (rotated to `.log.1` on
+  restart) and the container's Docker log, and neither has a cap. A broken
+  custom integration that logs a traceback every few seconds grows them by
+  ~1 GB a day. Quiet it with a `logger:` entry in `configuration.yaml` while
+  you fix it (`logs: custom_components.<name>: critical`), and give the
+  service a Docker log cap (`logging: {driver: json-file, options: {max-size:
+  "50m", max-file: "3"}}`) — that recreates the container, so HA (and the
+  Helios plug) is down for a minute or two. Backups already skip `*.log*`.

@@ -788,9 +788,9 @@ groups:
 
       # The did-the-user-ask gate (orchestrator/ha_intent.py) refused chat-model
       # home_assistant calls. Nothing changed on any device — the gate worked —
-      # but repeated blocks mean either the brain is acting unasked (after a
-      # brain swap / with voice thinking off) or the detector misses real
-      # requests. 6h window + >= 3: traffic is sparse (~3 HA calls/day), and a
+      # but repeated blocks mean the brain is acting unasked (after a brain
+      # swap / with voice thinking off), the detector misses real requests, or
+      # the user's yes to Jess's own question wasn't read (yes-path miss). 6h window + >= 3: traffic is sparse (~3 HA calls/day), and a
       # single block is normal. Quiet tier, not the self-investigator: the log
       # lines carry no user text, so it couldn't tell the two apart.
       - alert: HAUnrequestedCallsBlocked
@@ -800,7 +800,7 @@ groups:
           severity: info
         annotations:
           summary: "Jess tried device changes nobody asked for (blocked)"
-          description: "{{ $value | humanize }} home_assistant call(s) refused in 6h because the user's message showed no device intent. Nothing was changed. Check Loki for 'Blocked unrequested home_assistant call' (domain/entity only) and bgw_ha_intent_decision_total: blocked{via=none} rising after a brain change = the model acts unasked (check voice thinking); allowed{via=confirmed} rising alongside = real requests being refused, the user had to say yes (ha_intent detector miss). HA_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
+          description: "{{ $value | humanize }} home_assistant call(s) refused in 6h because the user's message showed no device intent. Nothing was changed. Check Loki for 'Blocked unrequested home_assistant call' (domain/entity only) and bgw_ha_intent_decision_total: blocked{via=none} rising after a brain change = the model acts unasked (check voice thinking); blocks then allowed{via=confirmed} = Jess asked and the user agreed (or the detector missed the first request); repeated blocks with no confirmed, then allowed{via=verb|device_word} = the user's yes wasn't read and they had to reword (yes-path miss). HA_INTENT_GATE=shadow|off in .env + `docker compose up -d --force-recreate orchestrator` relaxes the gate."
 
       # The write-tool gate (orchestrator/tool_intent.py) refused chat-model
       # writes (memory, reminders, calendar, lists, tasks, meds, pantry,

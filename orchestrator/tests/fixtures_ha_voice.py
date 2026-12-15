@@ -179,10 +179,11 @@ class FakeHAServer:
     """MockTransport handler behind a real HomeAssistantClient.
 
     GET /api/states answers ``states`` (``(entity_id, friendly_name)`` pairs or
-    raw state dicts); POST /api/services/... is recorded in ``service_calls``.
-    ``fail`` raises ConnectError, ``status`` answers that HTTP status instead
-    (with ``body`` as its text), ``delay`` holds every answer; ``calls`` counts
-    requests.
+    raw state dicts) and GET /api/states/<id> one of them (404 if absent; a
+    pair's state is "off"); POST /api/services/... is recorded in
+    ``service_calls``. ``fail`` raises ConnectError, ``status`` answers that
+    HTTP status instead (with ``body`` as its text), ``delay`` holds every
+    answer; ``calls`` counts requests, ``paths`` lists "METHOD path" of each.
     """
 
     def __init__(self, states, *, delay: float = 0.0):
@@ -192,6 +193,7 @@ class FakeHAServer:
         self.status = 200
         self.body = ""
         self.calls = 0
+        self.paths: list[str] = []
         self.service_calls: list[tuple[str, dict]] = []
 
     def _state_json(self):
@@ -202,6 +204,7 @@ class FakeHAServer:
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls += 1
+        self.paths.append(f"{request.method} {request.url.path}")
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.fail:
@@ -210,6 +213,12 @@ class FakeHAServer:
             return httpx.Response(self.status, text=self.body) if self.body else httpx.Response(self.status)
         if request.url.path == "/api/states":
             return httpx.Response(200, json=self._state_json())
+        if request.method == "GET" and request.url.path.startswith("/api/states/"):
+            wanted = request.url.path.rsplit("/", 1)[-1]
+            for state in self._state_json():
+                if state.get("entity_id") == wanted:
+                    return httpx.Response(200, json=state)
+            return httpx.Response(404)
         if request.url.path.startswith("/api/services/"):
             self.service_calls.append((request.url.path, json.loads(request.content)))
             return httpx.Response(200, json=[])
