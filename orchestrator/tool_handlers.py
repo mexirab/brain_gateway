@@ -27,7 +27,7 @@ from orchestrator.ha_guard import (
     ha_device_setting,
     ha_tool_denied,
 )
-from orchestrator.ha_integration import DEAD_STATES, count_target_check, unavailable_refusal
+from orchestrator.ha_integration import DEAD_STATES, unavailable_refusal
 from orchestrator.ha_registry import ensure_fresh as ensure_ha_registry_fresh
 from orchestrator.metrics import (
     CALCULATE_TOTAL,
@@ -216,9 +216,8 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
 
     # HA answers 200 to a call on an unavailable entity and does nothing, so
     # the model would report it done. Unknowable (None) → call as before.
-    state = await ha_client.live_state(entity_id)
-    count_target_check("tool", state)
-    if state in DEAD_STATES:
+    state = await ha_client.dead_target(entity_id, "tool")
+    if state:
         logger.warning(f"[HA] {domain}.{service} not sent: {entity_id} is {state} in HA")
         return _dead_target_reply(entity_id, state)
 

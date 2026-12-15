@@ -755,22 +755,30 @@ def build() -> dict:
             "HA: Unknown or offline targets (/1h)",
             [
                 ("sum(increase(bgw_ha_unknown_entity_total[1h])) or vector(0)", "unknown id"),
+                # > 0: all 7 paths x 4 results are pre-created, so without it
+                # 14 lines sit at 0 and hide a real blip.
                 (
-                    'sum by (path) (increase(bgw_ha_target_check_total{result=~"unavailable|missing"}[1h]))',
+                    'sum by (path) (increase(bgw_ha_target_check_total{result=~"unavailable|missing"}[1h])) > 0',
                     "offline {{path}}",
                 ),
                 (
-                    'sum by (path) (increase(bgw_ha_target_check_total{result="unknown"}[1h]))',
+                    'sum by (path) (increase(bgw_ha_target_check_total{result="unknown"}[1h])) > 0',
                     "state unreadable {{path}}",
                 ),
             ],
             unit="none",
+            span_nulls=False,
             description="unknown id: home_assistant calls refused because the entity_id doesn't exist (the "
             "model guessed; closest matches were returned). Sustained non-zero = the schema listing is over "
-            "its budget ('+N more not listed') or entities were renamed in HA. offline: chat/fast-path calls "
-            "not sent because HA reports the device unavailable or gone (HA would answer 200 and do nothing); "
-            "the WARNING '[HA] ... not sent' line names it. state unreadable: the live check couldn't read "
-            "the state and the call went ahead (fail open).",
+            "its budget ('+N more not listed') or entities were renamed in HA. offline <path>: calls not sent "
+            "because HA reports the device unavailable or gone (HA would answer 200 and do nothing). path: "
+            "tool = chat, nlp = fast path, focus = focus audio speaker, light = Light Phone shortcut or room "
+            "(counted per device), routine = a routine step's light/scene, winddown = wind-down scene, "
+            "announce = announcement or voice-satellite reply speaker (also AnnouncementSpeakerUnavailable). "
+            "Its WARNING line names the entity id ([HA] / [FOCUS] / [ROUTINE] / [WIND_DOWN] / [ANNOUNCE]); "
+            "the [LIGHT] lines name the shortcut or room id (its devices are in light_shortcuts.yaml). "
+            "state unreadable: the live check couldn't read the state and the call went ahead (fail open). "
+            "Offline / unreadable lines show only when non-zero.",
         ),
         timeseries(
             "HA: Guard refusals (/1h)",
@@ -2387,7 +2395,8 @@ def build() -> dict:
             span_nulls=False,
             description="Home Assistant shortcuts and room lights (on / off / dim) from the phone. "
             "refused = ha_guard said no; unknown / unknown_room = no such shortcut or room; "
-            "unknown_entity = HA doesn't know a device in it; ha_error = the HA call failed; "
+            "unknown_entity = HA doesn't know a device in it; offline = HA reports a device in it "
+            "unavailable (nothing sent, 409); ha_error = the HA call failed; "
             "config_error = HA not configured. No data = nothing in 6h.",
         ),
         timeseries(
@@ -2545,17 +2554,21 @@ def build() -> dict:
             "Scene Outcomes (T-60 lights, /day)",
             [
                 (
-                    "sum by (scene, result) (increase(bgw_wind_down_scene_result_total[1d]))",
+                    # > 0: every configured scene x outcome is pre-created at startup.
+                    "sum by (scene, result) (increase(bgw_wind_down_scene_result_total[1d])) > 0",
                     "{{scene}} {{result}}",
                 )
             ],
             unit="none",
-            description="Rolling 1-day scene activations by outcome (ok | failed | error). "
-            "The forensic answer to 'lights didn't dim last night'.",
+            span_nulls=False,
+            description="Rolling 1-day scene activations by outcome (ok | failed | error | offline); "
+            "only non-zero outcomes show. "
+            "offline = HA reported the scene unavailable or gone, so it wasn't sent (HA would answer 200 "
+            "and do nothing). The forensic answer to 'lights didn't dim last night'.",
         ),
         stat(
             "Scene Failures (7d)",
-            'sum(increase(bgw_wind_down_scene_result_total{result=~"failed|error"}[7d])) or vector(0)',
+            'sum(increase(bgw_wind_down_scene_result_total{result=~"failed|error|offline"}[7d])) or vector(0)',
             unit="none",
             thresholds=[(None, "green"), (1, "orange")],
             description="Green 0 alongside an empty Scene Outcomes panel means the "

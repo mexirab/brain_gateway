@@ -213,7 +213,7 @@ async def test_focus_starts_no_ambient_audio(vacation_on, source):
     ):
         started = await focus_manager._start_audio_for_source(source, "media_player.office", 25, "focus")
 
-    assert started is False
+    assert started == focus_manager.AudioStart(False)
     ha.call_service.assert_not_called()
 
 

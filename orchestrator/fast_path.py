@@ -14,8 +14,6 @@ import random
 import re
 from dataclasses import dataclass
 
-from orchestrator.ha_integration import DEAD_TARGET_REASON
-
 logger = logging.getLogger(__name__)
 
 
@@ -146,7 +144,6 @@ _TEMPLATES = {
 # falling through would make the brain (or a Helios wake) say the same. A 404
 # ("missing") still falls through: the cache can hold a just-renamed id for up
 # to its TTL, and the model's tool path offers the new one.
-_OFFLINE_REASON = DEAD_TARGET_REASON["unavailable"]
 _OFFLINE_TEMPLATES = [
     "{name} is offline in Home Assistant right now, so nothing happened.",
     "I can't reach {name}: Home Assistant shows it offline. Nothing changed.",
@@ -231,7 +228,7 @@ async def try_fast_path(text: str, ha_client) -> FastPathResult:
         return FastPathResult(handled=False)
 
     # 4. Check result
-    if not result.success and result.reason == _OFFLINE_REASON:
+    if not result.success and result.dead_state == "unavailable":
         entity = ha_client.get_entity(result.entity_id)
         entity_name = entity.friendly_name if entity else result.entity_id
         logger.info(f"[FAST-PATH] Target offline, answered: action={parsed.action}, reason={result.reason}")

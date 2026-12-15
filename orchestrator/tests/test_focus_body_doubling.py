@@ -106,7 +106,9 @@ class TestStartFocusAudioSources:
     async def test_lofi_audio(self, selfcare_focus):
         """audio='lofi' starts stream URL."""
         fm = selfcare_focus["fm"]
-        with patch.object(fm, "start_focus_stream_audio", new_callable=AsyncMock, return_value=True) as mock_stream:
+        with patch.object(
+            fm, "start_focus_stream_audio", new_callable=AsyncMock, return_value=fm.AudioStart(True)
+        ) as mock_stream:
             result = await fm.tool_start_focus(task="Draw", audio="lofi")
             mock_stream.assert_called_once_with("http://lofi.stream/listen", "media_player.office")
             assert "lo-fi" in result
@@ -114,7 +116,9 @@ class TestStartFocusAudioSources:
     async def test_coffee_shop_audio(self, selfcare_focus):
         """audio='coffee_shop' starts coffee stream URL."""
         fm = selfcare_focus["fm"]
-        with patch.object(fm, "start_focus_stream_audio", new_callable=AsyncMock, return_value=True) as mock_stream:
+        with patch.object(
+            fm, "start_focus_stream_audio", new_callable=AsyncMock, return_value=fm.AudioStart(True)
+        ) as mock_stream:
             result = await fm.tool_start_focus(task="Write", audio="coffee_shop")
             mock_stream.assert_called_once_with("http://coffee.stream/listen", "media_player.office")
             assert "coffee shop" in result
@@ -136,7 +140,9 @@ class TestStartFocusAudioSources:
     async def test_endel_audio_default(self, selfcare_focus):
         """No audio param defaults to endel."""
         fm = selfcare_focus["fm"]
-        with patch.object(fm, "start_focus_audio", new_callable=AsyncMock, return_value=True) as mock_endel:
+        with patch.object(
+            fm, "start_focus_audio", new_callable=AsyncMock, return_value=fm.AudioStart(True)
+        ) as mock_endel:
             await fm.tool_start_focus(task="Focus", duration=25)
             mock_endel.assert_called_once()
 
@@ -296,7 +302,7 @@ class TestFocusSprintNextSprint:
         )
 
         fm = selfcare_focus["fm"]
-        with patch.object(fm, "_start_audio_for_source", new_callable=AsyncMock, return_value=True):
+        with patch.object(fm, "_start_audio_for_source", new_callable=AsyncMock, return_value=fm.AudioStart(True)):
             result = await fm.tool_focus_sprint(action="next_sprint")
 
         assert "Sprint 2" in result
