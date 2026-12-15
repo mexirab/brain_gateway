@@ -73,7 +73,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 
 | Tool | Purpose |
 |------|---------|
-| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?") and `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings). |
+| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?") and `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings). `play_media` plays only a Settings → Media presets item (`media_presets.py`) or Jess's own audio. |
 | search_memory | Semantic search of the memory palace, optional wing/room filter. |
 | update_memory | Store a correction or new fact; replaces only clearly matching older facts. Meds/projects go through `update_data`. |
 | set_reminder / cancel_reminder | Voice/phone reminders. |

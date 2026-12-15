@@ -2010,6 +2010,23 @@ HA_CALL_REFUSED = Counter(
 for _p in ("tool", "nlp", "api", "light"):
     HA_CALL_REFUSED.labels(path=_p)
 
+# media_player.play_media through the shared guard, by what it would play
+# (media_presets.py): preset = a saved Settings → Media presets item (by name
+# or its own id); jess_audio = Jess's own /api/audio clip or a focus stream;
+# unknown = a name no preset matches; none_configured = asked to play while no
+# presets are saved (or the presets file is unreadable); raw_refused = a
+# media-source id or URL that isn't a preset's (almost always made up by the
+# model); missing = neither a preset nor a media id. preset / jess_audio passed
+# the guard (HA may still fail them); the rest were refused before HA. Counted
+# once per entity checked (a Light shortcut on 3 speakers counts 3).
+HA_PLAY_MEDIA_TOTAL = Counter(
+    "bgw_ha_play_media_total",
+    "play_media calls checked by the HA guard, by media outcome",
+    ["result"],
+)
+for _r in ("preset", "jess_audio", "unknown", "none_configured", "raw_refused", "missing"):
+    HA_PLAY_MEDIA_TOTAL.labels(result=_r)
+
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
 HA_REGISTRY_FETCH = Counter(
     "bgw_ha_registry_fetch_total",

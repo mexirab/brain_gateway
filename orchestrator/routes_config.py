@@ -7,6 +7,7 @@ Backs the four panels in the dashboard `/settings` page:
 - Selfcare nudges   → data/selfcare_schedule.yaml (categories.*)
 - Quiet hours       → data/selfcare_schedule.yaml (quiet_hours.*)
 - Vacation mode     → app_state `vacation_mode` (vacation_mode.py, not YAML)
+- Media presets     → data/media_presets.yaml (media_presets.py)
 - Recurring reminders → routes_config_recurring.py (separate file to keep
   this one focused on YAML-backed settings)
 
@@ -25,7 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -662,6 +663,61 @@ async def discover_speakers():
     from orchestrator.announcement_routes import discover_ha_speakers
 
     return JSONResponse({"speakers": await discover_ha_speakers()})
+
+
+# ---------------------------------------------------------------------------
+# Media presets panel — the sounds / music Jess may play by name
+# ---------------------------------------------------------------------------
+
+
+class MediaPresetIn(BaseModel):
+    """Shape only, with loose caps; the value rules (and their readable
+    `presets[i]: …` messages) are media_presets.validate_presets'."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr = Field(max_length=256)
+    media_content_id: StrictStr = Field(max_length=4096)
+    media_content_type: Optional[StrictStr] = Field(default=None, max_length=128)
+
+
+class MediaPresetsIn(BaseModel):
+    # Required: a body without `presets` ({} or a typo) must not wipe the list.
+    model_config = ConfigDict(extra="forbid")
+    presets: List[MediaPresetIn] = Field(max_length=64)
+
+
+@router.get("/media_presets")
+async def get_media_presets() -> JSONResponse:
+    from orchestrator import media_presets
+
+    return JSONResponse(media_presets.panel_view())
+
+
+@router.put("/media_presets")
+async def put_media_presets(req: Request) -> JSONResponse:
+    """Body: {"presets": [{name, media_content_id, media_content_type?}, ...]}.
+    Replaces the whole list (`[]` clears it); value rules:
+    media_presets.validate_presets."""
+    from orchestrator import media_presets
+    from orchestrator.config_writer import log_config_change
+
+    body = await _parse_json_body(req)
+    try:
+        payload = MediaPresetsIn.model_validate(body)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=_format_validation_errors(e)) from None
+    before = media_presets.panel_view()
+    try:
+        media_presets.save_presets(payload.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    except OSError as e:
+        logger.error("[CONFIG] Media presets write failed: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Could not save media presets") from None
+    after = media_presets.panel_view()
+    log_config_change("media_presets", media_presets.audit_view(before), media_presets.audit_view(after))
+    logger.info("[CONFIG] Media presets updated: count=%d", len(after["presets"]))
+    return JSONResponse(after)
 
 
 # ---------------------------------------------------------------------------

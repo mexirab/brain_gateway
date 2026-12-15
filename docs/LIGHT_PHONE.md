@@ -97,7 +97,7 @@ Otherwise the reminder retries like any undelivered one.
 2. **Push host.** Until push works, the phone polls every 15 minutes.
    - After pairing, the registration log line says whether the phone offered a push endpoint: `[LIGHT] Device <id8> registered (push none, …)` means LightOS gave the tool none; `(push push_not_configured, …)` or another error code means one was offered and refused. `--list` can't tell these apart: it shows `push=none (-)` for both.
    - Jupiter never shows the refused host: refused endpoints aren't stored, and logs only name the matching allow-list entry. Get the host of Light's push gateway from the phone side, then set `LIGHT_PUSH_ALLOWED_HOSTS=<that host>`, run `docker compose up -d --force-recreate orchestrator`, and reopen the tool.
-3. **Shortcuts and rooms** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring. See [Rooms](#rooms).
+3. **Shortcuts and rooms** (optional): write `data/app/light_shortcuts.yaml`. Format: the `light_shortcuts.py` docstring. See [Rooms](#rooms). A shortcut that plays sounds or music uses `service: play_media` with `data: {preset: <name>}` (a Settings → Media presets name); any other media id is refused by `ha_guard`.
 4. **Edge.** Add `light` to `COMPOSE_PROFILES` in `.env`, then:
    ```
    docker compose --profile light up -d light-edge

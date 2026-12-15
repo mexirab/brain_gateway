@@ -7,6 +7,9 @@ must use it besides the chat tool:
   ``POST /api/ha/command`` text) — refused calls never reach HA;
 - ``GET /api/ha/entities`` hides denied + unlisted-domain entities;
 - ``POST /api/ha/command`` structured body is guarded;
+- ``play_media`` plays only a saved media preset (by name or its own id) or
+  Jess's own audio; any other media-source id / URL never reaches HA
+  (made-up ids: the module tests are in ``test_media_presets.py``);
 - device-setting entities (HA entity_category config / diagnostic, or a
   camera/motion/LED-style name when the registry is unreadable) are refused on
   the chat and NLP paths, hidden from the tool schema, and still allowed on
@@ -20,17 +23,28 @@ import logging
 
 import pytest
 
-from orchestrator import api_routes, ha_guard, ha_registry, shared, tool_handlers
+from orchestrator import api_routes, ha_guard, ha_registry, media_presets, shared, tool_handlers
 from orchestrator.fast_path import is_fast_path_eligible, try_fast_path
 from orchestrator.ha_guard import check_ha_call, ha_device_setting
 from orchestrator.ha_integration import Entity, ExecutionResult, HomeAssistantClient
-from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED
+from orchestrator.metrics import HA_CALL_REFUSED, HA_DEVICE_SETTING_REFUSED, HA_PLAY_MEDIA_TOTAL
 from orchestrator.schemas import HACommandRequest
 from orchestrator.tests._helpers import metric_value
 from orchestrator.tests.fixtures_ha_voice import EntityStub
 from orchestrator.tool_definitions import format_ha_entity_listing
 
 PLUG = "switch.helios_test_plug"
+
+# Made-up preset ids (public repo): never a real station uuid or file.
+RAIN_ID = "media-source://radio_browser/00000000-0000-4000-8000-000000000001"
+NIGHT_ID = "media-source://media_source/local/night_test.mp3"
+PRESETS_YAML = f"""presets:
+  - name: Rain
+    media_content_id: {RAIN_ID}
+  - name: Night music
+    media_content_id: {NIGHT_ID}
+    media_content_type: audio/mpeg
+"""
 
 STATES = [
     ("light.kitchen", "Kitchen"),
@@ -65,7 +79,11 @@ def registry(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _deny_defaults(monkeypatch):
+def _deny_defaults(monkeypatch, tmp_path):
+    presets = tmp_path / "media_presets.yaml"
+    presets.write_text(PRESETS_YAML)
+    monkeypatch.setattr(media_presets, "PRESETS_PATH", str(presets))
+    monkeypatch.setattr(media_presets, "_cache", None)
     monkeypatch.setattr(shared, "HA_TOOL_DENY_ENTITIES", "switch.router_*,media_player.blocked_speaker")
     monkeypatch.setattr(shared, "HELIOS_PLUG_ENTITY", PLUG)
     monkeypatch.setattr(shared, "FOCUS_AUDIO_LOFI_URL", "https://stream.example/lofi.mp3", raising=False)
@@ -129,8 +147,8 @@ class TestCheckHaCall:
     @pytest.mark.parametrize(
         "media_id",
         [
-            "media-source://radio_browser/abc",
-            "media-source://media_source/local/song.mp3",
+            RAIN_ID,
+            NIGHT_ID,
             "https://stream.example/lofi.mp3",
             "http://10.0.0.248:8888/api/audio/abc123.wav",
             "http://10.0.0.248:8888/api/audio/3f9a1c2e.mp3",
@@ -178,6 +196,11 @@ class TestCheckHaCall:
             "media-source://camera/camera.front",
             "media-source://",
             "media-source://media_source/local/../../../etc/passwd",
+            # well-formed but not a saved preset: the model made it up
+            "media-source://radio_browser/abc",
+            "media-source://radio_browser/00000000-0000-4000-8000-000000000002",
+            "media-source://media_source/local/song.mp3",
+            RAIN_ID + "/x",
             "https://stream.example/lofi.mp3?x=1",
             "",
             None,
@@ -196,7 +219,7 @@ class TestCheckHaCall:
             "media_player.living_room_speaker",
             "play_media",
             {
-                "media_content_id": "media-source://radio_browser/abc",
+                "media_content_id": RAIN_ID,
                 "media_content_type": "music",
                 "media": {"media_content_id": "http://attacker/x"},
                 "extra": {"thumb": "http://attacker/t.png"},
@@ -205,6 +228,128 @@ class TestCheckHaCall:
         )
         assert refusal is None
         assert set(data) == {"media_content_id", "media_content_type", "announce"}
+
+    @pytest.mark.parametrize(
+        "data,expected_id,expected_type",
+        [
+            ({"preset": "Rain"}, RAIN_ID, "music"),
+            ({"preset": "rain", "media_content_type": "video"}, RAIN_ID, "music"),
+            # the model's own words for a preset: whole-word match, one hit
+            ({"preset": "rain sounds"}, RAIN_ID, "music"),
+            ({"preset": "night"}, NIGHT_ID, "audio/mpeg"),
+            # a preset name sent as the media id
+            ({"media_content_id": "Night Music"}, NIGHT_ID, "audio/mpeg"),
+            # preset wins over a made-up id sent alongside it
+            ({"preset": "Rain", "media_content_id": "media-source://radio_browser/abc"}, RAIN_ID, "music"),
+        ],
+    )
+    def test_play_media_preset_resolves(self, data, expected_id, expected_type):
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="preset")
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", data)
+        assert refusal is None
+        assert out == {"media_content_id": expected_id, "media_content_type": expected_type}
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="preset") == before + 1
+
+    @pytest.mark.parametrize("asked", ["thunderstorm", "jazz", "white noise"])
+    def test_play_media_unknown_preset_lists_the_real_ones(self, asked):
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="unknown")
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", {"preset": asked})
+        assert out == {}
+        assert refusal.startswith("Failed:") and refusal.endswith("Nothing was changed.")
+        assert '"Night music", "Rain"' in refusal
+        assert "make up" in refusal
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="unknown") == before + 1
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"preset": "https://evil.example/rain.mp3"},
+            {"preset": "media-source://radio_browser/rain"},
+            {"preset": "radio_browser/rain"},
+            {"media_content_id": "https://stream.example/" + "a" * 2048},
+            {"preset": 7},
+            {"preset": ["Rain"]},
+            {"preset": "x" * 65},
+        ],
+    )
+    def test_play_media_id_in_the_preset_slot_is_a_made_up_id(self, data):
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="raw_refused")
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", data)
+        assert refusal.startswith("Failed: That isn't a preset.") and out == {}
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="raw_refused") == before + 1
+
+    def test_play_media_made_up_id_lists_presets(self):
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="raw_refused")
+        refusal, _ = check_ha_call(
+            "media_player.living_room_speaker",
+            "play_media",
+            {"media_content_id": "media-source://radio_browser/00000000-0000-4000-8000-0000000000ff"},
+        )
+        assert refusal.startswith("Failed: That isn't a preset.")
+        assert '"Night music", "Rain"' in refusal
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="raw_refused") == before + 1
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"preset": "Rain"},
+            {"media_content_id": "media-source://radio_browser/abc"},
+            {"media_content_id": "https://evil.example/x.mp3"},
+        ],
+    )
+    def test_play_media_with_no_presets_says_nothing_to_play(self, monkeypatch, tmp_path, data):
+        monkeypatch.setattr(media_presets, "PRESETS_PATH", str(tmp_path / "missing.yaml"))
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="none_configured")
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", data)
+        assert out == {}
+        assert "no sound or music presets are set up" in refusal
+        assert "Settings → Media presets" in refusal
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="none_configured") == before + 1
+
+    def test_play_media_jess_audio_still_plays_without_presets(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(media_presets, "PRESETS_PATH", str(tmp_path / "missing.yaml"))
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="jess_audio")
+        refusal, _ = check_ha_call(
+            "media_player.living_room_speaker", "play_media", {"media_content_id": "https://stream.example/lofi.mp3"}
+        )
+        assert refusal is None
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="jess_audio") == before + 1
+
+    def test_play_media_raw_preset_id_gets_the_preset_type(self):
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", {"media_content_id": NIGHT_ID})
+        assert refusal is None
+        assert out == {"media_content_id": NIGHT_ID, "media_content_type": "audio/mpeg"}
+
+    @pytest.mark.parametrize(
+        "media_id", ["/api/audio/rain.mp3", "radio_browser/rain", "rain.mp3", "media_source/night"]
+    )
+    def test_play_media_path_like_id_never_matches_a_preset_by_its_words(self, media_id):
+        refusal, out = check_ha_call("media_player.living_room_speaker", "play_media", {"media_content_id": media_id})
+        assert refusal.startswith("Failed: That isn't a preset.") and out == {}
+
+    @pytest.mark.parametrize(
+        "data", [{}, {"media_content_id": None}, {"media_content_id": 5}, {"media_content_type": "music"}]
+    )
+    def test_play_media_with_nothing_to_play_is_counted(self, data):
+        before = metric_value(HA_PLAY_MEDIA_TOTAL, result="missing")
+        refusal, _ = check_ha_call("media_player.living_room_speaker", "play_media", data)
+        assert refusal.startswith("Failed: play_media needs data")
+        assert metric_value(HA_PLAY_MEDIA_TOTAL, result="missing") == before + 1
+
+    def test_play_media_operator_focus_stream_may_be_a_media_source_id(self, monkeypatch):
+        focus = "media-source://radio_browser/00000000-0000-4000-8000-0000000000aa"
+        monkeypatch.setattr(shared, "FOCUS_AUDIO_COFFEE_URL", focus, raising=False)
+        refusal, _ = check_ha_call("media_player.living_room_speaker", "play_media", {"media_content_id": focus})
+        assert refusal is None
+
+    def test_play_media_decision_log_is_content_free(self, caplog):
+        with caplog.at_level(logging.INFO, logger="orchestrator.ha_guard"):
+            check_ha_call("media_player.living_room_speaker", "play_media", {"preset": "night"})
+            check_ha_call("media_player.living_room_speaker", "play_media", {"preset": "Lullaby for Sam"})
+        assert "[HA] play_media: result=preset preset_index=1 presets=2" in caplog.text
+        assert "[HA] play_media: result=unknown preset_index=- presets=2" in caplog.text
+        for secret in ("Night", "night", NIGHT_ID, "Lullaby", "Sam"):
+            assert secret not in caplog.text
 
     def test_join_drops_other_keys(self):
         refusal, data = check_ha_call(
@@ -462,7 +607,7 @@ class TestToolPath:
             "media_player.living_room_speaker",
             "play_media",
             {
-                "media_content_id": "media-source://radio_browser/abc",
+                "media_content_id": RAIN_ID,
                 "media_content_type": "music",
                 "media": {"media_content_id": "http://attacker/x"},
                 "extra": {"thumb": "http://attacker/t.png"},
@@ -474,7 +619,7 @@ class TestToolPath:
         assert path == "/api/services/media_player/play_media"
         assert body == {
             "entity_id": "media_player.living_room_speaker",
-            "media_content_id": "media-source://radio_browser/abc",
+            "media_content_id": RAIN_ID,
             "media_content_type": "music",
         }
 
@@ -486,6 +631,34 @@ class TestToolPath:
             {"media_content_id": "https://evil.example/x.mp3", "media_content_type": "music"},
         )
         assert out.startswith("Failed:")
+        assert fake.service_calls == []
+
+    async def test_play_media_preset_reaches_ha_as_the_saved_id(self, tool_client):
+        th, fake = tool_client
+        out = await th.tool_home_assistant(
+            "media_player.living_room_speaker", "play_media", {"preset": "rain", "entity_id": PLUG}
+        )
+        assert not out.startswith("Failed:")
+        assert fake.service_calls == [
+            (
+                "/api/services/media_player/play_media",
+                {
+                    "entity_id": "media_player.living_room_speaker",
+                    "media_content_id": RAIN_ID,
+                    "media_content_type": "music",
+                },
+            )
+        ]
+
+    async def test_play_media_made_up_station_never_reaches_ha(self, tool_client):
+        # 2026-12-13: three invented radio_browser ids, each an HA 500.
+        th, fake = tool_client
+        out = await th.tool_home_assistant(
+            "media_player.living_room_speaker",
+            "play_media",
+            {"media_content_id": "media-source://radio_browser/meditation-sleep-123", "media_content_type": "music"},
+        )
+        assert out.startswith("Failed:") and '"Rain"' in out
         assert fake.service_calls == []
 
     async def test_join_with_denied_member_never_reaches_ha(self, tool_client):

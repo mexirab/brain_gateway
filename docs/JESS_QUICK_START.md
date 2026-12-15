@@ -134,6 +134,7 @@ Requires the wizard's Home Assistant integration.
 | "Turn off the bedroom lights" | Controls any HA device |
 | "Set the office fan to 50%" | Brightness, temperature, scenes |
 | "Movie time please" / "Turn on movie time" | Triggers a scene if you have one named "movie" or similar (a bare "Movie time" gets a "want me to…?" first) |
+| "Play rain sounds in the bedroom" | Plays one of your media presets on that speaker. Jess plays only presets you saved in Dashboard → Settings → Media Presets (a radio station, a file in Home Assistant's media folder, or a stream link). Nothing fits, or none saved yet? She says so instead of guessing |
 
 The assistant infers entity IDs from natural language; it doesn't need exact HA syntax.
 
@@ -416,6 +417,7 @@ Visit `/settings` to tune things without restarting:
 - **Quiet Hours** — start/end + day-of-week filter (no more nudges on Sunday mornings if you don't want them)
 - **Routines** — edit step labels, change trigger times, set per-routine nudge limits
 - **Speakers** — map each announcement category to a specific HA `media_player.*` entity (or multiple, comma-separated)
+- **Media Presets** — the sounds and music Jess can play when you ask ("Rain", "Meditation"): each is a radio station (`media-source://radio_browser/` + the station's id from radio-browser.info), a file in Home Assistant's media folder, or a stream link
 - **Recurring Reminders** — cron-based rules ("every weekday at 9am, take meds") that auto-materialize into the normal reminder pipeline
 - **Voice Style** — default voice tone per conversation mode and per announcement type; clear a style you set by asking
 

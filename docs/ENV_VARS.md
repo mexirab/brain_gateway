@@ -191,6 +191,7 @@ These env vars are bootstrap defaults. Once the runtime YAML at `SELFCARE_SCHEDU
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ANNOUNCEMENT_ROUTES_PATH` | `/app/data/announcement_routes.yaml` | Writable YAML written by the `/settings → Speakers` panel. Maps each announcement category (`selfcare`, `reminder`, `calendar`, `ambient`, `progress`, `focus`, `briefing`, `temperature`; an unset `temperature` follows `default`, then `reminder`) → speaker entity-id (single or comma-separated for multi-room). `_announce_voice(speaker=None, announcement_type=...)` consults `announcement_routes.route_for(...)`. Empty string in a category means "use the legacy fallback" (`REMINDER_SPEAKER` for most, `MORNING_BRIEFING_SPEAKER` for `briefing`, `FOCUS_AUDIO_PLAYER` for `focus`). Hot-reloads on every PUT via `reload_routes()`. The `default` key (if present) acts as a wildcard for any announcement_type not in `CATEGORIES`. |
+| `MEDIA_PRESETS_PATH` | `/app/data/media_presets.yaml` | Writable YAML written by `/settings → Media presets`: the sounds and music chat may play on a speaker by name (`media_presets.py`; `play_media` plays nothing else but Jess's own audio). Re-read when the file changes; a bad hand-edited entry is skipped and logged by index. Shape and validation: `TECHNICAL_REFERENCE.md` → Home Assistant guard → Media limits. |
 
 ## TTS — voice style + VoxCPM2
 

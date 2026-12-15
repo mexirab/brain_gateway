@@ -772,7 +772,7 @@ def build() -> dict:
             description="Steerable HA calls refused by ha_guard. 'device setting' = config/diagnostic entity "
             "(registry), camera/motion/LED-style name (name) or a scene/group containing one (member) - "
             "chat and the fast path can't change these; the dashboard can. A burst on path=tool can mean a "
-            "prompt-injection attempt.",
+            "prompt-injection attempt, or a made-up media id (play_media: outcomes breaks those down).",
         ),
         timeseries(
             "HA: Unrequested calls blocked (/1h)",
@@ -871,6 +871,20 @@ def build() -> dict:
             "calculator's language (check after a model swap); empty = tool-call arguments dropped; "
             "refused_* = the dose-math backstop (a refused_med_name spike may be a medication name that "
             "contains an everyday word).",
+        ),
+        timeseries(
+            "play_media: outcomes (/1h)",
+            [("sum by (result) (increase(bgw_ha_play_media_total[1h]))", "{{result}}")],
+            unit="none",
+            stack=True,
+            description="home_assistant play_media through ha_guard (media_presets.py). preset / jess_audio = "
+            "passed the guard (HA may still fail it: Loki '[HA] play_media: result=preset preset_index=N' then "
+            "'[HA] media_player.play_media failed'; N = the row in Settings -> Media presets, from 0). unknown = "
+            "a name no preset matches (the user wants something not saved). none_configured = asked to play with "
+            "no presets, or the presets file unreadable (Loki '[MEDIA_PRESETS]'). raw_refused = a media id / URL "
+            "that isn't a preset's: the model made one up; sustained after a model swap = the brain ignores the "
+            "preset rule; a burst can be injected content trying to make a speaker fetch a URL. missing = no "
+            "preset and no media id (tool-call arguments dropped). Refusals go back as text, never Tool Errors.",
         ),
     ]
     row, y = grid_row(tools_row_2, y, heights=[8] * len(tools_row_2))

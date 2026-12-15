@@ -4,6 +4,28 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Media presets: sounds and music Jess can play by name (2026-12-14)
+
+**Owner step after merge:** add presets in Dashboard → Settings → Media Presets (e.g. "Rain", "Meditation"). Until then Jess says there is nothing set up to play. A radio preset needs Home Assistant's Radio Browser integration; its id is `media-source://radio_browser/` plus the station's `stationuuid` from radio-browser.info.
+
+### Why
+On 2026-12-13 the owner asked for meditation music at bedtime. Jess had no way to find a real station or file id (HA on Jupiter has no media folder, and there is no radio search), so the model made up three radio_browser ids and HA answered 500 each time. Presets give it real items to name, and a code check (not a prompt rule) keeps it from sending anything else.
+
+### Added
+- **`orchestrator/media_presets.py`**: the operator's allow-list of named sounds / music (≤ 24): a radio station UUID, a file in HA's media folder, or an http(s) stream URL. Saved in `/app/data/media_presets.yaml` (`MEDIA_PRESETS_PATH`); a hand edit is re-read on change, and a bad entry is skipped and logged by index only.
+- **`GET/PUT /api/config/media_presets`** and the **Settings → Media Presets** panel (`frontend/src/components/settings/MediaPresetsPanel.tsx`).
+- Metric **`bgw_ha_play_media_total{result}`** (`preset`, `jess_audio`, `unknown`, `none_configured`, `raw_refused`, `missing`), Grafana panel "play_media: outcomes (/1h)" (Tools row 2), and an INFO line per decision `[HA] play_media: result=… preset_index=… presets=…` (no names or URLs) that ties an HA 500 for a dead station to its row.
+
+### Changed
+- **`ha_guard.py`**: `media_player.play_media` from chat (and the NLP / `/api/ha/command` paths) plays only a preset, named in `data.preset` (or sent as the media id), or Jess's own audio (`/api/audio/` clips, the focus streams). Any other `media-source://` id or URL is refused before HA, with a reply that lists the presets or says none are set up. **Behavior change:** a raw `media-source://media_source/…` or `media-source://radio_browser/…` id that isn't a preset's no longer plays; save it as a preset.
+- **Settings `SaveBar`** (every panel): wraps on narrow screens, and its error / saved text is announced (`role="alert"` / `role="status"`).
+- **`tool_definitions.py`**: the home_assistant schema's media_player line lists the preset names (sorted, never their ids) and says never to make up a media id or URL.
+
+### Upgrade
+Nothing required: with no presets saved, play requests get an honest "nothing to play yet". `media_presets.yaml` lives under `data/app/`, so the nightly state backup already covers it. A Light Phone shortcut (`light_shortcuts.yaml`) that plays a raw `media-source://` id now gets refused: give it `data: {preset: <name>}` instead (none on Jupiter used `play_media` on 2026-12-14). A stream URL preset can't point at localhost, loopback or link-local addresses.
+
+---
+
 ## [Unreleased] — After 5 scout: things to do after work (2026-12-13)
 
 Default off (`EVENT_SCOUT_ENABLED`). **Owner steps after merge:** create the `After 5` calendar in Radicale, copy `data/event_scout.example.yaml` to `data/app/event_scout.yaml` on Jupiter, set `EVENT_SCOUT_ENABLED=true` and `EVENT_SCOUT_CALENDAR="After 5"`, recreate the orchestrator (`docs/EVENT_SCOUT.md` → Setup).
