@@ -45,7 +45,7 @@ import pytest  # noqa: E402
 # (pytest_plugins can't be used: this is not the rootdir conftest). A name
 # exported twice, or one that clashes with a fixture defined here, would
 # silently replace the other, so that is refused at import time.
-_FIXTURE_MODULES = ("loop", "ha_voice", "delivery", "selfcare", "pantry", "memory", "ops", "coder")
+_FIXTURE_MODULES = ("loop", "ha_voice", "delivery", "selfcare", "pantry", "memory", "ops", "coder", "event_scout")
 
 # Plain asserts in the shared modules get pytest's rich failure messages too
 # (only test_*.py and conftest.py are rewritten by default). Must run before

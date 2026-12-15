@@ -33,6 +33,9 @@ const POLL = {
   tasks: 15_000,
   financeSnapshot: 60_000,
   inbox: 15_000,
+  // Picks change once a week (and when kept / skipped, which revalidates):
+  // a slow poll keeps the always-on kiosk current.
+  eventScout: 300_000,
 } as const;
 
 // ---- Dashboard cards -------------------------------------------------------
@@ -50,6 +53,11 @@ export function useServices(config?: SWRConfiguration) {
     refreshInterval: POLL.health,
     ...config,
   });
+}
+
+/** The After 5 scout's picks + shows (AfterFiveCard). */
+export function useEventScout(config?: SWRConfiguration) {
+  return useSWR('event-scout', () => api.eventScout(), { refreshInterval: POLL.eventScout, ...config });
 }
 
 export function useReminders(config?: SWRConfiguration) {

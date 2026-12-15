@@ -27,6 +27,12 @@ docstring = the rules). Default off.
 - If the orchestrator was down at the scheduled time, the run happens about 2
   minutes after it starts again (within 12 hours). A run that fails still posts
   a short card saying so.
+- **Dashboard:** an **After 5** card on `/dashboard` lists the week's picks
+  (day, time, place, price, a tappable link; three at first, "Show more" for
+  the rest) with **Keep** and **Skip** buttons, the same actions as telling
+  Jess (Skip asks for a second tap), plus "Playing this week". Hidden while the
+  scout is off; the closet kiosk shows it read-only (`GET /api/event-scout`,
+  `TECHNICAL_REFERENCE.md` → After 5 scout).
 - Chat: "what's on my After 5 list?" (list, with links), "find me something
   this week" (looks again for the next 7 days; at most every 15 minutes after
   a run that worked). "Keep"/"skip" with words that don't clearly name one pick
@@ -126,7 +132,8 @@ is named in the next digest ("Couldn't read: …"). Some stores rate-limit
 | `bgw_event_scout_runs_total{trigger,outcome}` | scheduled / chat runs: ok, no_picks, no_sources, no_calendar, calendar_error, error |
 | `bgw_event_scout_picks` | new picks in the last run |
 | `bgw_event_scout_source_fetch_total{kind,result}` | ok, empty (layout change?), refused (blocked / HTTP error), timeout, error (unexpected; the WARNING line names file:line) |
-| `bgw_event_scout_actions_total{action,result}` | chat tool calls |
+| `bgw_event_scout_actions_total{action,result,via}` | chat tool calls (`via="chat"`) and the dashboard card's Keep / Skip (`via="dashboard"`); result `gone` = the card's pick was already kept or skipped |
+| `bgw_event_scout_dashboard_reads_total{result}` | the card's reads: ok, no_calendar, calendar_error (its WARNING is logged once per outage, not per poll) |
 
 Alert `EventScoutStale` (quiet Pushover, once a day): the weekly job hasn't fired in 8 days.
 Grafana: Brain Gateway → Calendar Sources row → "After 5" panels. A source that

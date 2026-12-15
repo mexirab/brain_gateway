@@ -618,3 +618,51 @@ export interface WebPushInfo {
   public_key: string | null;
   devices: number;
 }
+
+// ---- After 5 scout (GET /api/event-scout, orchestrator/routes_event_scout.py) ----
+// Event text comes from public web pages: render it as text only, links only
+// after a http(s) check.
+
+/** One pick on the scout's calendar. `id` is the 24-hex part of its UID. */
+export interface EventScoutPick {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  /** "Wed Dec 16, 7 pm", local time, as the digest says it. */
+  when: string;
+  venue: string;
+  price: string;
+  url: string;
+}
+
+/** A show playing all week (dates only; never on the calendar). Dates are YYYY-MM-DD. */
+export interface EventScoutShow {
+  title: string;
+  venue: string;
+  first: string;
+  last: string;
+  url: string;
+}
+
+export interface EventScoutResponse {
+  ok: boolean;
+  enabled: boolean;
+  calendar_ready: boolean;
+  /** EVENT_SCOUT_CALENDAR: the calendar the picks live on. */
+  calendar_name: string;
+  /** When the weekly digest runs, e.g. "Sunday at 5 pm" ('' when off). */
+  schedule: string;
+  /** '' | no_calendar (CalDAV off or the calendar not created) | calendar_error. */
+  problem: '' | 'no_calendar' | 'calendar_error';
+  picks: EventScoutPick[];
+  playing: EventScoutShow[];
+}
+
+export interface EventScoutActionResult {
+  ok: boolean;
+  message?: string;
+  /** When not ok: bad_request | gone | no_calendar | calendar_error | failed | feature_off,
+   *  or the dashboard proxy's own refusal text (e.g. a read-only kiosk). */
+  error?: string;
+}

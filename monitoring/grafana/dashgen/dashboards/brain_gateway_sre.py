@@ -1295,11 +1295,15 @@ def build() -> dict:
             "sum by (kind, result) (increase(bgw_event_scout_source_fetch_total[7d])) > 0",
         ),
         bargauge(
-            "After 5 chat actions (7d)",
-            "sum by (action, result) (increase(bgw_event_scout_actions_total[7d])) > 0",
+            "After 5 actions, chat + dashboard (7d)",
+            "sum by (via, action, result) (increase(bgw_event_scout_actions_total[7d])) > 0",
+        ),
+        bargauge(
+            "After 5 dashboard card: failed reads (7d)",
+            'sum by (result) (increase(bgw_event_scout_dashboard_reads_total{result!="ok"}[7d])) > 0',
         ),
     ]
-    row, y = grid_row(calsrc_row_3, y, heights=[8, 8, 8, 8])
+    row, y = grid_row(calsrc_row_3, y, heights=[8, 8, 8, 8, 8])
     panels.extend(row)
 
     # -------------------------------------------------------- Calendar + Gmail + Email→Cal

@@ -101,6 +101,7 @@ from orchestrator.json_depth import json_nesting_ok, loads_bounded
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     EVENT_SCOUT_ACTIONS_TOTAL,
+    EVENT_SCOUT_DASHBOARD_READS_TOTAL,
     EVENT_SCOUT_LAST_RUN,
     EVENT_SCOUT_PICKS,
     EVENT_SCOUT_RUNS_TOTAL,
@@ -379,6 +380,7 @@ def seen_key(title: str, start: datetime) -> str:
 
 
 _TAG_RE = re.compile(r"<[^>]{0,2000}>")
+_BIDI_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 def _clean(value: Any, cap: int) -> str:
@@ -391,6 +393,9 @@ def _clean(value: Any, cap: int) -> str:
     if not isinstance(value, (str, int, float)):
         return ""
     text = html.unescape(str(value)[: cap * 8])
+    # Direction overrides and isolates (U+200E/F, U+202A-E, U+2066-9) would let
+    # one event's text visually reorder the line it sits on.
+    text = _BIDI_RE.sub("", text)
     text = _TAG_RE.sub(" ", text)
     text = " ".join(text.split())
     if "<" in text:
@@ -1347,21 +1352,75 @@ def _save_runs(start: datetime, end: datetime, runs: list[Candidate]) -> None:
         "start": start.isoformat(),
         "end": end.isoformat(),
         "runs": [run_line(r) for r in runs],
+        # The same shows, structured, for the dashboard card.
+        "items": [
+            {
+                "title": r.title,
+                "venue": r.venue,
+                "first": r.start.date().isoformat(),
+                "last": (r.end - timedelta(seconds=1)).date().isoformat(),
+                "url": r.url,
+            }
+            for r in runs
+        ],
     }
     state_store.set_app_state(LAST_DIGEST_KEY, json.dumps(payload))
 
 
-def _load_runs(now: datetime) -> list[str]:
+_digest_problem_logged = False
+
+
+def _load_digest(now: datetime) -> Optional[dict[str, Any]]:
+    """The last digest saved by _save_runs, or None once its week is over (or
+    nothing was saved). A broken one is logged once until a good one is read:
+    the dashboard reads it on every poll."""
+    global _digest_problem_logged
     from orchestrator import state_store
 
     try:
         raw = state_store.get_app_state(LAST_DIGEST_KEY)
         data = json.loads(raw) if raw else None
-        if not isinstance(data, dict) or datetime.fromisoformat(data["end"]) < now:
-            return []
-        return [str(x) for x in data.get("runs", [])][:MAX_RUNS]
-    except Exception:
-        return []
+        if data is not None and not isinstance(data, dict):
+            raise TypeError("digest is not an object")
+        if not data or datetime.fromisoformat(data["end"]) < now:
+            _digest_problem_logged = False
+            return None
+        _digest_problem_logged = False
+        return data
+    except Exception as e:
+        if not _digest_problem_logged:
+            logger.warning(
+                "[EVENT_SCOUT] Reading the last digest failed: %s (logged again after a good read)", exc_brief(e)
+            )
+            _digest_problem_logged = True
+        return None
+
+
+def _load_runs(now: datetime) -> list[str]:
+    data = _load_digest(now)
+    runs = data.get("runs") if data else None
+    return [str(x) for x in runs][:MAX_RUNS] if isinstance(runs, list) else []
+
+
+def load_playing(now: datetime) -> list[dict[str, str]]:
+    """The last digest's "playing this week" shows, structured (dashboard card).
+    Empty once that digest's week is over, or before any run saved them (a
+    digest saved before the card existed has no ``items``)."""
+    data = _load_digest(now)
+    items = data.get("items") if data else None
+    out: list[dict[str, str]] = []
+    for item in items[:MAX_RUNS] if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            out.append(
+                {
+                    "title": _clean(item.get("title"), MAX_TITLE),
+                    "venue": _clean(item.get("venue"), MAX_LOCATION),
+                    "first": str(item.get("first") or "")[:10],
+                    "last": str(item.get("last") or "")[:10],
+                    "url": clean_url(str(item.get("url") or "")),
+                }
+            )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1872,76 +1931,84 @@ def resolve_pick(items: list[tuple[str, CalendarEvent]], pick: str, now: datetim
     return None, "That doesn't clearly name one pick on that day; say its number."
 
 
-async def tool_event_scout(arguments: dict) -> str:
-    """Handler for the ``event_scout`` chat tool."""
-    global _last_find
-    action = str(arguments.get("action") or "list").strip().lower()
-    if not shared.EVENT_SCOUT_ENABLED:
-        return "The After 5 scout is turned off."
-    tz = _tz()
-    now = datetime.now(tz)
-    client = get_caldav_client(http_client=shared._http)
-    if action == "find":
-        if _last_find and _time.monotonic() - _last_find < FIND_MIN_INTERVAL_S:
-            EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result="too_soon").inc()
-            return "I looked a few minutes ago; the picks are on the After 5 calendar (ask me to list them)."
-        try:
-            result = await run_scout(now + timedelta(minutes=30), now + timedelta(days=7), trigger="chat")
-        except Exception as e:  # counted and answered; never a tool crash
-            logger.error("[EVENT_SCOUT] Chat run failed: %s at %s", exc_brief(e), exc_where(e))
-            EVENT_SCOUT_RUNS_TOTAL.labels(trigger="chat", outcome="error").inc()
-            EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result="error").inc()
-            return "The After 5 scout hit an error while looking; try again in a bit."
-        if result.outcome in ("ok", "no_picks"):
-            _last_find = _time.monotonic()  # only a run that worked holds off the next one
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result=result.outcome).inc()
-        return _frame(digest_text(result, with_links=True, budget=TOOL_BUDGET))
-    if action not in ("list", "keep", "skip"):
-        return "Unknown action. Use list, keep, skip or find."
-    try:
-        cal_href = await client.find_calendar(shared.EVENT_SCOUT_CALENDAR) if client.is_configured else None
-        if not cal_href:
-            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="no_calendar").inc()
-            return f'There\'s no "{shared.EVENT_SCOUT_CALENDAR}" calendar yet, so there are no picks.'
-        items = await _current_picks(client, cal_href, now)
-    except Exception as e:  # answered, never raised
-        logger.warning("[EVENT_SCOUT] Tool calendar read failed: %s at %s", exc_brief(e), exc_where(e))
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="calendar_error").inc()
-        return "I couldn't reach the calendar just now."
+@dataclass
+class ActionResult:
+    ok: bool
+    message: str
+    # ok | bad_request | no_calendar | calendar_error | gone | failed (the route
+    # maps it to an HTTP status; the chat tool only uses the message)
+    outcome: str = "ok"
 
-    if action == "list":
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="list", result="ok").inc()
-        lines = [pick_line(_as_candidate(e), i) for i, (_h, e) in enumerate(items, start=1)]
-        head = f"After 5 picks ({len(items)}):" if items else "No After 5 picks on the calendar right now."
-        runs = await asyncio.to_thread(_load_runs, now)
-        body = [head, *lines]
-        if runs:
-            body += ["Playing this week:", *runs]
-        return _frame("\n".join(body))
 
-    index, why = resolve_pick(items, str(arguments.get("pick") or ""), now)
-    if index is None:
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="unclear").inc()
-        listing = "\n".join(pick_line(_as_candidate(e), i) for i, (_h, e) in enumerate(items, start=1))
-        return _frame(f"{why}\n{listing}" if listing else why)
-    href, ev = items[index]
+_PICK_ID_RE = re.compile(r"[0-9a-f]{24}")
+_PRICE_RE = re.compile(r"^Price: (.{1,40})$", re.M)
+# Keep / skip read the current picks, wait on CalDAV, then write: one at a time,
+# so a Keep on the phone and one on the laptop (or a tap during a chat "skip")
+# can't both act on the same pick. One uvicorn worker, so an asyncio lock is enough.
+_pick_lock = asyncio.Lock()
+_DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def pick_id(ev: CalendarEvent) -> str:
+    """The pick's id for the dashboard: the hex part of its ``scout-…@jess`` UID."""
+    uid = ev.id.removeprefix("caldav:")
+    hexpart = uid.removeprefix(UID_PREFIX).split("@", 1)[0]
+    return hexpart if _PICK_ID_RE.fullmatch(hexpart) else ""
+
+
+def pick_payload(ev: CalendarEvent) -> dict[str, str]:
+    """One pick as the dashboard card shows it (all text cleaned again: the
+    calendar copy may have been edited on the phone)."""
     cand = _as_candidate(ev)
-    keys = [ev.id.removeprefix("caldav:"), seen_key(ev.title, ev.start)]
-    if action == "skip":
-        try:
-            ok = await client.delete_event(cal_href, href)
-        except httpx.HTTPError:
-            ok = False
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="skip", result="ok" if ok else "error").inc()
-        if not ok:
-            return "I couldn't remove it from the After 5 calendar; try again in a bit."
-        await asyncio.to_thread(_set_status, keys, "skipped")
-        return _frame(f"Skipped: {cand.title} ({when(cand.start)}). It's off the After 5 calendar.")
+    price = _PRICE_RE.search(ev.description or "")
+    return {
+        "id": pick_id(ev),
+        "title": cand.title,
+        "start": ev.start.isoformat(),
+        "end": ev.end.isoformat(),
+        "when": when(ev.start),
+        "venue": cand.venue,
+        "price": _clean(price.group(1), 40) if price else "",
+        "url": cand.url,
+    }
 
-    # keep: a normal event on the default calendar through the one calendar
-    # write path (calendar_sources: CALENDAR_WRITE metrics), then drop the suggestion.
+
+def schedule_label() -> str:
+    """When the weekly digest runs, for the card: "Sunday at 5 pm"."""
+    try:
+        h, m = map(int, shared.EVENT_SCOUT_TIME.split(":"))
+        at = clock(datetime.combine(date.today(), time(h, m)))
+        return f"{_DAY_NAMES[WEEKDAYS.index(shared.EVENT_SCOUT_DAY)]} at {at}"
+    except (ValueError, IndexError):
+        return ""
+
+
+async def skip_pick(
+    client: CalDAVCalendarClient, cal_href: str, href: str, ev: CalendarEvent, *, via: str = "chat"
+) -> ActionResult:
+    """Delete a pick from the scout's calendar and never suggest it again."""
+    cand = _as_candidate(ev)
+    try:
+        ok = await client.delete_event(cal_href, href)
+    except httpx.HTTPError as e:
+        logger.warning("[EVENT_SCOUT] Skipping a pick failed: %s at %s", exc_brief(e), exc_where(e))
+        ok = False
+    EVENT_SCOUT_ACTIONS_TOTAL.labels(action="skip", result="ok" if ok else "error", via=via).inc()
+    if not ok:
+        return ActionResult(False, "I couldn't remove it from the After 5 calendar; try again in a bit.", "failed")
+    keys = [ev.id.removeprefix("caldav:"), seen_key(ev.title, ev.start)]
+    await asyncio.to_thread(_set_status, keys, "skipped")
+    return ActionResult(True, f"Skipped: {cand.title} ({when(cand.start)}). It's off the After 5 calendar.")
+
+
+async def keep_pick(
+    client: CalDAVCalendarClient, cal_href: str, href: str, ev: CalendarEvent, *, via: str = "chat"
+) -> ActionResult:
+    """Put a pick on the real calendar (through calendar_sources, the one
+    write path: CALENDAR_WRITE metrics), then drop the suggestion."""
     from orchestrator import calendar_sources
 
+    cand = _as_candidate(ev)
     description = ev.description.split("Suggested by Jess's After 5 scout")[0].strip()
     minutes = max(1, int((ev.end - ev.start).total_seconds() // 60))
     resp = await calendar_sources.create_event(
@@ -1953,15 +2020,190 @@ async def tool_event_scout(arguments: dict) -> str:
         url=cand.url,
     )
     if not resp.success:
-        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="keep", result="error").inc()
-        return f"I couldn't add it to your calendar: {resp.error or 'calendar error'}."
-    # A copy left behind is hidden from reads and cleaned up once it's over.
+        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="keep", result="error", via=via).inc()
+        return ActionResult(False, f"I couldn't add it to your calendar: {resp.error or 'calendar error'}.", "failed")
+    # A copy left behind is hidden from reads, left out of the list once marked
+    # kept, and cleaned up once it's over.
     with contextlib.suppress(httpx.HTTPError):
         await client.delete_event(cal_href, href)
-    await asyncio.to_thread(_set_status, keys, "kept")
-    EVENT_SCOUT_ACTIONS_TOTAL.labels(action="keep", result="ok").inc()
+    await asyncio.to_thread(_set_status, [ev.id.removeprefix("caldav:"), seen_key(ev.title, ev.start)], "kept")
+    EVENT_SCOUT_ACTIONS_TOTAL.labels(action="keep", result="ok", via=via).inc()
     target = resp.events[0].calendar_name if resp.events else "your"
-    return _frame(f"Kept: {cand.title}, {when(cand.start)}. It's on your {target} calendar now.")
+    return ActionResult(True, f"Kept: {cand.title}, {when(cand.start)}. It's on your {target} calendar now.")
+
+
+async def _scout_calendar() -> tuple[Optional[CalDAVCalendarClient], Optional[str], str, Optional[BaseException]]:
+    """(client, the scout calendar's href, problem, the exception behind a
+    calendar_error). problem: "" | "no_calendar" (CalDAV off or the calendar
+    not created) | "calendar_error". Doesn't log: callers decide how often."""
+    client = get_caldav_client(http_client=shared._http)
+    if not client.is_configured:
+        return None, None, "no_calendar", None
+    try:
+        href = await client.find_calendar(shared.EVENT_SCOUT_CALENDAR)
+    except Exception as e:  # answered, never raised
+        return client, None, "calendar_error", e
+    return client, href, "" if href else "no_calendar", None
+
+
+_dash_last: tuple[str, str] = ("", "")
+
+
+def _note_dashboard_read(result: str, e: Optional[BaseException] = None) -> None:
+    """Count every card read; log only when the outcome changes (one WARNING per
+    outage, an INFO on recovery), not once per poll of every open screen."""
+    global _dash_last
+    EVENT_SCOUT_DASHBOARD_READS_TOTAL.labels(result=result).inc()
+    key = (result, exc_brief(e) if e is not None else "")
+    if key == _dash_last:
+        return
+    prev, _dash_last = _dash_last, key
+    if result == "calendar_error" and e is not None:
+        logger.warning(
+            "[EVENT_SCOUT] Dashboard calendar read failing: %s at %s (logged again when it changes)",
+            exc_brief(e),
+            exc_where(e),
+        )
+    elif prev[0] == "calendar_error":
+        logger.info("[EVENT_SCOUT] Dashboard calendar read: calendar_error -> %s", result)
+
+
+async def dashboard_state() -> dict[str, Any]:
+    """What the dashboard card shows: this week's picks still on the scout's
+    calendar (not kept or skipped) and the last digest's "playing this week"."""
+    now = datetime.now(_tz())
+    state: dict[str, Any] = {
+        "ok": True,
+        "enabled": True,
+        "calendar_ready": False,
+        "calendar_name": shared.EVENT_SCOUT_CALENDAR,
+        "schedule": schedule_label(),
+        "problem": "",
+        "picks": [],
+        "playing": await asyncio.to_thread(load_playing, now),
+    }
+    client, cal_href, problem, err = await _scout_calendar()
+    if problem or client is None or cal_href is None:
+        state["problem"] = problem
+        _note_dashboard_read(problem or "calendar_error", err)
+        return state
+    try:
+        items = await _current_picks(client, cal_href, now)
+    except Exception as e:
+        state["problem"] = "calendar_error"
+        _note_dashboard_read("calendar_error", e)
+        return state
+    picks = []
+    for _h, ev in items:
+        try:
+            payload = pick_payload(ev)
+        except _BAD_EVENT:  # one odd event (edited on the phone) never sinks the card
+            continue
+        if payload["id"]:
+            picks.append(payload)
+    state["calendar_ready"] = True
+    state["picks"] = picks
+    _note_dashboard_read("ok")
+    return state
+
+
+async def act_on_pick(pid: str, action: str) -> ActionResult:
+    """Keep or skip the pick with dashboard id ``pid`` (a user's tap: every
+    failure is logged and counted, ``via="dashboard"``)."""
+    if action not in ("keep", "skip") or not _PICK_ID_RE.fullmatch(pid or ""):
+        return ActionResult(False, "Unknown pick or action.", "bad_request")
+    async with _pick_lock:
+        client, cal_href, problem, err = await _scout_calendar()
+        items: list[tuple[str, CalendarEvent]] = []
+        if not problem and client is not None and cal_href is not None:
+            try:
+                items = await _current_picks(client, cal_href, datetime.now(_tz()))
+            except Exception as e:
+                problem, err = "calendar_error", e
+        if problem or client is None or cal_href is None:
+            if err is not None:
+                logger.warning(
+                    "[EVENT_SCOUT] Dashboard %s: calendar read failed: %s at %s", action, exc_brief(err), exc_where(err)
+                )
+            outcome = problem or "calendar_error"
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result=outcome, via="dashboard").inc()
+            return ActionResult(False, "I couldn't reach the After 5 calendar just now.", outcome)
+        match = next(((h, e) for h, e in items if pick_id(e) == pid), None)
+        if match is None:
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="gone", via="dashboard").inc()
+            return ActionResult(False, "That pick isn't on the After 5 calendar any more.", "gone")
+        href, ev = match
+        act = keep_pick if action == "keep" else skip_pick
+        return await act(client, cal_href, href, ev, via="dashboard")
+
+
+async def tool_event_scout(arguments: dict) -> str:
+    """Handler for the ``event_scout`` chat tool."""
+    global _last_find
+    action = str(arguments.get("action") or "list").strip().lower()
+    if not shared.EVENT_SCOUT_ENABLED:
+        return "The After 5 scout is turned off."
+    tz = _tz()
+    now = datetime.now(tz)
+    client = get_caldav_client(http_client=shared._http)
+    if action == "find":
+        if _last_find and _time.monotonic() - _last_find < FIND_MIN_INTERVAL_S:
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result="too_soon", via="chat").inc()
+            return "I looked a few minutes ago; the picks are on the After 5 calendar (ask me to list them)."
+        try:
+            result = await run_scout(now + timedelta(minutes=30), now + timedelta(days=7), trigger="chat")
+        except Exception as e:  # counted and answered; never a tool crash
+            logger.error("[EVENT_SCOUT] Chat run failed: %s at %s", exc_brief(e), exc_where(e))
+            EVENT_SCOUT_RUNS_TOTAL.labels(trigger="chat", outcome="error").inc()
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result="error", via="chat").inc()
+            return "The After 5 scout hit an error while looking; try again in a bit."
+        if result.outcome in ("ok", "no_picks"):
+            _last_find = _time.monotonic()  # only a run that worked holds off the next one
+        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="find", result=result.outcome, via="chat").inc()
+        return _frame(digest_text(result, with_links=True, budget=TOOL_BUDGET))
+    if action not in ("list", "keep", "skip"):
+        return "Unknown action. Use list, keep, skip or find."
+    try:
+        cal_href = await client.find_calendar(shared.EVENT_SCOUT_CALENDAR) if client.is_configured else None
+        if not cal_href:
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="no_calendar", via="chat").inc()
+            return f'There\'s no "{shared.EVENT_SCOUT_CALENDAR}" calendar yet, so there are no picks.'
+        items = await _current_picks(client, cal_href, now)
+    except Exception as e:  # answered, never raised
+        logger.warning("[EVENT_SCOUT] Tool calendar read failed: %s at %s", exc_brief(e), exc_where(e))
+        EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="calendar_error", via="chat").inc()
+        return "I couldn't reach the calendar just now."
+
+    if action == "list":
+        EVENT_SCOUT_ACTIONS_TOTAL.labels(action="list", result="ok", via="chat").inc()
+        lines = [pick_line(_as_candidate(e), i) for i, (_h, e) in enumerate(items, start=1)]
+        head = f"After 5 picks ({len(items)}):" if items else "No After 5 picks on the calendar right now."
+        runs = await asyncio.to_thread(_load_runs, now)
+        body = [head, *lines]
+        if runs:
+            body += ["Playing this week:", *runs]
+        return _frame("\n".join(body))
+
+    index, why = resolve_pick(items, str(arguments.get("pick") or ""), now)
+    if index is None:
+        EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="unclear", via="chat").inc()
+        listing = "\n".join(pick_line(_as_candidate(e), i) for i, (_h, e) in enumerate(items, start=1))
+        return _frame(f"{why}\n{listing}" if listing else why)
+    href, ev = items[index]
+    async with _pick_lock:
+        # Re-check under the lock: a dashboard tap may have kept or skipped it
+        # since the list above was read.
+        try:
+            still = {h for h, _e in await _current_picks(client, cal_href, now)}
+        except Exception as e:  # answered, never raised
+            logger.warning("[EVENT_SCOUT] Tool calendar read failed: %s at %s", exc_brief(e), exc_where(e))
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="calendar_error", via="chat").inc()
+            return "I couldn't reach the calendar just now."
+        if href not in still:
+            EVENT_SCOUT_ACTIONS_TOTAL.labels(action=action, result="unclear", via="chat").inc()
+            return "That pick was just kept or skipped somewhere else; ask me for the list again."
+        result = await (skip_pick if action == "skip" else keep_pick)(client, cal_href, href, ev, via="chat")
+    return _frame(result.message) if result.ok else result.message
 
 
 def _frame(text: str) -> str:

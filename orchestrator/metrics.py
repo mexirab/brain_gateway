@@ -2921,10 +2921,22 @@ EVENT_SCOUT_SOURCE_FETCH_TOTAL = Counter(
 for _k in ("ics", "jsonld", "eventbrite", "cards", "shopify"):
     for _r in ("ok", "empty", "refused", "timeout", "error"):
         EVENT_SCOUT_SOURCE_FETCH_TOTAL.labels(kind=_k, result=_r)
-# action: list | keep | skip | find. result: ok | unclear | error | no_calendar |
-# calendar_error | too_soon, and for find the run outcome.
+# action: list | keep | skip | find. result: ok | unclear (the chat's words named no
+# one pick) | gone (the dashboard's pick isn't there any more) | bad_request | error |
+# no_calendar | calendar_error | too_soon, and for find the run outcome.
+# via: chat (the event_scout tool) | dashboard (AfterFiveCard's Keep / Skip).
 EVENT_SCOUT_ACTIONS_TOTAL = Counter(
     "bgw_event_scout_actions_total",
-    "event_scout chat tool calls",
-    ["action", "result"],
+    "After 5 scout actions: the event_scout chat tool and the dashboard card's Keep / Skip",
+    ["action", "result", "via"],
 )
+# The dashboard card's reads (GET /api/event-scout). result: ok | no_calendar |
+# calendar_error. Its failure log is change-only (one line per outage, not per poll),
+# so this counter is the per-read signal.
+EVENT_SCOUT_DASHBOARD_READS_TOTAL = Counter(
+    "bgw_event_scout_dashboard_reads_total",
+    "After 5 dashboard card reads",
+    ["result"],
+)
+for _r in ("ok", "no_calendar", "calendar_error"):
+    EVENT_SCOUT_DASHBOARD_READS_TOTAL.labels(result=_r)

@@ -1,4 +1,5 @@
 import CalendarCard from '@/components/dashboard/CalendarCard';
+import AfterFiveCard from '@/components/dashboard/AfterFiveCard';
 import TasksCard from '@/components/dashboard/TasksCard';
 import RemindersCard from '@/components/dashboard/RemindersCard';
 import FocusTimerCard from '@/components/dashboard/FocusTimerCard';
@@ -18,6 +19,7 @@ export default function DashboardPage() {
         <TasksCard />
         <RemindersCard />
         <SelfcareTodayCard />
+        <AfterFiveCard />
         <FocusTimerCard />
         <ProgressCard />
         <AnnouncementHistoryCard />
