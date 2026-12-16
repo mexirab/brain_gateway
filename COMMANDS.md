@@ -253,6 +253,9 @@ ssh labadmin@10.0.0.195 "nvidia-smi --query-gpu=index,memory.used,memory.total -
 # ComfyUI on GPU1 (Jupiter-only port; tts/comfyui-helios.service): health from Jupiter, journal on Helios
 curl -s -m 3 http://10.0.0.195:8188/system_stats | head -c 300
 ssh labadmin@10.0.0.195 "systemctl status comfyui --no-pager; journalctl --namespace=comfyui -b --no-pager -n 50"
+# Use ComfyUI's own editor yourself (from your computer; SSH tunnel to Helios's 127.0.0.1, Ctrl+C closes it).
+# Read docs/PICTURES_AND_VIDEOS.md → Using ComfyUI yourself first: the queue buttons hit Jess's jobs too.
+bash scripts/comfyui-tunnel.sh
 
 # Rollback to the Qwen4 Q8 brain (both GPUs, 262K): header of tts/llama-server-primary-qwen4-q8.service
 # TTS back on Helios GPU1 (Jupiter's voice card unusable): header of tts/llama-server-primary-flash-next.service

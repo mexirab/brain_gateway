@@ -383,6 +383,22 @@ groups:
           summary: "Disk >90% full on {{ $labels.node }} {{ $labels.mountpoint }}"
           description: "{{ $labels.mountpoint }} on {{ $labels.node }} is {{ $value | humanizePercentage }} full. On /mnt/mirror (the media mirror), run `du` first: a sudden huge file in an Audiobookshelf or Immich folder is worth treating as an attack, and /mnt/mirror/.deleted/<stamp>/ holds the only copies of what left the source in the last 30 days, so remove those last, oldest stamp first, and only once you know what they are. Find the space with `sudo du -xh --max-depth=2 {{ $labels.mountpoint }} | sort -h | tail -20` and `docker system df`. On /mnt/logging, Prometheus (30d) and Loki (720h) are time-retained only, with no size cap — if `du` points at loki/, find the noisy source in Grafana Explore with `topk(10, sum by (service_name, container, host) (bytes_over_time({service_name=~\".+\"}[24h])))`. Free space before it hits 100 %: a full /mnt/logging stops Prometheus and Loki writing, which can take all alerting down with them."
 
+      # ComfyUI's 2 GiB RAM folder on Helios (tts/run-comfyui.mount): Jess's start
+      # photos and outputs, plus the owner's editor previews (scripts/comfyui-tunnel.sh).
+      # Full = her next upload or save fails. The 2 h age cleanup barely runs
+      # (daily timer, first run 15 min after each wake), so in practice this means
+      # the editor filled it. No series while Helios sleeps (a sleep empties it),
+      # so it is silent then; no node pin, so it follows the mount. Quiet, 24h
+      # repeat (standing until cleaned). job= pinned like DiskSpaceLow above.
+      - alert: ComfyUITmpfsLow
+        expr: node_filesystem_avail_bytes{job="node-exporter", mountpoint="/run/comfyui"} / node_filesystem_size_bytes{job="node-exporter", mountpoint="/run/comfyui"} < 0.20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ComfyUI's RAM folder on {{ $labels.node }} is over 80% full"
+          description: "/run/comfyui on {{ $labels.node }} has {{ $value | humanizePercentage }} free (2 GiB tmpfs). Full, Jess's next picture fails: from text as an error card, from a photo as 'the image box isn't answering' (outcome unreachable, HTTPStatusError while Helios is awake). On Helios (`ssh -J labadmin@jupiter-amds labadmin@10.0.0.195`), see what fills it: `sudo -u comfyui du -xh --max-depth=2 /run/comfyui`. Safe to empty: editor previews `sudo -u comfyui find /run/comfyui/temp -type f -delete`; Jess's collected copies `sudo -u comfyui find /run/comfyui/output/jess -type f -mmin +30 -delete`; her old start photos `sudo -u comfyui find /run/comfyui/input/jess -type f -mmin +90 -delete`. Leave the rest of output/ (the owner's own results). Last resort `sudo systemctl restart comfyui` empties everything, those and running jobs included: check `curl -s http://127.0.0.1:8188/prompt` (queue_remaining) first, never /queue or /history (they hold Jess's prompts). Runbook: monitoring/README.md, Pictures + videos."
+
       # The brain runs on the Helios RTX 5090 (GPU0) alone since 2026-12-08
       # (llama-server-primary.service, Qwen4-35B-A3B-Unbound Q4_K_M at 64K): ~7 GiB free
       # after a photo and a 60K-token prompt; GPU1 (RTX PRO 5000) is left free. The
