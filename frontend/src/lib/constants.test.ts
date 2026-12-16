@@ -52,11 +52,20 @@ describe('CLUSTER_NODES topology (2026-11-26 ground truth)', () => {
     expect(svc).not.toMatch(/vLLM|Whisper/);
   });
 
-  it('keeps Saturn as a backup box only (no TTS, vision or expert probes)', () => {
+  it('keeps Saturn as the backup + songs box (no TTS, vision or expert probes)', () => {
     expect(byId.saturn.serviceKeys).toHaveLength(0);
     const svc = byId.saturn.services.join(' ');
     expect(svc).toMatch(/backup/i);
     expect(svc).not.toMatch(/TTS|Expert/i);
+  });
+
+  it('lists ComfyUI under Helios, not Saturn (make_media moved 2026-12-08)', () => {
+    expect(byId.helios.services.join(' ')).toMatch(/ComfyUI/);
+    // Saturn keeps a disabled rollback copy, but the page shows what runs.
+    expect(byId.saturn.services.join(' ')).not.toMatch(/comfyui/i);
+    expect(byId.saturn.services.join(' ')).toMatch(/ACE-Step/);
+    // Startup-only probe: must not make a sleeping Helios look online.
+    expect(byId.helios.serviceKeys).not.toContain('comfyui');
   });
 
   it('does not hard-code a stale model name or RAG doc count', () => {

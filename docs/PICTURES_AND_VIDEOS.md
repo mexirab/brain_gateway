@@ -113,7 +113,8 @@ on the first busy days.
 
 ComfyUI has **no login**. Anyone who reaches it can queue work, read every
 queued graph (prompts included), and download inputs and outputs. So each box
-lets only Jess in, in its own way:
+lets only Jess in, in its own way (plus, on Helios, the owner's SSH tunnel:
+Using ComfyUI yourself below):
 
 ### Helios (live): RTX PRO 5000, Jupiter-only LAN port
 
@@ -163,9 +164,74 @@ checks, rollback. In short:
   must then allow 10.0.0.195:8188 for the orchestrator, or every job reports
   `unreachable`.
 
+#### Using ComfyUI yourself (SSH tunnel)
+
+To work in ComfyUI's own editor without Jess, run this from your computer:
+
+```bash
+bash scripts/comfyui-tunnel.sh
+```
+
+It checks Jupiter, then Helios and ComfyUI, opens an SSH tunnel through Jupiter
+that ends on Helios's own `127.0.0.1:8188`, and once it answers opens
+`http://127.0.0.1:8188` (in your browser on a Mac; elsewhere open it yourself).
+Ctrl+C closes it. Your SSH key is the login: nothing on the servers changes,
+no port opens on them, and the IP filter is untouched (the tunnel arrives as
+`127.0.0.1`, which it already admits). The only new port is on your own
+computer's `127.0.0.1`, while the script runs. Overrides: `COMFYUI_TUNNEL_JUMP`,
+`COMFYUI_TUNNEL_HOST`, `COMFYUI_TUNNEL_PORT` (header of the script).
+
+- **Wake Helios first** (ask Jess, or its smart plug in HA). ComfyUI starts
+  after the brain on a wake, so give it a couple of minutes. Sleep is manual,
+  but Jess's "busy, not now" check only counts her own jobs: anyone who asks
+  her to put Helios to sleep cuts your session and your render.
+- **Your results live in RAM.** Outputs and uploads are on the `/run/comfyui`
+  tmpfs: gone at every ComfyUI restart and every Helios sleep, and a
+  once-a-day cleanup deletes anything over 2 h old (after a wake it first runs
+  15 min in, so a short session is emptied only by the sleep). Download what
+  you want right away.
+  PNGs carry no workflow (`--disable-metadata`).
+- **Saved workflows stay on Helios's disk.** The editor's Save (and its own
+  settings) go to `/var/lib/comfyui/user`, which survives sleeps and is
+  readable by anything that reaches the port. Export downloads a workflow to
+  your computer instead; use that for anything private.
+- **Same locked-down box.** Offline, core nodes only: no ComfyUI-Manager, no
+  custom nodes, no model downloads. A new model is copied onto Helios by hand
+  (Model files above). RAM is capped (`MemoryMax=32G`, OOM killer's first
+  pick): a graph past it kills ComfyUI, and the restart wipes the RAM folder,
+  your files and Jess's in-flight jobs alike. Five crashes in 30 min leave it
+  down until `sudo systemctl reset-failed comfyui && sudo systemctl start
+  comfyui` on Helios. Uploads: 16 MB each, in the same 2 GiB RAM folder Jess
+  uses. Your previews land there too (`temp`, cleaned with the rest); if it
+  runs low you get the quiet `ComfyUITmpfsLow` notice (`monitoring/README.md`
+  → Pictures + videos has the fix).
+- **One queue, and its buttons are global.** Your jobs and Jess's share it:
+  a long video of yours makes her pictures wait past her deadlines (20 min
+  picture, 60 min video) and she reports a timeout. Clear queue, Clear
+  history and the global Interrupt hit her jobs too: her card then says the
+  box restarted (`lost`) or hit an error, and the `make_media` panels count
+  it. Cancel your own job from its own row. Jess never interrupts yours.
+- **While the tunnel is open**, any program on your computer can use ComfyUI
+  at `localhost:8188`: queue or cancel jobs, see the queue and history (Jess's
+  prompts included) and download her start photos and outputs from the last
+  few hours. ComfyUI refuses ordinary requests from other websites (checked
+  2026-12-16: a cross-site POST gets 403), but a DNS-rebinding page could still
+  get through. Close the tunnel when you are done; `COMFYUI_TUNNEL_PORT=<other>`
+  dodges pages that guess the default 8188.
+- **The editor itself goes online.** ComfyUI on Helios is offline, but the
+  editor runs in your browser, which asks `api.comfy.org` for release notes
+  (seen 2026-12-16). Your prompts go only to Helios.
+- **Never make it permanent.** No Tailscale Serve route, proxy or launcher
+  tile (that arrives as Jupiter and opens the no-login port to everything that
+  can reach the route), and no tunnel left running in the background or at
+  login (`ssh -f`, autossh, a `LocalForward` in `~/.ssh/config`).
+
 ### Saturn (rollback): RTX 3090 behind Tailscale Serve
 
-ComfyUI on Saturn stays installed (`comfyui.service` there, enabled at boot).
+ComfyUI on Saturn stays installed (`comfyui.service` there, disabled: it
+conflicts with ACE-Step on the same 3090, see "Back to Saturn" under Turning it on). Its
+Tailscale Serve route on `:8188` stays configured, so a rollback is a unit
+start, not a re-setup.
 
 - Run it on loopback (`--listen 127.0.0.1`, never `0.0.0.0`) and publish it
   on the tailnet with Tailscale Serve:

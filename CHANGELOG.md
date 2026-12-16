@@ -29,6 +29,31 @@ A security review on 2026-12-15 confirmed that on `main` the bare to-do list nam
 
 ---
 
+## [Unreleased] — ComfyUI on Helios: owner's own editor access, RAM-folder cleanup + alert, dead Saturn tile gone (2026-12-16)
+
+### Why
+The launcher still linked ComfyUI on Saturn, which moved to Helios on 2026-12-08 (the link was dead). The owner also wants to use ComfyUI's editor directly, without Jess. On Helios ComfyUI has no login and answers Jupiter only, so a link or proxy is off the table by design.
+
+### Added
+- **`scripts/comfyui-tunnel.sh`**: on-demand SSH tunnel from the owner's computer through Jupiter to ComfyUI on Helios's `127.0.0.1:8188` (SSH keys are the login; nothing changes on the servers). Checks Jupiter, then Helios and ComfyUI, with a distinct message for each failure; opens the browser on a Mac once the tunnel answers. Optional `COMFYUI_TUNNEL_JUMP` / `_HOST` / `_PORT`.
+- **`ComfyUITmpfsLow`** (quiet Pushover, 24h repeat): ComfyUI's 2 GiB RAM folder `/run/comfyui` on Helios under 20 % free for 10 min. When full, Jess's next picture fails (from a photo it looks like "box isn't answering"). Runbook in `monitoring/README.md` → Pictures + videos: commands run as the `comfyui` user and never touch the owner's own results.
+- Tmpfiles cleanup now covers `/run/comfyui/temp` (editor previews) besides `input` and `output` (`tts/comfyui-helios.service` step 6).
+- `docs/PICTURES_AND_VIDEOS.md` → Using ComfyUI yourself: what the owner shares with Jess (one queue, global Clear/Interrupt buttons, the RAM folder and cap), where files live (RAM outputs; Save persists on Helios's disk), what can reach the tunnel while open (checked: cross-site POST gets 403), and never making it permanent.
+
+### Changed
+- Dashboard architecture page (`frontend/src/lib/constants.ts`): ComfyUI listed under Helios; Saturn lists ACE-Step songs. `comfyui` stays out of Helios's status keys (a startup-only probe would make a sleeping Helios look online).
+- `tts/comfyui-helios.service` header (comments only, no reinstall needed): the owner's tunnel as a known way in; the user directory also keeps saved workflows.
+- `docs/PICTURES_AND_VIDEOS.md`: Saturn's ComfyUI is disabled (it conflicts with ACE-Step), not enabled at boot.
+
+### Removed (live, not in the repo)
+- The dead `ComfyUI (Saturn)` tile from the Homepage launcher on Jupiter (`/opt/homepage/config/services.yaml`, backup `services.yaml.bak-20261216-pre-comfyui`). The repo's `homepage/` folder is out of date against `/opt/homepage` (pre-existing).
+
+### Upgrade
+- On a ComfyUI-on-Helios install, add `e /run/comfyui/temp - - - 2h` to `/etc/tmpfiles.d/comfyui.conf` (done on Helios 2026-12-16; backup `comfyui.conf.bak-20261216`).
+- The alert and its route ship with the normal monitoring deploy on merge.
+
+---
+
 ## [Unreleased] — Work and personal tasks, work first during work hours (2026-12-15)
 
 ### Why

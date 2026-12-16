@@ -156,8 +156,10 @@ route:
     #     until `sudo apt full-upgrade`, and matters at the next reboot.
     #   PantryLedgerPruneFailing — the daily pantry_events prune failed two runs
     #     in a row: the ledger grows over days, so once a day is enough.
+    #   ComfyUITmpfsLow — ComfyUI's 2 GiB RAM folder on Helios over 80 % full:
+    #     stays until someone empties it or the daily cleanup does.
     - matchers:
-        - alertname=~"DiskSpaceLow|HighVRAMUsage|HeliosBrainGPUUnmatched|TTSGPUMemoryLow|TTSGPUUnmonitored|NvidiaModuleMissing|PantryLedgerPruneFailing"
+        - alertname=~"DiskSpaceLow|HighVRAMUsage|HeliosBrainGPUUnmatched|TTSGPUMemoryLow|TTSGPUUnmonitored|NvidiaModuleMissing|PantryLedgerPruneFailing|ComfyUITmpfsLow"
       receiver: "pushover-quiet"
       repeat_interval: 24h
     # Container -> host firewall on Jupiter (scripts/container-firewall/). A stopped
