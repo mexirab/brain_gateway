@@ -45,6 +45,14 @@ finance:
   retirement_target_age: 62
   current_age: 30
 
+# Work hours: inside this window Jess puts work tasks and projects first,
+# outside it personal ones. Local time; start must be before end. Also
+# editable in Settings → Work Hours. An empty days list = never work time.
+work:
+  days: [mon, tue, wed, thu, fri]
+  start: "09:00"
+  end: "17:00"
+
 # LLM Backend Configuration (optional)
 # =====================================
 # Omit this section entirely to use env vars (MODEL_URL, FALLBACK_MODEL_URL, etc.)

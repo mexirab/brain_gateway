@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { User, Heart, Moon, Plane, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette, Music } from 'lucide-react';
+import { User, Heart, Moon, Plane, Repeat, Sunrise, Volume2, Dumbbell, AudioLines, Bell, Palette, Music, Briefcase } from 'lucide-react';
 import AppearancePanel from '@/components/settings/AppearancePanel';
 import IdentityPanel from '@/components/settings/IdentityPanel';
 import MediaPresetsPanel from '@/components/settings/MediaPresetsPanel';
 import SelfcarePanel from '@/components/settings/SelfcarePanel';
 import QuietHoursPanel from '@/components/settings/QuietHoursPanel';
+import WorkHoursPanel from '@/components/settings/WorkHoursPanel';
 import RecurringRemindersPanel from '@/components/settings/RecurringRemindersPanel';
 import RoutinesPanel from '@/components/settings/RoutinesPanel';
 import SpeakersPanel from '@/components/settings/SpeakersPanel';
@@ -24,6 +25,7 @@ export type PanelKey =
   | 'appearance'
   | 'selfcare'
   | 'quiet'
+  | 'work'
   | 'vacation'
   | 'routines'
   | 'speakers'
@@ -45,6 +47,7 @@ const TABS: Tab[] = [
   { key: 'appearance', label: 'Appearance', icon: Palette, description: 'Light, dark or follow the device' },
   { key: 'selfcare', label: 'Selfcare Nudges', icon: Heart, description: 'Meals, water, meds, movement' },
   { key: 'quiet', label: 'Quiet Hours', icon: Moon, description: 'Do-not-disturb window' },
+  { key: 'work', label: 'Work Hours', icon: Briefcase, description: 'When work tasks come first' },
   { key: 'vacation', label: 'Vacation Mode', icon: Plane, description: 'Keep Jess off the house speakers' },
   { key: 'routines', label: 'Routines', icon: Sunrise, description: 'Morning + evening step-by-step flows' },
   { key: 'speakers', label: 'Speakers', icon: Volume2, description: 'Per-category speaker routing' },
@@ -69,6 +72,7 @@ export default function SettingsPage() {
     appearance: false,
     selfcare: false,
     quiet: false,
+    work: false,
     vacation: false,
     routines: false,
     speakers: false,
@@ -166,6 +170,7 @@ export default function SettingsPage() {
           {active === 'appearance' && <AppearancePanel />}
           {active === 'selfcare' && <SelfcarePanel registerDirty={registerDirty} />}
           {active === 'quiet' && <QuietHoursPanel registerDirty={registerDirty} />}
+          {active === 'work' && <WorkHoursPanel registerDirty={registerDirty} />}
           {active === 'vacation' && <VacationPanel onChange={setVacationOn} />}
           {active === 'routines' && <RoutinesPanel registerDirty={registerDirty} />}
           {active === 'speakers' && <SpeakersPanel registerDirty={registerDirty} />}

@@ -365,3 +365,88 @@ def test_get_data_reflects_weekends_off(monkeypatch, tmp_path: Path):
     assert "Vyvanse 30mg (Mon–Fri)" in out
     # and the same hint rides the injected prompt block
     assert "Vyvanse 30mg (Mon–Fri)" in data_manager.get_structured_facts_block()
+
+
+# ---------------------------------------------------------------------------
+# Work / personal projects (work first during work hours)
+# ---------------------------------------------------------------------------
+
+
+def _three_projects(data_manager):
+    data_manager.add_project("Garage", priority="high")
+    data_manager.add_project("Vendor review", priority="medium", area="work")
+    data_manager.add_project("Q4 plan", priority="low", area="work")
+
+
+def test_add_project_keeps_the_area(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    assert "work project" in data_manager.add_project("Vendor review", area="work")
+    data_manager.add_project("Garage")
+    areas = {p["name"]: p["area"] for p in data_manager.get_projects()["active"]}
+    assert areas == {"Vendor review": "work", "Garage": "personal"}
+
+
+def test_projects_compact_follows_work_hours(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    _three_projects(data_manager)
+    monkeypatch.setattr(data_manager, "preferred_area", lambda now=None: "work")
+    assert data_manager.render_projects_compact(top_n=2) == "Vendor review (work); Q4 plan (work)"
+    monkeypatch.setattr(data_manager, "preferred_area", lambda now=None: "personal")
+    assert data_manager.render_projects_compact(top_n=2) == "Garage; Vendor review (work)"
+
+
+def test_untagged_projects_read_as_personal(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    data_manager.save_projects({"active": [{"name": "Old one", "priority": "high"}]})
+    monkeypatch.setattr(data_manager, "preferred_area", lambda now=None: "work")
+    assert data_manager.render_projects_compact() == "Old one"
+
+
+def test_set_project_area_via_update_data(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    data_manager.add_project("Garage")
+    out = data_manager.handle_update_data("set_project_area", "garage", area="work")
+    assert "now a work project" in out
+    assert data_manager.get_projects()["active"][0]["area"] == "work"
+    assert "already" in data_manager.handle_update_data("set_project_area", "Garage", area="work")
+    assert "work project or a personal one" in data_manager.handle_update_data("set_project_area", "Garage")
+    assert "not found" in data_manager.handle_update_data("set_project_area", "Nope", area="work")
+
+
+def test_add_project_via_update_data_defaults_personal(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    data_manager.handle_update_data("add_project", "Garage", area=None)
+    assert data_manager.get_projects()["active"][0]["area"] == "personal"
+
+
+def test_projects_markdown_shows_area(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+
+    paths = _point_paths_at_tmp(monkeypatch, tmp_path)
+    data_manager._generate_projects_md({"active": [{"name": "Vendor review", "area": "work"}, {"name": "Garage"}]})
+    md = paths["projects_md"].read_text()
+    assert "**Area:** Work" in md and "**Area:** Personal" in md
+
+
+async def test_update_data_tool_passes_project_area(monkeypatch, tmp_path: Path):
+    from orchestrator import data_manager
+    from orchestrator.tool_handlers import execute_tool
+
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    # No category/priority/goal: the tool passes them as None, which must mean the defaults.
+    out = await execute_tool("update_data", {"action": "add_project", "name": "Vendor review", "area": "work"})
+    assert "Added work project" in out
+    project = data_manager.get_projects()["active"][0]
+    assert (project["area"], project["priority"], project["goal"]) == ("work", "medium", "")
+    await execute_tool("update_data", {"action": "set_project_area", "name": "Vendor review", "area": "personal"})
+    assert data_manager.get_projects()["active"][0]["area"] == "personal"

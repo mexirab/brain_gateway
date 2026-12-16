@@ -649,6 +649,8 @@ def init_db():
             ("workout_sets", "rest_seconds", "INTEGER"),
             # Light Phone: which app a pairing is, for tool-locked routes (light_push).
             ("light_devices", "tool", "TEXT NOT NULL DEFAULT ''"),
+            # Backlog task area, work | personal (work_hours.py decides which goes first).
+            ("tasks", "area", "TEXT NOT NULL DEFAULT 'personal'"),
         ]
         for table, col_name, col_def in _workout_migrations:
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -870,13 +872,14 @@ def add_task(
     source: str = "chat",
     notes: Optional[str] = None,
     due_date: Optional[str] = None,
+    area: str = "personal",
 ) -> None:
-    """Insert a task into the backlog."""
+    """Insert a task into the backlog. ``area`` is work | personal (the caller normalizes it)."""
     with get_db() as conn:
         conn.execute(
-            """INSERT OR REPLACE INTO tasks (id, text, status, priority, source, notes, due_date, created_at)
-               VALUES (?, ?, 'open', ?, ?, ?, ?, ?)""",
-            (task_id, text, priority, source, notes, due_date, datetime.now().isoformat()),
+            """INSERT OR REPLACE INTO tasks (id, text, status, priority, source, notes, due_date, created_at, area)
+               VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?)""",
+            (task_id, text, priority, source, notes, due_date, datetime.now().isoformat(), area),
         )
 
 
@@ -927,10 +930,16 @@ def drop_task(task_id: str) -> bool:
 
 
 def update_task(
-    task_id: str, *, priority: Optional[str] = None, notes: Optional[str] = None, due_date: Optional[str] = None
+    task_id: str,
+    *,
+    priority: Optional[str] = None,
+    notes: Optional[str] = None,
+    due_date: Optional[str] = None,
+    area: Optional[str] = None,
 ) -> bool:
-    """Update mutable fields of an open task; only provided fields change."""
-    fields = {"priority": priority, "notes": notes, "due_date": due_date}
+    """Update mutable fields of an open task; only provided fields change.
+    Column names are fixed here, never taken from the caller."""
+    fields = {"priority": priority, "notes": notes, "due_date": due_date, "area": area}
     sets = [f"{col} = ?" for col, val in fields.items() if val is not None]
     params = [val for val in fields.values() if val is not None]
     if not sets:

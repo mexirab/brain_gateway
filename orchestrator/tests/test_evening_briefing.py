@@ -222,6 +222,32 @@ async def test_parks_top_backlog_task(reset_shared, patch_evening_deps):
     assert "parking one thing" in text and "email the landlord" in text
 
 
+@pytest.mark.parametrize(
+    ("tomorrow_area", "parked"),
+    [
+        pytest.param("work", "send the Q3 numbers", id="workday-tomorrow"),
+        pytest.param("personal", "email the landlord", id="day-off-tomorrow"),
+    ],
+)
+async def test_park_follows_tomorrows_area(reset_shared, patch_evening_deps, monkeypatch, tomorrow_area, parked):
+    """The parked task is picked for tomorrow: a work task before a workday,
+    a personal one before a day off, whatever tonight's clock says."""
+    from orchestrator import work_hours
+
+    asked = []
+    monkeypatch.setattr(work_hours, "preferred_area_on", lambda day: asked.append(day) or tomorrow_area)
+    _, patches = patch_evening_deps(
+        open_tasks=[
+            {"text": "email the landlord", "priority": "high", "area": "personal"},
+            {"text": "send the Q3 numbers", "priority": "normal", "area": "work"},
+        ]
+    )
+    mocks = await _run_evening(patches)
+
+    mocks["set_state"].assert_called_once_with("parked_item", parked)
+    assert asked == [(datetime.now() + timedelta(days=1)).date()]
+
+
 async def test_active_focus_task_wins_over_backlog(reset_shared, patch_evening_deps):
     """An active focus session's task is parked instead of the backlog top."""
     shared = reset_shared

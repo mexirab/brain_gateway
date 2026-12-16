@@ -2140,6 +2140,7 @@ TOOL_INTENT_TOOLS = (
     "add_task",
     "complete_task",
     "drop_task",
+    "move_task",
     "pantry",
     "meal_plan",
     "spreadsheet",

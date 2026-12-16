@@ -29,6 +29,39 @@ A security review on 2026-12-15 confirmed that on `main` the bare to-do list nam
 
 ---
 
+## [Unreleased] — Work and personal tasks, work first during work hours (2026-12-15)
+
+### Why
+The owner wants work projects and tasks in Jess too, in the same backlog, marked as work or personal, with work getting priority. Priority applies during work hours only, so Jess doesn't push a work task at 9 pm on a Saturday.
+
+### Added
+- **`orchestrator/work_hours.py`**: which area goes first right now. The window is the profile's new `work:` section (`days`, `start`, `end`; default Mon–Fri 09:00–17:00 local; empty days = never). Inside it work items surface first, outside it personal ones; within an area the old order holds.
+- **Settings → Work Hours** (`WorkHoursPanel.tsx`, `GET/PUT /api/config/work_hours`, audited as `work_hours`): written to the profile overrides. Save stays off while a time is empty or start ≥ end.
+- **`tasks.area`** (`work` | `personal`, startup migration, default personal) and an `area` on active projects in `projects.yaml`.
+- **Tools**: `area` on `add_task`, `list_tasks` and `what_now`; new `move_task`; `update_data` action `set_project_area` and an `area` on `add_project`. The confirmation names the list. `move_task` is gated like `add_task`; `set_project_area` and a project's area are bound to the user's words like the other project fields.
+- **Dashboard**: `/tasks` gets a Work / Personal select, an All / Work / Personal filter, a per-task chip that retags with a 6 s Undo bar, and a Drop X visible on touch screens. `TasksCard` shows a Work badge.
+
+### Changed
+- Every reader that picks or lists tasks goes through `backlog_manager.ordered_open()`: `what_now`, `list_tasks` (Work / Personal headings), the prompt's open-tasks line ("(work)" tags plus a which-first note), `/api/tasks`, and the weekly review (work / personal counts). The prompt's ACTIVE PROJECTS line follows the same rule.
+- The evening briefing parks a task for tomorrow: a work task before a workday, a personal one before a day off.
+- `tool_intent`: "work list", "personal task" and the like count for the task family only with a write verb, so "what's on my work list?" stays a read.
+
+### Fixed
+- `update_data` `add_project` without a `category` failed with "Unknown category: None": the tool passes omitted fields as None, which now means the default.
+- An unquoted time in the profile YAML (`end: 17:30`, read by PyYAML as base-60 `1050`) is turned back into `17:30`, and full day names ("monday") are accepted.
+
+### Upgrade
+Nothing required: the column is added at startup and every existing task and project reads as personal. Set your hours in Settings → Work Hours if they aren't Mon–Fri 9–5. Rollback-safe: older code ignores the column and the profile section.
+
+### Known limits
+- No overnight shifts: start must be before end on the same day.
+- Public holidays count as ordinary days.
+- Tasks captured by a brain dump land on the personal list.
+- Someday / parking-lot projects have no area.
+- A bare "the report is a work task", said on a turn after Jess read outside text, costs one "yes".
+
+---
+
 ## [Unreleased] — After 5 scout: a dashboard card with Keep / Skip (2026-12-15)
 
 Branch `feat/after5-dashboard-card`. No owner steps: the card appears on its own while the scout is on.
