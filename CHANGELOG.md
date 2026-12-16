@@ -13,17 +13,19 @@ The repo's `homepage/` folder said its config was "version-controlled", but the 
 - `homepage/docker-compose.yml`, `homepage/.env.example` and `homepage/config/*.yaml`.
 
 ### Added
-- `homepage/README.md`: where the launcher lives and who can open it, how to edit a tile (back up, edit in place, check the YAML, check `curl -s http://localhost:7575/api/services`, undo), how to update the theme and the compose file, the compose rules (loopback publish only, no host network or extra privileges, exact `HOMEPAGE_ALLOWED_HOSTS`, no `pull` on `latest`), the current compose file for a rebuild, what must never be added (a ComfyUI tile, dead-link tiles, widgets carrying a credential), an "If it's broken" checklist, and known gaps (no backup, not monitored, floating `latest` tag, an old token in its `.env`).
+- `homepage/README.md`: where the launcher lives and who can open it, how to edit a tile (back up, edit in place, check the YAML, check `curl -s http://localhost:7575/api/services`, undo), how to update the theme and the compose file, the compose rules (loopback publish only, no host network or extra privileges, exact `HOMEPAGE_ALLOWED_HOSTS`, no `pull` on `latest`), the current compose file for a rebuild, what must never be added (a ComfyUI tile, dead-link tiles, widgets carrying a credential), an "If it's broken" checklist, and known gaps (no backup, not monitored, floating `latest` tag).
 
 ### Changed
 - `.gitignore`: `homepage/*` except the README, so a copy of the live config or its `.env` can't be committed by accident. The old per-file Homepage ignores are gone.
 - `theme/README.md`: the Homepage step also gives the Jupiter command (`/opt/homepage/config/custom.css`, timestamped backup).
 - Pointers to `homepage/README.md`: a Homepage row in the `CLAUDE.md` Services table, the Jupiter Docker list in `docs/internal/HELIOS_INFRASTRUCTURE.md`, `docs/SPREADSHEETS.md` (Grist tile step), `monitoring/README.md` (socket note) and `ROADMAP.md` (the July "folded into the repo" line).
 
+### Done on Jupiter (2026-12-16, owner-approved, by hand)
+- `/opt/homepage/.env` held `HOMEPAGE_VAR_BRAIN_TOKEN`, left over from the removed Jess widgets: a copy of the orchestrator's `API_TOKEN` that nothing read, visible in `docker inspect homepage`. The line is gone (`.env` is empty, still mode 600), the container was recreated on the same image (v1.12.3), and its backup copy was deleted. Checked after: healthy, `/api/healthcheck` 200, publish still `127.0.0.1:7575` only, all 18 tiles served locally and through Tailscale Serve, no `HOMEPAGE_VAR_*` in the container's environment, and the token value appears in no file under `/opt/homepage`.
+
 ### Upgrade
-The live launcher is unchanged: its container mounts only `/opt/homepage`, and CI never deployed this folder. Optional owner steps on Jupiter:
-- **Clear the leftovers in the live checkout.** The deploy deletes the tracked files but keeps ignored ones in `/home/labadmin/gateway_nerves/homepage/`: an old `.env` holding a copy of the orchestrator's `API_TOKEN`, and `config/` runtime files including a root-owned `logs/` (the launcher ran from there in July). After the deploy: `rm /home/labadmin/gateway_nerves/homepage/.env && sudo rm -r /home/labadmin/gateway_nerves/homepage/config`, then `ls -A /home/labadmin/gateway_nerves/homepage` should list only `README.md`.
-- **Remove the same old token from `/opt/homepage/.env`**: `homepage/README.md` → Known gaps.
+The live launcher's config is unchanged by this merge: its container mounts only `/opt/homepage`, and CI never deployed this folder. Optional owner step on Jupiter:
+- **Clear the leftovers in the live checkout.** The deploy deletes the tracked files but keeps ignored ones in `/home/labadmin/gateway_nerves/homepage/`: an old `.env` holding another copy of the orchestrator's `API_TOKEN`, and `config/` runtime files including a root-owned `logs/` (the launcher ran from there in July). After the deploy: `rm /home/labadmin/gateway_nerves/homepage/.env && sudo rm -r /home/labadmin/gateway_nerves/homepage/config`, then `ls -A /home/labadmin/gateway_nerves/homepage` should list only `README.md`.
 
 ---
 

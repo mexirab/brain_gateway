@@ -29,7 +29,7 @@ this README).
 | Status dots | `config/docker.yaml` (`jupiter:` = the local Docker socket); a tile with `server: jupiter` + `container: <name>` shows that container's state |
 | Theme | `config/custom.css`, generated: `theme/dist/homepage.css` in this repo |
 | Leave alone | `config/kubernetes.yaml`, `proxmox.yaml`, `custom.js`, `logs/` (Homepage makes these) and the `*.bak-*` copies |
-| Secrets | `.env` (mode 600): `HOMEPAGE_VAR_*` values only, never in the YAML |
+| Secrets | `.env` (mode 600, empty since 2026-12-16): `HOMEPAGE_VAR_*` values only, never in the YAML. Back it up with `cp -p` (keeps it 600) and delete the copy when done |
 
 **Who can open it:** Homepage has no login. Being on the tailnet is the only
 control. `HOMEPAGE_ALLOWED_HOSTS` checks the Host header (against DNS
@@ -165,13 +165,3 @@ If the page is blank or shows an error right after an edit, run step 4 of
 - **Floating image tag.** It runs `latest` (v1.12.3, built 2026-04-01). A plain
   `docker compose up -d` reuses the local image, so nothing updates it. Pin it to
   that version the next time the compose file is touched.
-- **Old token in `.env` (as of 2026-12-16).** `HOMEPAGE_VAR_BRAIN_TOKEN` is
-  left over from the removed Jess widgets. It is a copy of the orchestrator's
-  `API_TOKEN`, nothing reads it, and it shows in `docker inspect homepage`. To
-  remove it, on Jupiter:
-  1. `cd /opt/homepage && cp .env .env.bak-$(date +%Y%m%d-%H%M%S)`
-  2. Delete that line from `.env` (the file can end up empty; keep it).
-  3. `docker compose up -d`
-  4. `docker inspect homepage --format '{{range .Config.Env}}{{println .}}{{end}}' | cut -d= -f1`
-     no longer lists it.
-  5. Delete the `.env.bak-*` from step 1: it holds the token.
