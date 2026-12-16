@@ -4,6 +4,29 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Homepage launcher: drop the stale repo copy (2026-12-16)
+
+### Why
+The repo's `homepage/` folder said its config was "version-controlled", but the live launcher on Jupiter runs from `/opt/homepage`, and edits there after 2026-10-18 (Grist, Radicale, Calendar, Pi-hole, ComfyUI) never came back to the repo. The repo copy had no Grist, Radicale or Calendar tiles and still had a Saturn Pi-hole tile. It was also runnable and dangerous: same compose project and container name as the live one, published on every interface (`7575:3000`) and mounting the Docker socket. A `docker compose up -d` from that folder would have swapped the live launcher for old tiles and put a root-equivalent container on the LAN.
+
+### Removed
+- `homepage/docker-compose.yml`, `homepage/.env.example` and `homepage/config/*.yaml`.
+
+### Added
+- `homepage/README.md`: where the launcher lives and who can open it, how to edit a tile (back up, edit in place, check the YAML, check `curl -s http://localhost:7575/api/services`, undo), how to update the theme and the compose file, the compose rules (loopback publish only, no host network or extra privileges, exact `HOMEPAGE_ALLOWED_HOSTS`, no `pull` on `latest`), the current compose file for a rebuild, what must never be added (a ComfyUI tile, dead-link tiles, widgets carrying a credential), an "If it's broken" checklist, and known gaps (no backup, not monitored, floating `latest` tag, an old token in its `.env`).
+
+### Changed
+- `.gitignore`: `homepage/*` except the README, so a copy of the live config or its `.env` can't be committed by accident. The old per-file Homepage ignores are gone.
+- `theme/README.md`: the Homepage step also gives the Jupiter command (`/opt/homepage/config/custom.css`, timestamped backup).
+- Pointers to `homepage/README.md`: a Homepage row in the `CLAUDE.md` Services table, the Jupiter Docker list in `docs/internal/HELIOS_INFRASTRUCTURE.md`, `docs/SPREADSHEETS.md` (Grist tile step), `monitoring/README.md` (socket note) and `ROADMAP.md` (the July "folded into the repo" line).
+
+### Upgrade
+The live launcher is unchanged: its container mounts only `/opt/homepage`, and CI never deployed this folder. Optional owner steps on Jupiter:
+- **Clear the leftovers in the live checkout.** The deploy deletes the tracked files but keeps ignored ones in `/home/labadmin/gateway_nerves/homepage/`: an old `.env` holding a copy of the orchestrator's `API_TOKEN`, and `config/` runtime files including a root-owned `logs/` (the launcher ran from there in July). After the deploy: `rm /home/labadmin/gateway_nerves/homepage/.env && sudo rm -r /home/labadmin/gateway_nerves/homepage/config`, then `ls -A /home/labadmin/gateway_nerves/homepage` should list only `README.md`.
+- **Remove the same old token from `/opt/homepage/.env`**: `homepage/README.md` → Known gaps.
+
+---
+
 ## [Unreleased] — Work and personal tasks, work first during work hours (2026-12-15)
 
 ### Why

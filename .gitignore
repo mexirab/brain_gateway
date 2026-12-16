@@ -98,8 +98,10 @@ monitoring/alertmanager/self_audit_webhook_token
 monitoring/alertmanager/deadman_webhook_token
 monitoring/alertmanager/alertmanager.yml
 monitoring/**/*.bak-*
-# Homepage secrets (env holds HOMEPAGE_VAR_BRAIN_TOKEN) — keep .env.example.
-homepage/.env
+# Homepage lives on Jupiter at /opt/homepage, not in git (homepage/README.md).
+# Keep copies of its config and .env (HOMEPAGE_VAR_* secrets) out of the repo.
+homepage/*
+!homepage/README.md
 
 # Deploy marker written by the CI deploy job (last-deployed commit SHA).
 .last-deployed-sha
@@ -142,15 +144,6 @@ secrets.yaml
 # qwen-code project-scoped runtime (created when running `qwen` in repo dir)
 .qwen/
 QWEN.md
-# Homepage runtime-generated files (Homepage writes these into the config dir
-# on boot — we only track services/settings/widgets/bookmarks).
-homepage/config/kubernetes.yaml
-homepage/config/docker.yaml
-homepage/config/proxmox.yaml
-homepage/config/custom.css
-homepage/config/custom.js
-homepage/config/custom.scss
-homepage/config/logs/
 # Radicale (self-hosted calendar) runtime state + backups — data and the htpasswd
 # file live outside the repo at /home/labadmin/radicale; guard against them landing here.
 radicale/data/

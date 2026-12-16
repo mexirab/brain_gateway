@@ -41,6 +41,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Actual Budget (own compose `actual/`) | 5006 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5007; containers: `http://actual-budget:5006`. See `docs/BACKUP.md` → Actual Budget |
 | Radicale CalDAV (own compose `radicale/`) | 5232 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5233; containers: `http://radicale:5232`. See `docs/CALENDAR.md` |
 | Grist (own compose `grist/`; `spreadsheet` tool) | 8484 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:8485; orchestrator: `http://grist:8484` over `grist-net`. See `docs/SPREADSHEETS.md` |
+| Homepage launcher (Jupiter `/opt/homepage`, not in git; holds the Docker socket) | 7575 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:7575 (Tailscale Serve). Edit live, never re-add a repo copy: `homepage/README.md` |
 | Voice satellites (ATOM Echo, ESPHome API; default off) | 6053 | `VOICE_SATELLITE_DEVICES`. See `docs/VOICE_AND_TTS.md` → Voice satellite |
 | jupiter-deadman (Saturn, systemd; **not installed yet**) | 9466 | See `monitoring/deadman/README.md` |
 | ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188. Rollback: Saturn (Tailscale Serve only). See `docs/PICTURES_AND_VIDEOS.md` |
