@@ -78,7 +78,7 @@ Self-hosted [Grist](https://www.getgrist.com) on Jupiter: the local replacement 
    GRIST_DOCS=gym=<docId>
    ```
    `docker compose up -d --force-recreate orchestrator` (not `restart`). Check `docker logs brain-orchestrator | grep '\[CONFIG\]'` shows no Grist disable line. Smoke test in chat: "what spreadsheets do you have?"
-10. **Homepage tile:** add Grist to `/opt/homepage/config/services.yaml`.
+10. **Homepage tile:** add Grist to `/opt/homepage/config/services.yaml` (steps: `homepage/README.md`).
 
 ## Rollback
 

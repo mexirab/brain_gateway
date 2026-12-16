@@ -35,6 +35,11 @@ it again.
 ```bash
 cp theme/dist/homepage.css <homepage>/config/custom.css
 ```
+On Jupiter the launcher lives at `/opt/homepage`, not in this repo
+(`homepage/README.md`). After the theme change is deployed, on Jupiter:
+```bash
+cd /opt/homepage/config && cp custom.css custom.css.bak-$(date +%Y%m%d-%H%M%S) && cp /home/labadmin/gateway_nerves/theme/dist/homepage.css custom.css
+```
 Reload the page; Homepage serves `custom.css` live. Keep `theme: dark` (or
 light) in `settings.yaml`. The `color:` setting no longer matters, because the
 custom CSS replaces its palette.
