@@ -156,6 +156,38 @@ REQUESTS = [
     ("find_phone", "I lost my Light Phone, can you find it?"),
     ("find_phone", "I can't find my phone"),
     ("find_phone", "make the phone ring please"),
+    # The to-do list's name counts with a write verb.
+    ("add_task", "add milk to my to do list"),
+    ("add_task", "add milk to my todo list"),
+    ("add_task", "put it on my to-dos"),
+    ("add_task", "put it on my to-do"),
+    ("add_task", "add that to my to-do's"),
+    ("add_task", "make a to-do for the vet"),
+    ("add_task", "add a new to-do for the vet"),
+    ("add_task", "can you add the vet to my to do list?"),
+    # …or a thing moved on or off it without one.
+    ("drop_task", "take the vet off my to do list"),
+    ("drop_task", "take the garage cleanup off my to-dos"),
+    ("drop_task", "take the vet, the dentist and the gym off my to-do list"),
+    ("drop_task", "take the vet off this to-do list"),
+    ("drop_task", "take the friday meeting off my to-do list"),
+    ("drop_task", "take the vet and the dentist off our to-do list"),
+    ("drop_task", "take the follow-up email off my to-do list"),
+    ("add_task", "stick the call with mum on my to-do list"),
+    ("drop_task", "get the vet off my to-do list"),
+    ("drop_task", "knock the vet off my to do list"),
+    ("drop_task", "get rid of the vet from my to-dos"),
+    ("complete_task", "check off the dentist on my to do list"),
+    ("complete_task", "check off the dentist and the vet on my to-do list"),
+    ("complete_task", "I crossed the dentist off my to-do list"),
+    ("add_task", "stick the vet on my to-do list"),
+    ("add_task", "pop it on my to-dos"),
+    ("add_task", "ok pop the vet on my to-do list"),
+    ("add_task", "I'll pop it on my to-dos"),
+    ("add_task", "can you throw the dentist on my to-do list?"),
+    # Other task requests are unchanged.
+    ("complete_task", "mark the dentist thing done"),
+    ("add_task", "I need to call the vet"),
 ]
 
 
@@ -257,6 +289,81 @@ NOT_REQUESTS = [
     ("log_set", "I held for 20 minutes on the phone with the pharmacy"),
     ("log_set", "the package got held for 30 minutes at customs"),
     ("log_set", "50 squats a week, says the email"),
+    # The to-do list's name alone is a read, never a request for a task write.
+    ("add_task", "what's on my to do list?"),
+    ("add_task", "anything on my to-dos today?"),
+    ("add_task", "read me my to do list and the newsletter"),
+    ("add_task", "what's on my todo list?"),
+    ("add_task", "show me my todos"),
+    ("drop_task", "read me my to-do's"),
+    ("complete_task", "is the dentist on my to do list?"),
+    ("add_task", "check my email and my to do list"),
+    ("add_task", "any todo items left?"),
+    ("drop_task", "take the day off, my to-do list can wait"),
+    ("add_task", "I have a lot to do today, read my email"),
+    ("add_task", "find me something new to do this weekend and add it to my calendar"),
+    ("add_task", "is the pop quiz on my to-do list?"),
+    # A move phrase never runs from one clause into a read of the list.
+    ("add_task", "I'm taking tomorrow off, what's on my to-do list?"),
+    ("add_task", "I took Friday off, read me my email and my to-do list"),
+    ("add_task", "took a few days off. what's on my to-do list?"),
+    ("add_task", "I'm taking off early today, what's left on my to-do list?"),
+    ("add_task", "My flight took off late. What's on my to-do list?"),
+    ("add_task", "I'm about to take off, anything on my to-dos?"),
+    ("add_task", "I took my jacket off, what's on my to do list"),
+    ("add_task", "check that the stove is off and read my to do list"),
+    ("add_task", "that email ticked me off. read me my to-do list"),
+    ("add_task", "help me take my mind off work, what's on my to do list?"),
+    ("add_task", "have I checked anything off my to-do list this week?"),
+    ("add_task", "check what fell off my to-do list"),
+    ("add_task", "what did I check off on my to-do list?"),
+    ("add_task", "what does the email say about taking things off my to-do list?"),
+    # …nor across a comma, a read idiom, a passive or an amount.
+    ("add_task", "I just took my coat off, my to-do list please"),
+    ("add_task", "pop the kettle on, my to-do list is huge today"),
+    ("add_task", "throw some lofi on, my to-do list is huge. check my email too"),
+    ("add_task", "Take the pressure off, my to-do list can wait"),
+    ("add_task", "check my email and rattle off my to-dos"),
+    ("add_task", "check the inbox and reel off my to-do list"),
+    ("add_task", "what got crossed off my to-do list this week?"),
+    ("add_task", "show me what got knocked off my to-dos"),
+    ("add_task", "what did I get done off my to-do list today?"),
+    ("add_task", "have I ticked a lot off my to-do list"),
+    ("add_task", "help me get rid of the clutter, it's been on my to-do list forever"),
+    ("add_task", "I checked off two things and there's more on my to-do list"),
+    ("add_task", "stick with it, still lots on my to-do list"),
+    ("add_task", "are throw pillows on my to-do list?"),
+    ("add_task", "take the day off my to do list can wait"),
+    ("add_task", "I just took my coat off — my to-do list please"),
+    ("add_task", "I just took my coat off – my to-do list please"),
+    ("add_task", "I just took my coat off - my to-do list please"),
+    ("add_task", "I just took my coat off: my to-do list please"),
+    ("add_task", "took my coat off (my to-do list please)"),
+    ("add_task", "I just got my shoes off \U0001f605 my to-do list please"),
+    ("add_task", "Quick check, the dentist's off my to-do list right?"),
+    ("add_task", "take Friday, off my to-do list"),
+    # …nor a phrasal verb, a focus line or a noun that looks like a verb.
+    ("add_task", "Did anything pop up on my to-do list today?"),
+    ("add_task", "play pop music while I work on my to-do list"),
+    ("add_task", "throw on some music and focus on my to-do list"),
+    ("add_task", "pop in my earbuds and work on my to-do list"),
+    ("add_task", "stick around while I start on my to-do list"),
+    ("add_task", "help me stick with the plan on my to-do list"),
+    ("add_task", "I got distracted and drifted off my to-do list"),
+    ("add_task", "I got up early and worked off my to-do list"),
+    ("add_task", "Once I knock off work I'll get started on my to-do list"),
+    ("add_task", "I'm so ticked off with half the stuff on my to-do list"),
+    ("add_task", "Throw on some calm music, I'm anxious about everything on my to-do list"),
+    ("add_task", "help me get my brain off my to-do list so I can sleep"),
+    ("add_task", "I got tons off my to-do list today"),
+    ("add_task", "is her pop quiz on my to-do list?"),
+    ("add_task", "do I have throw pillows on my to-do list?"),
+    ("add_task", "anything pop up on our to-dos?"),
+    ("add_task", "did the glue stick end up on my to-do list?"),
+    ("add_task", "help me take the edge off my to-do list"),
+    # Widening these to user words would reopen the gap.
+    ("add_task", "I'd like a summary of the email and the items on my to-do list"),
+    ("add_task", "anything in the newsletter that should go on my to-do list"),
 ]
 
 
@@ -351,6 +458,19 @@ def test_yes_counts_only_after_jess_asks_about_that_change(tool, assistant, user
         ("create_calendar_event", "The concert is on Friday. Should I book it?"),
         ("find_phone", "It last checked in 3 minutes ago. Want me to ring your phone?"),
         ("event_scout", "Trivia is Tuesday at 7. Want me to put it on your calendar?"),
+        ("add_task", "The email mentions a permission slip. Want me to add it to your to-dos?"),
+        ("drop_task", "Want me to take it off your to-do list?"),
+        ("add_task", "Want me to make a to-do for that?"),
+        ("add_task", "Want me to make a new to-do for that?"),
+        ("add_task", "The email mentions a permission slip. Should that go on your to-do list?"),
+        ("add_task", "Want it on your to-do list?"),
+        ("add_task", "Want that on your to-dos?"),
+        ("add_task", "Should I stick that on your to-do list?"),
+        ("complete_task", "Should I check it off your to-do list?"),
+        ("add_task", "Should this be on your to-do list?"),
+        ("add_task", "Want this added to your to-do list?"),
+        ("add_task", "Would you like those added to your to-dos?"),
+        ("add_task", "Did you want that on your to-do list?"),
     ],
 )
 def test_offers_name_their_family(tool, offer):
@@ -440,6 +560,44 @@ def test_saving_an_own_exercise_needs_the_users_words():
     arguments = {"action": "add_exercise", "exercise": SECRET, "muscle": "core"}
     assert _check("workout_setup", arguments) == REFUSALS["workout_setup"]
     assert _check("workout_setup", arguments, "add my own exercise, the cable crunch") is None
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("add_task", {"task": SECRET}),
+        ("complete_task", {"task": SECRET}),
+        ("drop_task", {"task": SECRET}),
+        ("decompose_task", {"task": SECRET}),
+        ("brain_dump", {"items": [{"text": SECRET, "category": "task", "urgency": "someday"}]}),
+    ],
+)
+def test_reading_the_to_do_list_opens_no_task_write(tool, arguments):
+    """An outside text read alongside the to-do list can't plant a task: an
+    added one renders into every later system prompt (backlog_context)."""
+    assert _check(tool, arguments, "what's on my to do list? and the newsletter") == REFUSALS[tool]
+    assert _check(tool, arguments, "read me my to-dos and my email") == REFUSALS[tool]
+    assert _check(tool, arguments, "put that on my to-do list") is None
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("add_task", {"task": SECRET}),
+        ("complete_task", {"task": SECRET}),
+        ("drop_task", {"task": SECRET}),
+        ("decompose_task", {"task": SECRET}),
+        ("brain_dump", {"items": [{"text": SECRET, "category": "task", "urgency": "someday"}]}),
+        ("shopping_list", {"action": "add", "item": SECRET}),
+    ],
+)
+def test_the_refusal_notes_example_offer_confirms_its_tool(tool, arguments):
+    """The model is told to ask in the note's words; a yes to that must pass,
+    or the refused write is refused again (two blocked turns: the
+    ToolIntentBlocked alert)."""
+    example = json.loads(REFUSALS[tool])["note"].split("e.g. '", 1)[1].split("'", 1)[0]
+    assert _check(tool, arguments, "yes", assistant=example) is None, example
+    assert _check(tool, arguments, "yes") == REFUSALS[tool]  # a yes to nothing
 
 
 @pytest.mark.parametrize("arguments", [{}, {"action": "ADD"}, {"action": ["add"]}, ["add"], None, "add"])
@@ -1176,6 +1334,11 @@ ALL_FAMILIES = frozenset(f for spec in GATED_TOOLS.values() for f in spec.famili
         "help me plan the trip",
         "focus on the important emails",
         "read Sam's update about the calendar",
+        "what's on my to do list?",
+        "anything on my to-dos today?",
+        "read me my to-do's and the newsletter",
+        "show me my todos",
+        "I'm taking tomorrow off, what's on my to-do list?",
     ],
 )
 def test_topic_words_open_no_gated_family_except_named_ones(text):
@@ -1235,6 +1398,35 @@ def test_short_upkeep_and_dotted_sentences_still_ask(tool, text):
         ("add_task", "Are you done, or should I keep reading?"),
         ("pantry", "Got time to hear the rest?"),
         ("shopping_list", "Want me to delete the reminder?"),
+        # Reading the to-do list out isn't a change to it.
+        ("add_task", "Want me to read your to-do list?"),
+        ("drop_task", "Should I go through your to-dos?"),
+        ("complete_task", "Want me to read your todo list?"),
+        ("add_task", "Before you take off, want me to read your to-do list?"),
+        ("add_task", "If you're taking tomorrow off, want me to read your to-do list first?"),
+        ("add_task", "Want me to add something new to do to your calendar?"),
+        ("add_task", "Want to hear what got knocked off your to-do list this week?"),
+        ("add_task", "Want me to tell you what you got done off your to-do list today?"),
+        ("add_task", "Should I check your inbox and rattle off your to-do list?"),
+        ("add_task", "Want me to read the things that go on your to-do list?"),
+        # A question of fact: "yes" means "yes, I did".
+        ("drop_task", "Did you take the dentist off your to-do list?"),
+        ("add_task", "Did you stick it on your to-do list?"),
+        ("add_task", "Did that go on your to-do list?"),
+        ("add_task", "Does that go on your to-do list every week?"),
+        ("add_task", "Could it be on your to-do list?"),
+        ("add_task", "Did that pop quiz on your to-do list go well?"),
+        ("add_task", "Do you still want it on your to-do list?"),
+        ("add_task", "Will that go on your to-do list automatically?"),
+        ("drop_task", "Could I check you got the vet off your to-do list?"),
+        # An offer of something else: body doubling, focus audio.
+        ("add_task", "Want me to stick around while you work on your to-do list?"),
+        ("add_task", "Want me to pop some music on while you work on your to-do list?"),
+        ("add_task", "Shall I pop in every 15 minutes while you work on your to-dos?"),
+        ("add_task", "Should I knock off the announcements while you work on your to-do list?"),
+        ("drop_task", "Should I get the lights off, your to-do list can wait till morning?"),
+        # A choice asks which, not whether.
+        ("add_task", "Should that be on your to-do list, or is it done?"),
     ],
 )
 def test_a_yes_to_a_read_offer_confirms_nothing(tool, offer):
