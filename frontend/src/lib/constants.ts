@@ -74,10 +74,12 @@ export const CLUSTER_NODES: readonly ClusterNode[] = [
     services: [
       'Brain: Qwen4-35B-A3B-Unbound on llama.cpp (RTX 5090 alone) — also does vision',
       'STT: Parakeet TDT v2, int8 ONNX on CPU',
+      'Pictures + short videos: ComfyUI on the RTX PRO 5000 (make_media; wakes Helios)',
     ],
     power: 'wake-on-demand',
     // The TTS moved to Jupiter: an always-on box answering for it must not
-    // make a sleeping Helios look online.
+    // make a sleeping Helios look online. `comfyui` stays out too: it is
+    // checked once at startup, so a stale "healthy" would do the same.
     serviceKeys: ['model', 'vision', 'stt'],
   },
   {
@@ -85,14 +87,14 @@ export const CLUSTER_NODES: readonly ClusterNode[] = [
     name: 'Saturn',
     ip: '10.0.0.58',
     gpu: 'RTX 3090',
-    role: 'Backup box: off-box nightly backup target; image box for pictures and videos',
+    role: 'Backup box: off-box nightly backup target; songs (make_music)',
     services: [
       'Nightly backups: Jess state, HA config, calendars, budget, spreadsheets',
-      'ComfyUI on the RTX 3090: pictures + short videos (make_media, when on)',
+      'Songs: ACE-Step on the RTX 3090 (make_music)',
     ],
     power: 'always-on',
-    // Nothing the orchestrator probes live runs here (ComfyUI is checked once at
-    // startup), so status is "unknown" rather than a guessed "online".
+    // Nothing the orchestrator probes live runs here (ACE-Step is checked once
+    // at startup), so status is "unknown" rather than a guessed "online".
     serviceKeys: [],
   },
 ] as const;

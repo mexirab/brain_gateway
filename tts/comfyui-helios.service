@@ -17,7 +17,8 @@
 # staged by hand and there is no ComfyUI-Manager, no custom nodes (--disable-all-custom-nodes) and
 # no partner/API nodes (--offline). Name lookups are out of reach too: the resolver's socket and
 # the D-Bus system bus (systemd-resolved answers lookups over it, outside this filter) are hidden.
-# No token or proxy in front: nothing but Jupiter can connect. Known limits:
+# No token or proxy in front: nothing but Jupiter can connect (and the owner, over an SSH tunnel
+# to this box's 127.0.0.1: scripts/comfyui-tunnel.sh; SSH keys are the login). Known limits:
 #   - The filter can't tell direction, so this process could also open connections TO Jupiter.
 #   - A source address on a flat LAN is not authentication, and the link is plain http: a LAN
 #     device that spoofs Jupiter's address (ARP) could reach ComfyUI and read prompts in transit.
@@ -68,11 +69,13 @@
 #     swapped: Helios has a swap file, so the tmpfs is `noswap` and the process MemorySwapMax=0
 #     (prompts and photos in its memory don't reach the disk either); no core dumps. Emptied at
 #     every start and stop, gone at every Helios sleep (a power cut); /etc/tmpfiles.d/comfyui.conf
-#     (step 6) also deletes files untouched for 2 h at the daily systemd-tmpfiles-clean run. Jess
+#     (step 6) also deletes files untouched for 2 h at the daily systemd-tmpfiles-clean run, in
+#     input, output and temp (the editor's previews; ComfyUI only empties it at start). Jess
 #     collects a file within seconds and then deletes the job from /history. Uploads are capped at
 #     16 MB each (--max-upload-size; a start photo is a few MB).
-#   - ComfyUI's own database in memory (--database-url sqlite:///:memory:); only its UI settings
-#     persist (/var/lib/comfyui/user).
+#   - ComfyUI's own database in memory (--database-url sqlite:///:memory:); only the user
+#     directory persists (/var/lib/comfyui/user): UI settings, and any workflow the owner Saves in
+#     the editor over scripts/comfyui-tunnel.sh (Jess saves nothing there).
 #   - Logs: their own journal namespace (LogNamespace=comfyui), kept in RAM only for at most a day
 #     (/etc/systemd/journald@comfyui.conf, step 1): a graph ComfyUI refuses is logged with its
 #     input values. Promtail reads the default namespace only, so they never reach Loki. Read
@@ -124,8 +127,11 @@
 #      Jupiter), then check every file's sha256 against Saturn's copy and against the upstream
 #      Hugging Face record (the file's LFS sha256 in the repo tree API). Files 644, folders 755.
 #   6. RAM-dir cleanup:
-#        printf 'e /run/comfyui/input - - - 2h\ne /run/comfyui/output - - - 2h\n' \
+#        printf 'e /run/comfyui/input - - - 2h\ne /run/comfyui/output - - - 2h\ne /run/comfyui/temp - - - 2h\n' \
 #          | sudo tee /etc/tmpfiles.d/comfyui.conf >/dev/null
+#      (`e` never creates a folder; ComfyUI makes temp at start.) The clean timer runs 15 min after
+#      boot, then daily, so a short wake is emptied only by the sleep. Alert if it fills:
+#      ComfyUITmpfsLow (monitoring/README.md).
 #   7. This unit and its GPU1 check (ExecCondition):
 #        scp tts/comfyui-helios.service tts/comfyui-gpu1-free.sh labadmin@10.0.0.195:/tmp/ &&
 #          ssh labadmin@10.0.0.195 'sudo install -m 644 /tmp/comfyui-helios.service /etc/systemd/system/comfyui.service &&

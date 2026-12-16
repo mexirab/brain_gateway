@@ -43,7 +43,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Grist (own compose `grist/`; `spreadsheet` tool) | 8484 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:8485; orchestrator: `http://grist:8484` over `grist-net`. See `docs/SPREADSHEETS.md` |
 | Voice satellites (ATOM Echo, ESPHome API; default off) | 6053 | `VOICE_SATELLITE_DEVICES`. See `docs/VOICE_AND_TTS.md` → Voice satellite |
 | jupiter-deadman (Saturn, systemd; **not installed yet**) | 9466 | See `monitoring/deadman/README.md` |
-| ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188. Rollback: Saturn (Tailscale Serve only). See `docs/PICTURES_AND_VIDEOS.md` |
+| ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188; owner's editor: `scripts/comfyui-tunnel.sh` (never a Serve/proxy/tile). Rollback: Saturn. See `docs/PICTURES_AND_VIDEOS.md` |
 | ACE-Step (Saturn, `make_music`; UI has no login, API needs `MUSIC_API_KEY`) | 7860 | https://saturn-3090.tail74fc4a.ts.net:7860 (Tailscale Serve). See `docs/MUSIC.md` |
 | Pi-hole (Jupiter + Saturn; no clients, LAN DNS is on the router) | 53/8053 | http://jupiter-amds.tail74fc4a.ts.net:8053/admin. See `docs/FOCUS_AND_PIHOLE.md` |
 | signal-api (profile `signal`; Signal for Comms) | 8080 (`signal-net` only) | No auth: never publish it. See `docs/MESSAGES.md` → Signal |
