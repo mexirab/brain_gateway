@@ -213,6 +213,25 @@ export interface SpeakersPayload {
   categories: string[];
 }
 
+export interface MediaPreset {
+  name: string;
+  /** media-source://radio_browser/<station uuid>, media-source://media_source/<path>
+   *  or an http(s) stream URL (rules: orchestrator/media_presets.py). */
+  media_content_id: string;
+  /** HA media type, default "music". */
+  media_content_type?: string;
+}
+
+export interface MediaPresetsPayload {
+  presets: MediaPreset[];
+  /** Most presets the backend accepts. */
+  max: number;
+  /** Hand-edited entries left out of `presets` (they fail the rules). */
+  skipped?: number;
+  /** The file exists but couldn't be read: `presets` is empty. */
+  unreadable?: boolean;
+}
+
 export interface VoiceStyleMaps {
   modes: Record<string, string>;
   announcements: Record<string, string>;
@@ -332,6 +351,11 @@ export const settingsApi = {
     put<SpeakersPayload>('/api/config/speakers', { routes }),
   discoverSpeakers: () =>
     get<{ speakers: DiscoveredSpeaker[] }>('/api/config/speakers/discover'),
+
+  // Media presets
+  getMediaPresets: () => get<MediaPresetsPayload>('/api/config/media_presets'),
+  updateMediaPresets: (presets: MediaPreset[]) =>
+    put<MediaPresetsPayload>('/api/config/media_presets', { presets }),
 
   // Voice style
   getVoiceStyle: () => get<VoiceStylePayload>('/api/config/voice_style'),

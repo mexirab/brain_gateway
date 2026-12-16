@@ -4232,7 +4232,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=~\"unavailable|missing\"}[1h]))",
+          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=~\"unavailable|missing\"}[1h])) > 0",
           "legendFormat": "offline {{path}}",
           "range": true,
           "instant": false,
@@ -4244,7 +4244,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=\"unknown\"}[1h]))",
+          "expr": "sum by (path) (increase(bgw_ha_target_check_total{result=\"unknown\"}[1h])) > 0",
           "legendFormat": "state unreadable {{path}}",
           "range": true,
           "instant": false,
@@ -4272,7 +4272,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "gradientMode": "opacity",
-            "spanNulls": true,
+            "spanNulls": false,
             "showPoints": "never",
             "stacking": {
               "mode": "none",
@@ -4307,7 +4307,7 @@
           "sort": "desc"
         }
       },
-      "description": "unknown id: home_assistant calls refused because the entity_id doesn't exist (the model guessed; closest matches were returned). Sustained non-zero = the schema listing is over its budget ('+N more not listed') or entities were renamed in HA. offline: chat/fast-path calls not sent because HA reports the device unavailable or gone (HA would answer 200 and do nothing); the WARNING '[HA] ... not sent' line names it. state unreadable: the live check couldn't read the state and the call went ahead (fail open).",
+      "description": "unknown id: home_assistant calls refused because the entity_id doesn't exist (the model guessed; closest matches were returned). Sustained non-zero = the schema listing is over its budget ('+N more not listed') or entities were renamed in HA. offline <path>: calls not sent because HA reports the device unavailable or gone (HA would answer 200 and do nothing). path: tool = chat, nlp = fast path, focus = focus audio speaker, light = Light Phone shortcut or room (counted per device), routine = a routine step's light/scene, winddown = wind-down scene, announce = announcement or voice-satellite reply speaker (also AnnouncementSpeakerUnavailable). Its WARNING line names the entity id ([HA] / [FOCUS] / [ROUTINE] / [WIND_DOWN] / [ANNOUNCE]); the [LIGHT] lines name the shortcut or room id (its devices are in light_shortcuts.yaml). state unreadable: the live check couldn't read the state and the call went ahead (fail open). Offline / unreadable lines show only when non-zero.",
       "gridPos": {
         "h": 8,
         "w": 3,
@@ -4405,7 +4405,7 @@
           "sort": "desc"
         }
       },
-      "description": "Steerable HA calls refused by ha_guard. 'device setting' = config/diagnostic entity (registry), camera/motion/LED-style name (name) or a scene/group containing one (member) - chat and the fast path can't change these; the dashboard can. A burst on path=tool can mean a prompt-injection attempt.",
+      "description": "Steerable HA calls refused by ha_guard. 'device setting' = config/diagnostic entity (registry), camera/motion/LED-style name (name) or a scene/group containing one (member) - chat and the fast path can't change these; the dashboard can. A burst on path=tool can mean a prompt-injection attempt, or a made-up media id (play_media: outcomes breaks those down).",
       "gridPos": {
         "h": 8,
         "w": 3,
@@ -4740,7 +4740,7 @@
       "description": "The write-tool gate (tool_intent): after a tool result from outside the trusted list (web page, mail, document, sheet, photo, memory, task list...) this turn, in a conversation that carries an announcement of outside text (calendar, briefing, a routine step naming an event...), answered or not, or in a reply to Jess's reply from a turn that read outside content, a memory / reminder / calendar / list / task / meds / pantry / sheet / focus / bookmark / routine / workout write or Helios sleep runs only if the user's own words asked for that kind of change. look_it_up runs only with URLs from the user's message, judged on every turn (blocked look_it_up = foreign URL). A blocked call never ran and the model was told to ask. 'safety net's own selfcare log refused' = the loop's automatic selfcare log (the model called no tool) refused on such a turn, or would be in shadow mode: not a model call and not a blocked turn; the allowed series include the net's allowed logs. A burst can mean injected content; 'allowed after a yes' climbing with the blocks = real requests refused (detector miss, the user had to confirm; it also counts offers Jess made on her own). 'allowed (ack)' = a short okay / took it right after a recorded reminder, selfcare or plain routine announcement logged the selfcare action it names or marked the routine's current step done (one write a turn), on a turn only an earlier outside announcement (calendar, briefing, a routine step naming an event...) made strict. Loki: logger=\"orchestrator.tool_intent\" lines name the trigger tool (or photo / announcement / prior_reply / earlier_announcement). With TOOL_INTENT_GATE=shadow nothing is blocked; 'would block' shows what enforce would have refused.",
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 122
       },
@@ -4826,11 +4826,97 @@
       "description": "Outcomes of the calculate tool. Failures are returned to the model as text, so they never show in Tool Errors. Sustained invalid / not_allowed = the brain can't write the calculator's language (check after a model swap); empty = tool-call arguments dropped; refused_* = the dose-math backstop (a refused_med_name spike may be a medication name that contains an everyday word).",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 122
       },
       "id": 61
+    },
+    {
+      "type": "timeseries",
+      "title": "play_media: outcomes (/1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_ha_play_media_total[1h]))",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "home_assistant play_media through ha_guard (media_presets.py). preset / jess_audio = passed the guard (HA may still fail it: Loki '[HA] play_media: result=preset preset_index=N' then '[HA] media_player.play_media failed'; N = the row in Settings -> Media presets, from 0). unknown = a name no preset matches (the user wants something not saved). none_configured = asked to play with no presets, or the presets file unreadable (Loki '[MEDIA_PRESETS]'). raw_refused = a media id / URL that isn't a preset's: the model made one up; sustained after a model swap = the brain ignores the preset rule; a burst can be injected content trying to make a speaker fetch a URL. missing = no preset and no media id (tool-call arguments dropped). Refusals go back as text, never Tool Errors.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 122
+      },
+      "id": 62
     },
     {
       "type": "row",
@@ -4843,7 +4929,7 @@
         "x": 0,
         "y": 130
       },
-      "id": 62
+      "id": 63
     },
     {
       "type": "timeseries",
@@ -4928,7 +5014,7 @@
         "x": 0,
         "y": 131
       },
-      "id": 63
+      "id": 64
     },
     {
       "type": "timeseries",
@@ -5025,7 +5111,7 @@
         "x": 6,
         "y": 131
       },
-      "id": 64
+      "id": 65
     },
     {
       "type": "stat",
@@ -5088,7 +5174,7 @@
         "x": 12,
         "y": 131
       },
-      "id": 65
+      "id": 66
     },
     {
       "type": "timeseries",
@@ -5185,7 +5271,7 @@
         "x": 18,
         "y": 131
       },
-      "id": 66
+      "id": 67
     },
     {
       "type": "stat",
@@ -5264,7 +5350,7 @@
         "x": 0,
         "y": 139
       },
-      "id": 67
+      "id": 68
     },
     {
       "type": "timeseries",
@@ -5349,7 +5435,7 @@
         "x": 12,
         "y": 139
       },
-      "id": 68
+      "id": 69
     },
     {
       "type": "row",
@@ -5362,7 +5448,7 @@
         "x": 0,
         "y": 145
       },
-      "id": 69
+      "id": 70
     },
     {
       "type": "timeseries",
@@ -5483,7 +5569,7 @@
         "x": 0,
         "y": 146
       },
-      "id": 70
+      "id": 71
     },
     {
       "type": "timeseries",
@@ -5616,7 +5702,7 @@
         "x": 8,
         "y": 146
       },
-      "id": 71
+      "id": 72
     },
     {
       "type": "timeseries",
@@ -5713,7 +5799,7 @@
         "x": 16,
         "y": 146
       },
-      "id": 72
+      "id": 73
     },
     {
       "type": "timeseries",
@@ -5798,7 +5884,7 @@
         "x": 0,
         "y": 154
       },
-      "id": 73
+      "id": 74
     },
     {
       "type": "timeseries",
@@ -5895,7 +5981,7 @@
         "x": 12,
         "y": 154
       },
-      "id": 74
+      "id": 75
     },
     {
       "type": "row",
@@ -5908,7 +5994,7 @@
         "x": 0,
         "y": 162
       },
-      "id": 75
+      "id": 76
     },
     {
       "type": "timeseries",
@@ -5993,7 +6079,7 @@
         "x": 0,
         "y": 163
       },
-      "id": 76
+      "id": 77
     },
     {
       "type": "timeseries",
@@ -6078,7 +6164,7 @@
         "x": 8,
         "y": 163
       },
-      "id": 77
+      "id": 78
     },
     {
       "type": "timeseries",
@@ -6175,7 +6261,7 @@
         "x": 16,
         "y": 163
       },
-      "id": 78
+      "id": 79
     },
     {
       "type": "row",
@@ -6188,7 +6274,7 @@
         "x": 0,
         "y": 171
       },
-      "id": 79
+      "id": 80
     },
     {
       "type": "timeseries",
@@ -6285,7 +6371,7 @@
         "x": 0,
         "y": 172
       },
-      "id": 80
+      "id": 81
     },
     {
       "type": "timeseries",
@@ -6382,7 +6468,7 @@
         "x": 8,
         "y": 172
       },
-      "id": 81
+      "id": 82
     },
     {
       "type": "timeseries",
@@ -6467,7 +6553,7 @@
         "x": 16,
         "y": 172
       },
-      "id": 82
+      "id": 83
     },
     {
       "type": "row",
@@ -6480,7 +6566,7 @@
         "x": 0,
         "y": 180
       },
-      "id": 83
+      "id": 84
     },
     {
       "type": "stat",
@@ -6551,7 +6637,7 @@
         "x": 0,
         "y": 181
       },
-      "id": 84
+      "id": 85
     },
     {
       "type": "timeseries",
@@ -6661,7 +6747,7 @@
         "x": 8,
         "y": 181
       },
-      "id": 85
+      "id": 86
     },
     {
       "type": "timeseries",
@@ -6746,7 +6832,7 @@
         "x": 16,
         "y": 181
       },
-      "id": 86
+      "id": 87
     },
     {
       "type": "row",
@@ -6759,7 +6845,7 @@
         "x": 0,
         "y": 189
       },
-      "id": 87
+      "id": 88
     },
     {
       "type": "timeseries",
@@ -6844,7 +6930,7 @@
         "x": 0,
         "y": 190
       },
-      "id": 88
+      "id": 89
     },
     {
       "type": "timeseries",
@@ -6929,7 +7015,7 @@
         "x": 12,
         "y": 190
       },
-      "id": 89
+      "id": 90
     },
     {
       "type": "row",
@@ -6942,7 +7028,7 @@
         "x": 0,
         "y": 198
       },
-      "id": 90
+      "id": 91
     },
     {
       "type": "timeseries",
@@ -7039,7 +7125,7 @@
         "x": 0,
         "y": 199
       },
-      "id": 91
+      "id": 92
     },
     {
       "type": "gauge",
@@ -7108,7 +7194,7 @@
         "x": 8,
         "y": 199
       },
-      "id": 92
+      "id": 93
     },
     {
       "type": "timeseries",
@@ -7205,7 +7291,7 @@
         "x": 16,
         "y": 199
       },
-      "id": 93
+      "id": 94
     },
     {
       "type": "row",
@@ -7218,7 +7304,7 @@
         "x": 0,
         "y": 207
       },
-      "id": 94
+      "id": 95
     },
     {
       "type": "timeseries",
@@ -7303,7 +7389,7 @@
         "x": 0,
         "y": 208
       },
-      "id": 95
+      "id": 96
     },
     {
       "type": "timeseries",
@@ -7388,7 +7474,7 @@
         "x": 8,
         "y": 208
       },
-      "id": 96
+      "id": 97
     },
     {
       "type": "timeseries",
@@ -7473,7 +7559,7 @@
         "x": 16,
         "y": 208
       },
-      "id": 97
+      "id": 98
     },
     {
       "type": "stat",
@@ -7545,7 +7631,7 @@
         "x": 0,
         "y": 216
       },
-      "id": 98
+      "id": 99
     },
     {
       "type": "timeseries",
@@ -7630,7 +7716,7 @@
         "x": 6,
         "y": 216
       },
-      "id": 99
+      "id": 100
     },
     {
       "type": "timeseries",
@@ -7715,7 +7801,7 @@
         "x": 12,
         "y": 216
       },
-      "id": 100
+      "id": 101
     },
     {
       "type": "timeseries",
@@ -7812,7 +7898,7 @@
         "x": 18,
         "y": 216
       },
-      "id": 101
+      "id": 102
     },
     {
       "type": "stat",
@@ -7880,11 +7966,11 @@
       "description": "Age of the weekly After 5 digest job's last run (orange 7.5 d, red 8 d = EventScoutStale). No data = EVENT_SCOUT_ENABLED is off.",
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 224
       },
-      "id": 102
+      "id": 103
     },
     {
       "type": "bargauge",
@@ -7939,11 +8025,11 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
         "y": 224
       },
-      "id": 103
+      "id": 104
     },
     {
       "type": "bargauge",
@@ -7998,15 +8084,15 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 8,
         "y": 224
       },
-      "id": 104
+      "id": 105
     },
     {
       "type": "bargauge",
-      "title": "After 5 chat actions (7d)",
+      "title": "After 5 actions, chat + dashboard (7d)",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -8018,7 +8104,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (action, result) (increase(bgw_event_scout_actions_total[7d])) > 0",
+          "expr": "sum by (via, action, result) (increase(bgw_event_scout_actions_total[7d])) > 0",
           "legendFormat": "__auto",
           "range": true,
           "instant": false,
@@ -8057,11 +8143,70 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 12,
         "y": 224
       },
-      "id": 105
+      "id": 106
+    },
+    {
+      "type": "bargauge",
+      "title": "After 5 dashboard card: failed reads (7d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (increase(bgw_event_scout_dashboard_reads_total{result!=\"ok\"}[7d])) > 0",
+          "legendFormat": "__auto",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 224
+      },
+      "id": 107
     },
     {
       "type": "row",
@@ -8074,7 +8219,7 @@
         "x": 0,
         "y": 232
       },
-      "id": 106
+      "id": 108
     },
     {
       "type": "timeseries",
@@ -8171,7 +8316,7 @@
         "x": 0,
         "y": 233
       },
-      "id": 107
+      "id": 109
     },
     {
       "type": "timeseries",
@@ -8256,7 +8401,7 @@
         "x": 8,
         "y": 233
       },
-      "id": 108
+      "id": 110
     },
     {
       "type": "timeseries",
@@ -8353,7 +8498,7 @@
         "x": 16,
         "y": 233
       },
-      "id": 109
+      "id": 111
     },
     {
       "type": "timeseries",
@@ -8438,7 +8583,7 @@
         "x": 0,
         "y": 241
       },
-      "id": 110
+      "id": 112
     },
     {
       "type": "timeseries",
@@ -8535,7 +8680,7 @@
         "x": 12,
         "y": 241
       },
-      "id": 111
+      "id": 113
     },
     {
       "type": "row",
@@ -8548,7 +8693,7 @@
         "x": 0,
         "y": 249
       },
-      "id": 112
+      "id": 114
     },
     {
       "type": "timeseries",
@@ -8633,7 +8778,7 @@
         "x": 0,
         "y": 250
       },
-      "id": 113
+      "id": 115
     },
     {
       "type": "timeseries",
@@ -8718,7 +8863,7 @@
         "x": 6,
         "y": 250
       },
-      "id": 114
+      "id": 116
     },
     {
       "type": "timeseries",
@@ -8803,7 +8948,7 @@
         "x": 12,
         "y": 250
       },
-      "id": 115
+      "id": 117
     },
     {
       "type": "timeseries",
@@ -8901,7 +9046,7 @@
         "x": 18,
         "y": 250
       },
-      "id": 116
+      "id": 118
     },
     {
       "type": "timeseries",
@@ -8986,7 +9131,7 @@
         "x": 0,
         "y": 258
       },
-      "id": 117
+      "id": 119
     },
     {
       "type": "timeseries",
@@ -9095,7 +9240,7 @@
         "x": 6,
         "y": 258
       },
-      "id": 118
+      "id": 120
     },
     {
       "type": "piechart",
@@ -9166,7 +9311,7 @@
         "x": 12,
         "y": 258
       },
-      "id": 119
+      "id": 121
     },
     {
       "type": "timeseries",
@@ -9252,7 +9397,7 @@
         "x": 18,
         "y": 258
       },
-      "id": 120
+      "id": 122
     },
     {
       "type": "stat",
@@ -9332,7 +9477,7 @@
         "x": 0,
         "y": 266
       },
-      "id": 121
+      "id": 123
     },
     {
       "type": "timeseries",
@@ -9418,7 +9563,7 @@
         "x": 8,
         "y": 266
       },
-      "id": 122
+      "id": 124
     },
     {
       "type": "timeseries",
@@ -9503,7 +9648,7 @@
         "x": 16,
         "y": 266
       },
-      "id": 123
+      "id": 125
     },
     {
       "type": "row",
@@ -9516,7 +9661,7 @@
         "x": 0,
         "y": 272
       },
-      "id": 124
+      "id": 126
     },
     {
       "type": "timeseries",
@@ -9601,7 +9746,7 @@
         "x": 0,
         "y": 273
       },
-      "id": 125
+      "id": 127
     },
     {
       "type": "timeseries",
@@ -9698,7 +9843,7 @@
         "x": 8,
         "y": 273
       },
-      "id": 126
+      "id": 128
     },
     {
       "type": "timeseries",
@@ -9795,7 +9940,7 @@
         "x": 16,
         "y": 273
       },
-      "id": 127
+      "id": 129
     },
     {
       "type": "row",
@@ -9808,7 +9953,7 @@
         "x": 0,
         "y": 281
       },
-      "id": 128
+      "id": 130
     },
     {
       "type": "timeseries",
@@ -9918,7 +10063,7 @@
         "x": 0,
         "y": 282
       },
-      "id": 129
+      "id": 131
     },
     {
       "type": "stat",
@@ -9985,7 +10130,7 @@
         "x": 6,
         "y": 282
       },
-      "id": 130
+      "id": 132
     },
     {
       "type": "stat",
@@ -10052,7 +10197,7 @@
         "x": 12,
         "y": 282
       },
-      "id": 131
+      "id": 133
     },
     {
       "type": "timeseries",
@@ -10149,7 +10294,7 @@
         "x": 18,
         "y": 282
       },
-      "id": 132
+      "id": 134
     },
     {
       "type": "timeseries",
@@ -10270,7 +10415,7 @@
         "x": 0,
         "y": 290
       },
-      "id": 133
+      "id": 135
     },
     {
       "type": "timeseries",
@@ -10395,7 +10540,7 @@
         "x": 8,
         "y": 290
       },
-      "id": 134
+      "id": 136
     },
     {
       "type": "timeseries",
@@ -10493,7 +10638,7 @@
         "x": 16,
         "y": 290
       },
-      "id": 135
+      "id": 137
     },
     {
       "type": "row",
@@ -10506,7 +10651,7 @@
         "x": 0,
         "y": 298
       },
-      "id": 136
+      "id": 138
     },
     {
       "type": "stat",
@@ -10574,7 +10719,7 @@
         "x": 0,
         "y": 299
       },
-      "id": 137
+      "id": 139
     },
     {
       "type": "timeseries",
@@ -10659,7 +10804,7 @@
         "x": 6,
         "y": 299
       },
-      "id": 138
+      "id": 140
     },
     {
       "type": "timeseries",
@@ -10744,7 +10889,7 @@
         "x": 12,
         "y": 299
       },
-      "id": 139
+      "id": 141
     },
     {
       "type": "timeseries",
@@ -10829,7 +10974,7 @@
         "x": 18,
         "y": 299
       },
-      "id": 140
+      "id": 142
     },
     {
       "type": "row",
@@ -10842,7 +10987,7 @@
         "x": 0,
         "y": 307
       },
-      "id": 141
+      "id": 143
     },
     {
       "type": "stat",
@@ -10922,7 +11067,7 @@
         "x": 0,
         "y": 308
       },
-      "id": 142
+      "id": 144
     },
     {
       "type": "stat",
@@ -10994,7 +11139,7 @@
         "x": 4,
         "y": 308
       },
-      "id": 143
+      "id": 145
     },
     {
       "type": "stat",
@@ -11058,7 +11203,7 @@
         "x": 8,
         "y": 308
       },
-      "id": 144
+      "id": 146
     },
     {
       "type": "stat",
@@ -11126,7 +11271,7 @@
         "x": 12,
         "y": 308
       },
-      "id": 145
+      "id": 147
     },
     {
       "type": "stat",
@@ -11194,7 +11339,7 @@
         "x": 16,
         "y": 308
       },
-      "id": 146
+      "id": 148
     },
     {
       "type": "stat",
@@ -11258,7 +11403,7 @@
         "x": 20,
         "y": 308
       },
-      "id": 147
+      "id": 149
     },
     {
       "type": "timeseries",
@@ -11344,7 +11489,7 @@
         "x": 0,
         "y": 313
       },
-      "id": 148
+      "id": 150
     },
     {
       "type": "timeseries",
@@ -11442,7 +11587,7 @@
         "x": 4,
         "y": 313
       },
-      "id": 149
+      "id": 151
     },
     {
       "type": "timeseries",
@@ -11528,7 +11673,7 @@
         "x": 8,
         "y": 313
       },
-      "id": 150
+      "id": 152
     },
     {
       "type": "timeseries",
@@ -11614,7 +11759,7 @@
         "x": 12,
         "y": 313
       },
-      "id": 151
+      "id": 153
     },
     {
       "type": "timeseries",
@@ -11760,7 +11905,7 @@
         "x": 16,
         "y": 313
       },
-      "id": 152
+      "id": 154
     },
     {
       "type": "row",
@@ -11773,7 +11918,7 @@
         "x": 0,
         "y": 321
       },
-      "id": 153
+      "id": 155
     },
     {
       "type": "timeseries",
@@ -11858,7 +12003,7 @@
         "x": 0,
         "y": 322
       },
-      "id": 154
+      "id": 156
     },
     {
       "type": "timeseries",
@@ -11956,7 +12101,7 @@
         "x": 8,
         "y": 322
       },
-      "id": 155
+      "id": 157
     },
     {
       "type": "timeseries",
@@ -12041,7 +12186,7 @@
         "x": 16,
         "y": 322
       },
-      "id": 156
+      "id": 158
     },
     {
       "type": "row",
@@ -12054,7 +12199,7 @@
         "x": 0,
         "y": 330
       },
-      "id": 157
+      "id": 159
     },
     {
       "type": "timeseries",
@@ -12140,7 +12285,7 @@
         "x": 0,
         "y": 331
       },
-      "id": 158
+      "id": 160
     },
     {
       "type": "timeseries",
@@ -12238,7 +12383,7 @@
         "x": 12,
         "y": 331
       },
-      "id": 159
+      "id": 161
     },
     {
       "type": "row",
@@ -12251,7 +12396,7 @@
         "x": 0,
         "y": 339
       },
-      "id": 160
+      "id": 162
     },
     {
       "type": "timeseries",
@@ -12337,7 +12482,7 @@
         "x": 0,
         "y": 340
       },
-      "id": 161
+      "id": 163
     },
     {
       "type": "timeseries",
@@ -12435,7 +12580,7 @@
         "x": 12,
         "y": 340
       },
-      "id": 162
+      "id": 164
     },
     {
       "type": "row",
@@ -12448,7 +12593,7 @@
         "x": 0,
         "y": 348
       },
-      "id": 163
+      "id": 165
     },
     {
       "type": "timeseries",
@@ -12534,7 +12679,7 @@
         "x": 0,
         "y": 349
       },
-      "id": 164
+      "id": 166
     },
     {
       "type": "timeseries",
@@ -12632,7 +12777,7 @@
         "x": 8,
         "y": 349
       },
-      "id": 165
+      "id": 167
     },
     {
       "type": "timeseries",
@@ -12718,7 +12863,7 @@
         "x": 16,
         "y": 349
       },
-      "id": 166
+      "id": 168
     },
     {
       "type": "row",
@@ -12731,7 +12876,7 @@
         "x": 0,
         "y": 357
       },
-      "id": 167
+      "id": 169
     },
     {
       "type": "timeseries",
@@ -12817,7 +12962,7 @@
         "x": 0,
         "y": 358
       },
-      "id": 168
+      "id": 170
     },
     {
       "type": "timeseries",
@@ -12914,7 +13059,7 @@
         "x": 4,
         "y": 358
       },
-      "id": 169
+      "id": 171
     },
     {
       "type": "timeseries",
@@ -13023,7 +13168,7 @@
         "x": 8,
         "y": 358
       },
-      "id": 170
+      "id": 172
     },
     {
       "type": "timeseries",
@@ -13108,7 +13253,7 @@
         "x": 12,
         "y": 358
       },
-      "id": 171
+      "id": 173
     },
     {
       "type": "stat",
@@ -13190,7 +13335,7 @@
         "x": 16,
         "y": 358
       },
-      "id": 172
+      "id": 174
     },
     {
       "type": "timeseries",
@@ -13288,7 +13433,7 @@
         "x": 0,
         "y": 366
       },
-      "id": 173
+      "id": 175
     },
     {
       "type": "timeseries",
@@ -13374,7 +13519,7 @@
         "x": 8,
         "y": 366
       },
-      "id": 174
+      "id": 176
     },
     {
       "type": "stat",
@@ -13442,7 +13587,7 @@
         "x": 16,
         "y": 366
       },
-      "id": 175
+      "id": 177
     },
     {
       "type": "row",
@@ -13455,7 +13600,7 @@
         "x": 0,
         "y": 374
       },
-      "id": 176
+      "id": 178
     },
     {
       "type": "timeseries",
@@ -13553,7 +13698,7 @@
         "x": 0,
         "y": 375
       },
-      "id": 177
+      "id": 179
     },
     {
       "type": "timeseries",
@@ -13638,7 +13783,7 @@
         "x": 8,
         "y": 375
       },
-      "id": 178
+      "id": 180
     },
     {
       "type": "timeseries",
@@ -13724,7 +13869,7 @@
         "x": 16,
         "y": 375
       },
-      "id": 179
+      "id": 181
     },
     {
       "type": "timeseries",
@@ -13822,7 +13967,7 @@
         "x": 0,
         "y": 383
       },
-      "id": 180
+      "id": 182
     },
     {
       "type": "timeseries",
@@ -13908,7 +14053,7 @@
         "x": 8,
         "y": 383
       },
-      "id": 181
+      "id": 183
     },
     {
       "type": "timeseries",
@@ -14006,7 +14151,7 @@
         "x": 16,
         "y": 383
       },
-      "id": 182
+      "id": 184
     },
     {
       "type": "timeseries",
@@ -14092,7 +14237,7 @@
         "x": 0,
         "y": 391
       },
-      "id": 183
+      "id": 185
     },
     {
       "type": "timeseries",
@@ -14178,7 +14323,7 @@
         "x": 12,
         "y": 391
       },
-      "id": 184
+      "id": 186
     },
     {
       "type": "timeseries",
@@ -14276,7 +14421,7 @@
         "x": 0,
         "y": 399
       },
-      "id": 185
+      "id": 187
     },
     {
       "type": "timeseries",
@@ -14386,7 +14531,7 @@
         "x": 12,
         "y": 399
       },
-      "id": 186
+      "id": 188
     },
     {
       "type": "row",
@@ -14399,7 +14544,7 @@
         "x": 0,
         "y": 407
       },
-      "id": 187
+      "id": 189
     },
     {
       "type": "timeseries",
@@ -14484,7 +14629,7 @@
         "x": 0,
         "y": 408
       },
-      "id": 188
+      "id": 190
     },
     {
       "type": "timeseries",
@@ -14570,7 +14715,7 @@
         "x": 8,
         "y": 408
       },
-      "id": 189
+      "id": 191
     },
     {
       "type": "timeseries",
@@ -14656,7 +14801,7 @@
         "x": 16,
         "y": 408
       },
-      "id": 190
+      "id": 192
     },
     {
       "type": "row",
@@ -14669,7 +14814,7 @@
         "x": 0,
         "y": 416
       },
-      "id": 191
+      "id": 193
     },
     {
       "type": "stat",
@@ -14754,7 +14899,7 @@
         "x": 0,
         "y": 417
       },
-      "id": 192
+      "id": 194
     },
     {
       "type": "stat",
@@ -14826,7 +14971,7 @@
         "x": 6,
         "y": 417
       },
-      "id": 193
+      "id": 195
     },
     {
       "type": "stat",
@@ -14894,7 +15039,7 @@
         "x": 12,
         "y": 417
       },
-      "id": 194
+      "id": 196
     },
     {
       "type": "stat",
@@ -14958,7 +15103,7 @@
         "x": 18,
         "y": 417
       },
-      "id": 195
+      "id": 197
     },
     {
       "type": "timeseries",
@@ -15044,7 +15189,7 @@
         "x": 0,
         "y": 422
       },
-      "id": 196
+      "id": 198
     },
     {
       "type": "timeseries",
@@ -15130,7 +15275,7 @@
         "x": 6,
         "y": 422
       },
-      "id": 197
+      "id": 199
     },
     {
       "type": "timeseries",
@@ -15221,14 +15366,14 @@
           "sort": "desc"
         }
       },
-      "description": "Home Assistant shortcuts and room lights (on / off / dim) from the phone. refused = ha_guard said no; unknown / unknown_room = no such shortcut or room; unknown_entity = HA doesn't know a device in it; ha_error = the HA call failed; config_error = HA not configured. No data = nothing in 6h.",
+      "description": "Home Assistant shortcuts and room lights (on / off / dim) from the phone. refused = ha_guard said no; unknown / unknown_room = no such shortcut or room; unknown_entity = HA doesn't know a device in it; offline = HA reports a device in it unavailable (nothing sent, 409); ha_error = the HA call failed; config_error = HA not configured. No data = nothing in 6h.",
       "gridPos": {
         "h": 8,
         "w": 6,
         "x": 12,
         "y": 422
       },
-      "id": 198
+      "id": 200
     },
     {
       "type": "timeseries",
@@ -15326,7 +15471,7 @@
         "x": 18,
         "y": 422
       },
-      "id": 199
+      "id": 201
     },
     {
       "type": "timeseries",
@@ -15412,7 +15557,7 @@
         "x": 0,
         "y": 430
       },
-      "id": 200
+      "id": 202
     },
     {
       "type": "timeseries",
@@ -15522,7 +15667,7 @@
         "x": 6,
         "y": 430
       },
-      "id": 201
+      "id": 203
     },
     {
       "type": "timeseries",
@@ -15608,7 +15753,7 @@
         "x": 12,
         "y": 430
       },
-      "id": 202
+      "id": 204
     },
     {
       "type": "timeseries",
@@ -15694,7 +15839,7 @@
         "x": 18,
         "y": 430
       },
-      "id": 203
+      "id": 205
     },
     {
       "type": "row",
@@ -15707,7 +15852,7 @@
         "x": 0,
         "y": 438
       },
-      "id": 204
+      "id": 206
     },
     {
       "type": "stat",
@@ -15775,7 +15920,7 @@
         "x": 0,
         "y": 439
       },
-      "id": 205
+      "id": 207
     },
     {
       "type": "stat",
@@ -15843,7 +15988,7 @@
         "x": 6,
         "y": 439
       },
-      "id": 206
+      "id": 208
     },
     {
       "type": "timeseries",
@@ -15859,7 +16004,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (scene, result) (increase(bgw_wind_down_scene_result_total[1d]))",
+          "expr": "sum by (scene, result) (increase(bgw_wind_down_scene_result_total[1d])) > 0",
           "legendFormat": "{{scene}} {{result}}",
           "range": true,
           "instant": false,
@@ -15887,7 +16032,7 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "gradientMode": "opacity",
-            "spanNulls": true,
+            "spanNulls": false,
             "showPoints": "never",
             "stacking": {
               "mode": "none",
@@ -15922,14 +16067,14 @@
           "sort": "desc"
         }
       },
-      "description": "Rolling 1-day scene activations by outcome (ok | failed | error). The forensic answer to 'lights didn't dim last night'.",
+      "description": "Rolling 1-day scene activations by outcome (ok | failed | error | offline); only non-zero outcomes show. offline = HA reported the scene unavailable or gone, so it wasn't sent (HA would answer 200 and do nothing). The forensic answer to 'lights didn't dim last night'.",
       "gridPos": {
         "h": 8,
         "w": 6,
         "x": 12,
         "y": 439
       },
-      "id": 207
+      "id": 209
     },
     {
       "type": "stat",
@@ -15945,7 +16090,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum(increase(bgw_wind_down_scene_result_total{result=~\"failed|error\"}[7d])) or vector(0)",
+          "expr": "sum(increase(bgw_wind_down_scene_result_total{result=~\"failed|error|offline\"}[7d])) or vector(0)",
           "legendFormat": "__auto",
           "range": false,
           "instant": true,
@@ -15997,7 +16142,7 @@
         "x": 18,
         "y": 439
       },
-      "id": 208
+      "id": 210
     },
     {
       "type": "row",
@@ -16010,7 +16155,7 @@
         "x": 0,
         "y": 447
       },
-      "id": 209
+      "id": 211
     },
     {
       "type": "stat",
@@ -16078,7 +16223,7 @@
         "x": 0,
         "y": 448
       },
-      "id": 210
+      "id": 212
     },
     {
       "type": "timeseries",
@@ -16164,7 +16309,7 @@
         "x": 8,
         "y": 448
       },
-      "id": 211
+      "id": 213
     },
     {
       "type": "timeseries",
@@ -16250,7 +16395,7 @@
         "x": 16,
         "y": 448
       },
-      "id": 212
+      "id": 214
     },
     {
       "type": "row",
@@ -16263,7 +16408,7 @@
         "x": 0,
         "y": 456
       },
-      "id": 213
+      "id": 215
     },
     {
       "type": "stat",
@@ -16335,7 +16480,7 @@
         "x": 0,
         "y": 457
       },
-      "id": 214
+      "id": 216
     },
     {
       "type": "timeseries",
@@ -16421,7 +16566,7 @@
         "x": 6,
         "y": 457
       },
-      "id": 215
+      "id": 217
     },
     {
       "type": "timeseries",
@@ -16507,7 +16652,7 @@
         "x": 12,
         "y": 457
       },
-      "id": 216
+      "id": 218
     },
     {
       "type": "timeseries",
@@ -16593,7 +16738,7 @@
         "x": 18,
         "y": 457
       },
-      "id": 217
+      "id": 219
     },
     {
       "type": "logs",
@@ -16634,7 +16779,7 @@
         "x": 0,
         "y": 465
       },
-      "id": 218
+      "id": 220
     },
     {
       "type": "row",
@@ -16647,7 +16792,7 @@
         "x": 0,
         "y": 473
       },
-      "id": 219
+      "id": 221
     },
     {
       "type": "timeseries",
@@ -16733,7 +16878,7 @@
         "x": 0,
         "y": 474
       },
-      "id": 220
+      "id": 222
     },
     {
       "type": "timeseries",
@@ -16843,7 +16988,7 @@
         "x": 4,
         "y": 474
       },
-      "id": 221
+      "id": 223
     },
     {
       "type": "timeseries",
@@ -16941,7 +17086,7 @@
         "x": 8,
         "y": 474
       },
-      "id": 222
+      "id": 224
     },
     {
       "type": "logs",
@@ -16982,7 +17127,7 @@
         "x": 12,
         "y": 474
       },
-      "id": 223
+      "id": 225
     },
     {
       "type": "timeseries",
@@ -17068,7 +17213,7 @@
         "x": 16,
         "y": 474
       },
-      "id": 224
+      "id": 226
     },
     {
       "type": "timeseries",
@@ -17154,7 +17299,7 @@
         "x": 20,
         "y": 474
       },
-      "id": 225
+      "id": 227
     },
     {
       "type": "timeseries",
@@ -17252,7 +17397,7 @@
         "x": 0,
         "y": 482
       },
-      "id": 226
+      "id": 228
     },
     {
       "type": "timeseries",
@@ -17362,7 +17507,7 @@
         "x": 8,
         "y": 482
       },
-      "id": 227
+      "id": 229
     },
     {
       "type": "stat",
@@ -17434,7 +17579,7 @@
         "x": 16,
         "y": 482
       },
-      "id": 228
+      "id": 230
     },
     {
       "type": "stat",
@@ -17498,7 +17643,7 @@
         "x": 0,
         "y": 490
       },
-      "id": 229
+      "id": 231
     },
     {
       "type": "timeseries",
@@ -17584,7 +17729,7 @@
         "x": 12,
         "y": 490
       },
-      "id": 230
+      "id": 232
     },
     {
       "type": "row",
@@ -17597,7 +17742,7 @@
         "x": 0,
         "y": 496
       },
-      "id": 231
+      "id": 233
     },
     {
       "type": "stat",
@@ -17660,7 +17805,7 @@
         "x": 0,
         "y": 497
       },
-      "id": 232
+      "id": 234
     },
     {
       "type": "timeseries",
@@ -17746,7 +17891,7 @@
         "x": 8,
         "y": 497
       },
-      "id": 233
+      "id": 235
     },
     {
       "type": "stat",
@@ -17809,7 +17954,7 @@
         "x": 16,
         "y": 497
       },
-      "id": 234
+      "id": 236
     },
     {
       "type": "timeseries",
@@ -17899,7 +18044,7 @@
         "x": 0,
         "y": 505
       },
-      "id": 235
+      "id": 237
     },
     {
       "type": "stat",
@@ -17967,7 +18112,7 @@
         "x": 6,
         "y": 505
       },
-      "id": 236
+      "id": 238
     },
     {
       "type": "stat",
@@ -18035,7 +18180,7 @@
         "x": 12,
         "y": 505
       },
-      "id": 237
+      "id": 239
     },
     {
       "type": "stat",
@@ -18103,7 +18248,7 @@
         "x": 18,
         "y": 505
       },
-      "id": 238
+      "id": 240
     },
     {
       "type": "stat",
@@ -18171,7 +18316,7 @@
         "x": 0,
         "y": 513
       },
-      "id": 239
+      "id": 241
     },
     {
       "type": "timeseries",
@@ -18257,7 +18402,7 @@
         "x": 8,
         "y": 513
       },
-      "id": 240
+      "id": 242
     },
     {
       "type": "timeseries",
@@ -18367,7 +18512,7 @@
         "x": 16,
         "y": 513
       },
-      "id": 241
+      "id": 243
     },
     {
       "type": "stat",
@@ -18431,7 +18576,7 @@
         "x": 0,
         "y": 521
       },
-      "id": 242
+      "id": 244
     },
     {
       "type": "stat",
@@ -18503,7 +18648,7 @@
         "x": 6,
         "y": 521
       },
-      "id": 243
+      "id": 245
     },
     {
       "type": "timeseries",
@@ -18589,7 +18734,7 @@
         "x": 12,
         "y": 521
       },
-      "id": 244
+      "id": 246
     },
     {
       "type": "timeseries",
@@ -18675,7 +18820,7 @@
         "x": 18,
         "y": 521
       },
-      "id": 245
+      "id": 247
     },
     {
       "type": "row",
@@ -18688,7 +18833,7 @@
         "x": 0,
         "y": 529
       },
-      "id": 246
+      "id": 248
     },
     {
       "type": "stat",
@@ -18752,7 +18897,7 @@
         "x": 0,
         "y": 530
       },
-      "id": 247
+      "id": 249
     },
     {
       "type": "stat",
@@ -18826,7 +18971,7 @@
         "x": 4,
         "y": 530
       },
-      "id": 248
+      "id": 250
     },
     {
       "type": "stat",
@@ -18904,7 +19049,7 @@
         "x": 8,
         "y": 530
       },
-      "id": 249
+      "id": 251
     },
     {
       "type": "stat",
@@ -18986,7 +19131,7 @@
         "x": 12,
         "y": 530
       },
-      "id": 250
+      "id": 252
     },
     {
       "type": "timeseries",
@@ -19072,7 +19217,7 @@
         "x": 16,
         "y": 530
       },
-      "id": 251
+      "id": 253
     },
     {
       "type": "row",
@@ -19085,7 +19230,7 @@
         "x": 0,
         "y": 536
       },
-      "id": 252
+      "id": 254
     },
     {
       "type": "logs",
@@ -19126,7 +19271,7 @@
         "x": 0,
         "y": 537
       },
-      "id": 253
+      "id": 255
     },
     {
       "type": "logs",
@@ -19167,7 +19312,7 @@
         "x": 12,
         "y": 537
       },
-      "id": 254
+      "id": 256
     }
   ]
 }

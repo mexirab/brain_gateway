@@ -672,9 +672,19 @@ async def _fire_step_ha_action(step: RoutineStep) -> None:
         service = step.ha_action.get("service", "")
         data = step.ha_action.get("data", {})
         if entity_id and service:
-            result = await shared.ha_client.call_service(entity_id, service, data)
+            # check_live: HA answers 200 for an `unavailable` entity and does
+            # nothing, which would log here as a done HA action.
+            result = await shared.ha_client.call_service(entity_id, service, data, check_live="routine")
             if result.success:
                 logger.info(f"[ROUTINE] HA action: {service} on {entity_id}", extra={"component": "routine"})
+            elif result.dead_state:
+                logger.warning(
+                    "[ROUTINE] HA action skipped for step %s (%s): %s is %s in HA",
+                    step.id,
+                    service,
+                    entity_id,
+                    result.dead_state,
+                )
             else:
                 logger.warning("[ROUTINE] HA action failed for step %s (%s): %s", step.id, service, result.reason)
     except Exception as e:

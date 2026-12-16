@@ -8,10 +8,12 @@ periodic check-ins, multi-sprint sessions, flexible audio sources, and session s
 import contextlib
 import logging
 import random
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
 from orchestrator import shared, state_store
+from orchestrator.ha_guard import ENTITY_ID_RE
 from orchestrator.metrics import (
     FOCUS_ACTIVE,
     FOCUS_SESSION_DURATION,
@@ -38,6 +40,37 @@ from orchestrator.shared import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class AudioStart:
+    """How starting focus audio went. ``offline`` is HA's "unavailable" /
+    "missing" when the speaker was dead and nothing was sent: HA answers 200 to
+    play_media on an unavailable speaker and plays nothing, so the reply must
+    not say the audio is on."""
+
+    started: bool
+    offline: Optional[str] = None
+
+    def __bool__(self) -> bool:
+        # A dataclass is otherwise always truthy: "if await start_focus_audio(...)"
+        # would read "not started" as started, the false claim this exists to stop.
+        return self.started
+
+
+_NOT_STARTED = AudioStart(False)
+
+
+def _speaker_label(player: str) -> str:
+    """The speaker as the reply names it ("office speaker"), from its entity id."""
+    return player.replace("media_player.", "").replace("_", " ")
+
+
+def _offline_note(player: str, state: str) -> str:
+    """One sentence for a reply when the focus speaker is dead in HA."""
+    if state == "missing":
+        return f"Home Assistant doesn't know the {_speaker_label(player)} right now, so no audio is playing."
+    return f"The {_speaker_label(player)} is offline in Home Assistant right now, so no audio is playing."
+
+
 def resolve_speaker_entity(speaker_name: str) -> Optional[str]:
     """Map friendly speaker names to entity IDs (from user profile)."""
     aliases = profile.speaker_aliases
@@ -45,7 +78,9 @@ def resolve_speaker_entity(speaker_name: str) -> Optional[str]:
     if name_lower in aliases:
         return aliases[name_lower]
     if speaker_name.startswith("media_player."):
-        return speaker_name
+        # The model picks it: only a well-formed id goes on (to HA and the
+        # logs); anything else gets "couldn't find a speaker".
+        return speaker_name if ENTITY_ID_RE.fullmatch(speaker_name) else None
     for entity in ha_client.get_entities_by_domain("media_player"):
         if name_lower in entity.friendly_name.lower():
             return entity.entity_id
@@ -80,24 +115,33 @@ async def get_endel_focus_url(duration_minutes: int, mode: str = "focus") -> Opt
         return None
 
 
-async def start_focus_audio(duration_minutes: int, player: str, soundscape: str = "focus") -> bool:
+async def _play_focus_media(player: str, url: str, what: str) -> AudioStart:
+    """play_media ``url`` on ``player``, after a live state check (path
+    "focus"): a dead speaker is not sent to and comes back ``offline``."""
+    result = await ha_client.call_service(
+        player, "play_media", {"media_content_id": url, "media_content_type": "music"}, check_live="focus"
+    )
+    if result.success:
+        return AudioStart(True)
+    if result.dead_state:
+        logger.warning(f"[FOCUS] {what} not started: {player} is {result.dead_state} in HA")
+        return AudioStart(False, offline=result.dead_state)
+    logger.error(f"[FOCUS] Failed to start {what} on {player}: {result.reason}")
+    return _NOT_STARTED
+
+
+async def start_focus_audio(duration_minutes: int, player: str, soundscape: str = "focus") -> AudioStart:
     """Start Endel focus audio on specified media player."""
     if not ENDEL_ENABLED:
         logger.info("[FOCUS] Endel audio disabled via ENDEL_ENABLED=false")
-        return False
+        return _NOT_STARTED
 
     url = await get_endel_focus_url(duration_minutes, soundscape)
     if not url:
-        return False
+        return _NOT_STARTED
 
     logger.info(f"[FOCUS] Starting Endel {soundscape} audio on {player}: {url}")
-
-    result = await ha_client.call_service(
-        player, "play_media", {"media_content_id": url, "media_content_type": "music"}
-    )
-    if not result.success:
-        logger.error(f"[FOCUS] Failed to start audio on {player}: {result.reason}")
-    return result.success
+    return await _play_focus_media(player, url, "audio")
 
 
 def _is_safe_stream_url(url: str) -> bool:
@@ -111,21 +155,16 @@ def _is_safe_stream_url(url: str) -> bool:
         return False
 
 
-async def start_focus_stream_audio(url: str, player: str) -> bool:
+async def start_focus_stream_audio(url: str, player: str) -> AudioStart:
     """Start a stream URL (lo-fi, coffee shop) on a media player via HA."""
     if not url:
         logger.info("[FOCUS] Stream URL not configured, skipping audio")
-        return False
+        return _NOT_STARTED
     if not _is_safe_stream_url(url):
         logger.warning(f"[FOCUS] Rejected unsafe stream URL: {url!r}")
-        return False
+        return _NOT_STARTED
     logger.info(f"[FOCUS] Starting stream audio on {player}")
-    result = await ha_client.call_service(
-        player, "play_media", {"media_content_id": url, "media_content_type": "music"}
-    )
-    if not result.success:
-        logger.error(f"[FOCUS] Failed to start stream audio on {player}: {result.reason}")
-    return result.success
+    return await _play_focus_media(player, url, "stream audio")
 
 
 async def stop_focus_audio(player: str = None) -> bool:
@@ -157,7 +196,7 @@ async def deliver_check_in():
         logger.error(f"[FOCUS] Check-in delivery failed: {e}", extra={"component": "focus"})
 
 
-async def _start_audio_for_source(audio_source: str, player: str, duration: int, soundscape: str) -> bool:
+async def _start_audio_for_source(audio_source: str, player: str, duration: int, soundscape: str) -> AudioStart:
     """Start the appropriate audio based on source type."""
     from orchestrator import vacation_mode
 
@@ -165,13 +204,13 @@ async def _start_audio_for_source(audio_source: str, player: str, duration: int,
         # The owner may start a session from their phone while away: the
         # music would play in the house (vacation_mode.py).
         logger.info("[FOCUS] Vacation mode — no ambient audio on the house speakers")
-        return False
+        return _NOT_STARTED
     if audio_source == "lofi":
         return await start_focus_stream_audio(FOCUS_AUDIO_LOFI_URL, player)
     elif audio_source == "coffee_shop":
         return await start_focus_stream_audio(FOCUS_AUDIO_COFFEE_URL, player)
     elif audio_source == "silence":
-        return False
+        return _NOT_STARTED
     else:
         # "endel" or legacy
         return await start_focus_audio(duration, player, soundscape)
@@ -226,18 +265,19 @@ async def tool_start_focus(
     effective_audio = audio if audio in ("endel", "lofi", "coffee_shop", "silence") else "endel"
 
     # Start audio
-    audio_started = False
+    audio_start = _NOT_STARTED
     if effective_audio != "silence" and player:
         if soundscape == "none" and not audio:
             pass  # user explicitly said no soundscape in legacy mode
         else:
-            audio_started = await _start_audio_for_source(effective_audio, player, duration, soundscape)
+            audio_start = await _start_audio_for_source(effective_audio, player, duration, soundscape)
             from orchestrator import vacation_mode
 
-            if audio_started:
+            if audio_start.started:
                 logger.info(f"[FOCUS] Started {effective_audio} audio on {player}")
-            elif not vacation_mode.is_on():  # vacation mode skips it on purpose (logged at INFO)
+            elif not audio_start.offline and not vacation_mode.is_on():  # both logged already
                 logger.warning(f"[FOCUS] {effective_audio} audio failed to start on {player}")
+    audio_started = audio_start.started
 
     # Enable site blocking
     blocking_enabled = False
@@ -324,12 +364,14 @@ async def tool_start_focus(
     # Build response
     parts = []
     if audio_started:
-        speaker_name = player.replace("media_player.", "").replace("_", " ")
+        speaker_name = _speaker_label(player)
         audio_labels = {"endel": f"Endel {soundscape} sounds", "lofi": "lo-fi", "coffee_shop": "coffee shop sounds"}
         audio_label = audio_labels.get(effective_audio, effective_audio)
         parts.append(f"Focus session started with {audio_label} on the {speaker_name}.")
     else:
         parts.append("Focus session started.")
+        if audio_start.offline:
+            parts.append(_offline_note(player, audio_start.offline))
 
     if sprints > 1:
         parts.append(f"Working on {task} — {sprints} sprints of {duration} minutes.")
@@ -512,9 +554,10 @@ async def tool_focus_sprint(action: str, duration_minutes: int = None) -> str:
         )
 
         # Re-start audio
-        audio_started = False
+        audio_start = _NOT_STARTED
         if audio_source != "silence" and player:
-            audio_started = await _start_audio_for_source(audio_source, player, sprint_duration, "focus")
+            audio_start = await _start_audio_for_source(audio_source, player, sprint_duration, "focus")
+        audio_started = audio_start.started
 
         # Re-enable blocking
         if current_focus_session.get("block_sites"):
@@ -551,6 +594,9 @@ async def tool_focus_sprint(action: str, duration_minutes: int = None) -> str:
 
         msg = f"Sprint {sprint_num} starting! {sprint_duration} minutes on {task}. Let's go."
         await _announce_voice(msg, announcement_type="focus")
+        if audio_start.offline:
+            # For the reply only: the announcement says nothing about audio.
+            return f"{msg} {_offline_note(player, audio_start.offline)}"
         return msg
 
     else:

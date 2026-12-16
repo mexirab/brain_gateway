@@ -150,6 +150,7 @@ Requires the wizard's Home Assistant integration.
 | "Turn off the bedroom lights" | Controls any HA device |
 | "Set the office fan to 50%" | Brightness, temperature, scenes |
 | "Movie time please" / "Turn on movie time" | Triggers a scene if you have one named "movie" or similar (a bare "Movie time" gets a "want me to…?" first) |
+| "Play rain sounds in the bedroom" | Plays one of your media presets on that speaker. Jess plays only presets you saved in Dashboard → Settings → Media Presets (a radio station, a file in Home Assistant's media folder, or a stream link). Nothing fits, or none saved yet? She says so instead of guessing |
 
 The assistant infers entity IDs from natural language; it doesn't need exact HA syntax.
 
@@ -416,6 +417,7 @@ Highlights:
 - **Focus widget** — start / stop / extend a session without opening chat
 - **Reminders** — see + ack pending reminders from any device
 - **Selfcare today** — at-a-glance status for meals / meds / water / movement
+- **After 5** — this week's things to do after work, with Keep / Skip buttons (when the After 5 scout is on)
 - **Chat by voice** — tap the mic to send a voice message (Jess answers aloud; if it didn't hear you, it says so under the box, e.g. "Didn't catch anything"), or the call button (sound-wave icon) for a hands-free conversation: talk, she answers, she listens again. Tap End to stop. Needs Helios awake; it can't tell you apart from other people talking nearby.
 - **Hear part of a reply again** — highlight words in one of Jess's chat replies (long-press on the phone) and a bar appears above the message box: **Play selection** reads just those words, **Play from here** reads from there to the end of that reply. Handy when a long spoken reply stopped at "The rest is on screen" or got cut off: highlight where she stopped and carry on. The ✕ closes the bar.
 - **Chat avatar (optional)** — tap the person icon in the chat header to show a 3D Jess who reacts while listening/thinking and lip-syncs her spoken replies. Needs a model file set up by whoever runs the box.
@@ -433,6 +435,7 @@ Visit `/settings` to tune things without restarting:
 - **Work Hours** — your work days and hours: inside them Jess puts work tasks and projects first, outside them personal ones
 - **Routines** — edit step labels, change trigger times, set per-routine nudge limits
 - **Speakers** — map each announcement category to a specific HA `media_player.*` entity (or multiple, comma-separated)
+- **Media Presets** — the sounds and music Jess can play when you ask ("Rain", "Meditation"): each is a radio station (`media-source://radio_browser/` + the station's id from radio-browser.info), a file in Home Assistant's media folder, or a stream link
 - **Recurring Reminders** — cron-based rules ("every weekday at 9am, take meds") that auto-materialize into the normal reminder pipeline
 - **Voice Style** — default voice tone per conversation mode and per announcement type; clear a style you set by asking
 

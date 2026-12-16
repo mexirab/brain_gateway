@@ -3,9 +3,13 @@ reminder_manager._announce_voice: speaker liveness, the volume floor, and the
 flags the voice satellite added.
 
 Speaker liveness — HA returns 200 for play_media on an `unavailable` Cast
-entity, so the announcer GETs each target's state first:
+entity, so the announcer GETs each target's state first, through
+``ha_integration.fetch_live_state`` (the one live-state read, shared with the
+chat and device paths) over its own client and ``HA_URL``, 10 s cap:
   - `unavailable` and HTTP 404 (`missing`) → skipped as dead
   - anything else (`unknown`, `off`, 500, timeout, junk JSON) → treated live
+  - a malformed id is never read (treated live, no request)
+  - every read counts on bgw_ha_target_check_total{path="announce"}
   - all routed targets dead (non-"manual") → fall back to live reminder
     speakers, `fallback: True`, ANNOUNCE_FALLBACK_TOTAL{type} bumped
   - everything dead → success False + `unavailable`, and TTS is never run
@@ -37,12 +41,18 @@ from httpx import Response
 
 from orchestrator import announcement_routes, api_routes, reminder_manager, shared
 from orchestrator.config import settings
-from orchestrator.metrics import ANNOUNCE_FALLBACK_TOTAL, ANNOUNCE_SPEAKER_UNAVAILABLE_TOTAL, TTS_ANNOUNCEMENTS_TOTAL
+from orchestrator.ha_integration import fetch_live_state
+from orchestrator.metrics import (
+    ANNOUNCE_FALLBACK_TOTAL,
+    ANNOUNCE_SPEAKER_UNAVAILABLE_TOTAL,
+    HA_TARGET_CHECK,
+    TTS_ANNOUNCEMENTS_TOTAL,
+)
 from orchestrator.reminder_manager import (
+    _SPEAKER_STATE_TIMEOUT_S,
     _announce_voice,
     _filter_live_speakers,
     _known_speakers,
-    _speaker_state,
     seed_announcement_metrics,
 )
 from orchestrator.tests._helpers import metric_value
@@ -79,8 +89,13 @@ def _played(play_route) -> list[str]:
     return [json.loads(c.request.read())["entity_id"] for c in play_route.calls]
 
 
+async def _speaker_state(client, entity_id):
+    """The state read _filter_live_speakers makes for one speaker."""
+    return await fetch_live_state(client, reminder_manager.HA_URL, {}, entity_id, timeout=_SPEAKER_STATE_TIMEOUT_S)
+
+
 # ---------------------------------------------------------------------------
-# _speaker_state
+# The speaker state read (ha_integration.fetch_live_state)
 # ---------------------------------------------------------------------------
 
 
@@ -102,7 +117,7 @@ async def test_speaker_state_classification(env, response, expected):
     with respx.mock:
         respx.get(f"{STATES}media_player.k").mock(return_value=response)
         async with httpx.AsyncClient() as client:
-            assert await _speaker_state(client, {}, "media_player.k") == expected
+            assert await _speaker_state(client, "media_player.k") == expected
 
 
 async def test_speaker_state_timeout_is_unknown(env):
@@ -110,11 +125,12 @@ async def test_speaker_state_timeout_is_unknown(env):
     with respx.mock:
         respx.get(f"{STATES}media_player.k").mock(side_effect=httpx.ReadTimeout("slow"))
         async with httpx.AsyncClient() as client:
-            assert await _speaker_state(client, {}, "media_player.k") is None
+            assert await _speaker_state(client, "media_player.k") is None
 
 
-async def test_speaker_state_url_percent_encodes_entity(env):
-    """Entity is quoted with safe='' — a `/` can't add path segments."""
+async def test_speaker_state_malformed_entity_never_reaches_ha(env):
+    """A `/` can't add path segments: the id fails the entity format check
+    and is never read (unknowable → treated live, as a failed read was)."""
 
     raw_paths: list[bytes] = []
 
@@ -125,9 +141,26 @@ async def test_speaker_state_url_percent_encodes_entity(env):
     with respx.mock:
         respx.route(host="ha.test").mock(side_effect=handler)
         async with httpx.AsyncClient() as client:
-            await _speaker_state(client, {}, "media_player.x/../../config")
+            assert await _speaker_state(client, "media_player.x/../../config") is None
 
-    assert raw_paths == [b"/api/states/media_player.x%2F..%2F..%2Fconfig"]
+    assert raw_paths == []
+
+
+async def test_speaker_state_reads_the_announcer_url_with_its_headers(env):
+    """Announcements keep their own HA_URL + token (not shared.ha_client's)."""
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> Response:
+        seen.append((str(request.url), request.headers.get("authorization", "")))
+        return Response(200, json={"state": "unavailable"})
+
+    with respx.mock:
+        respx.get(url__startswith=STATES).mock(side_effect=handler)
+        async with httpx.AsyncClient() as client:
+            live, dead = await _filter_live_speakers(client, {"Authorization": "Bearer tok"}, ["media_player.k"])
+
+    assert (live, dead) == ([], [("media_player.k", "unavailable")])
+    assert seen == [(f"{STATES}media_player.k", "Bearer tok")]
 
 
 async def test_filter_live_speakers_splits_dead_and_unknowable(env):
@@ -150,6 +183,23 @@ async def test_filter_live_speakers_splits_dead_and_unknowable(env):
 
     assert live == ["media_player.c", "media_player.d", "media_player.e", "media_player.f"]
     assert dead == [("media_player.a", "unavailable"), ("media_player.b", "missing")]
+
+
+async def test_filter_live_speakers_counts_each_read_on_the_announce_path(env):
+    handler, _ = ha_state_handler(
+        {"media_player.a": "unavailable", "media_player.b": 404, "media_player.c": 500, "media_player.d": "idle"}
+    )
+    before = {
+        r: metric_value(HA_TARGET_CHECK, path="announce", result=r)
+        for r in ("unavailable", "missing", "unknown", "live")
+    }
+    with respx.mock:
+        respx.get(url__startswith=STATES).mock(side_effect=handler)
+        async with httpx.AsyncClient() as client:
+            await _filter_live_speakers(client, {}, [f"media_player.{c}" for c in "abcd"])
+
+    for result in before:
+        assert metric_value(HA_TARGET_CHECK, path="announce", result=result) == before[result] + 1
 
 
 # ---------------------------------------------------------------------------

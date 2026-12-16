@@ -22,7 +22,7 @@ No real Home Assistant: a real client over ``FakeHAServer`` (``ha_voice_ha_clien
 import httpx
 import pytest
 
-from orchestrator import shared, tool_handlers
+from orchestrator import media_presets, shared, tool_handlers
 from orchestrator.fast_path import try_fast_path
 from orchestrator.ha_integration import HomeAssistantClient
 from orchestrator.metrics import HA_TARGET_CHECK
@@ -51,10 +51,18 @@ STATES = [
 ]
 
 
+# A made-up saved preset: play_media only reaches HA for one (media_presets.py).
+PRESET_ID = "media-source://radio_browser/00000000-0000-4000-8000-000000000001"
+
+
 @pytest.fixture(autouse=True)
-def _deny_defaults(monkeypatch):
+def _deny_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(shared, "HA_TOOL_DENY_ENTITIES", "media_player.bedroom_tv")
     monkeypatch.setattr(shared, "HELIOS_PLUG_ENTITY", PLUG)
+    presets = tmp_path / "media_presets.yaml"
+    presets.write_text(f"presets:\n  - name: Meditation\n    media_content_id: {PRESET_ID}\n")
+    monkeypatch.setattr(media_presets, "PRESETS_PATH", str(presets))
+    monkeypatch.setattr(media_presets, "_cache", None)
 
 
 @pytest.fixture
@@ -65,7 +73,7 @@ async def ha(ha_voice_ha_client, monkeypatch):
     return client, fake
 
 
-MEDIA = {"media_content_id": "media-source://radio_browser/abc", "media_content_type": "music"}
+MEDIA = {"media_content_id": PRESET_ID, "media_content_type": "music"}
 
 
 # ---------------------------------------------------------------------------
@@ -240,14 +248,15 @@ class TestToolMedia500:
         assert result.details["status"] == 500 and result.reason == "HA returned 500"
 
     async def test_play_media_500_says_the_id_is_probably_bad(self, ha):
-        """A guessed radio station id → HA 500, which the model used to retry."""
+        """A preset whose station has gone → HA 500, which the model used to retry."""
         client, fake = ha
         fake.status, fake.body = 500, "500 Internal Server Error\n\nServer got itself in trouble"
         with capture_logs("orchestrator.tool_handlers") as logs:
             out = await tool_handlers.tool_home_assistant(PAIR, "play_media", dict(MEDIA))
         assert out.startswith("Failed: Home Assistant couldn't start that media on")
         assert PAIR in out
-        assert "doesn't exist" in out and "Don't retry the same id" in out
+        assert "doesn't exist" in out and "Don't retry the same preset" in out
+        assert "Settings → Media presets" in out
         assert "Nothing is playing" in out
         assert "[HA] media_player.play_media failed: HA returned 500" in logs.text
 

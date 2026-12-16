@@ -25,7 +25,8 @@ import pytest
 
 from orchestrator import event_scout as es
 from orchestrator import shared
-from orchestrator.calendar_types import CalendarEvent, CalendarResponse
+from orchestrator.calendar_types import CalendarEvent
+from orchestrator.tests.fixtures_event_scout import FakeScoutCalendar
 
 TZ = ZoneInfo("America/Chicago")
 
@@ -558,88 +559,6 @@ def test_week_window_is_tomorrow_for_seven_days():
 # ---------------------------------------------------------------------------
 
 
-class FakeScoutCalendar:
-    """The CalDAV client surface event_scout uses, in memory."""
-
-    HOME = "/owner/"
-    SCOUT = "/owner/after-5/"
-
-    def __init__(self, *, has_calendar=True):
-        self.is_configured = True
-        self.has_calendar = has_calendar
-        self.events: dict[str, CalendarEvent] = {}  # href -> event (scout calendar)
-        self.created: list[dict] = []
-        self.deleted: list[str] = []
-
-    async def find_calendar(self, name):
-        return self.SCOUT if self.has_calendar and name == "After 5" else None
-
-    def add(self, uid, title, start, minutes=120, description="", url=""):
-        href = f"{self.SCOUT}{uid.split('@')[0]}.ics"
-        self.events[href] = CalendarEvent(
-            id=f"caldav:{uid}",
-            title=title,
-            start=start,
-            end=start + timedelta(minutes=minutes),
-            description=description,
-            source="caldav",
-            url=url,
-        )
-        return href
-
-    async def list_calendar_events(self, cal, start, end):
-        assert cal == self.SCOUT
-        return [(h, e) for h, e in self.events.items() if e.start < end and e.end > start]
-
-    async def put_event(self, cal, uid, ics):
-        href = f"{cal}{uid.split('@')[0]}.ics"
-        if href in self.events:
-            return 412
-        from orchestrator.caldav_calendar import parse_vevents
-
-        self.events[href] = parse_vevents(ics, TZ)[0][0]
-        return 201
-
-    async def delete_event(self, cal, href):
-        self.deleted.append(href)
-        return self.events.pop(href, None) is not None
-
-    async def create_event(self, title, start, end, description="", location="", url=""):
-        self.created.append(
-            {"title": title, "start": start, "location": location, "url": url, "description": description}
-        )
-        return CalendarResponse(
-            success=True,
-            events=[CalendarEvent(id="caldav:new", title=title, start=start, end=end, calendar_name="Home")],
-        )
-
-
-@pytest.fixture
-def fake_cal(monkeypatch):
-    from orchestrator import calendar_sources
-
-    cal = FakeScoutCalendar()
-    monkeypatch.setattr(es, "get_caldav_client", lambda http_client=None: cal)
-
-    async def create_event(title, start_time, duration_minutes=60, description="", location="", url=""):
-        start = datetime.fromisoformat(start_time)
-        return await cal.create_event(
-            title, start, start + timedelta(minutes=duration_minutes), description, location, url
-        )
-
-    monkeypatch.setattr(calendar_sources, "create_event", create_event)
-    return cal
-
-
-@pytest.fixture
-def no_busy(monkeypatch):
-    from orchestrator import calendar_sources
-
-    mock = AsyncMock(return_value=CalendarResponse(success=True, events=[]))
-    monkeypatch.setattr(calendar_sources, "get_events", mock)
-    return mock
-
-
 def _write_config(path, sources_yaml):
     with open(path, "w") as fh:
         fh.write(
@@ -652,7 +571,7 @@ def _week():
     return es.week_window(datetime.now(TZ))
 
 
-async def test_run_writes_picks_and_never_repeats(tmp_db, fake_cal, no_busy, monkeypatch):
+async def test_run_writes_picks_and_never_repeats(tmp_db, scout_fake_cal, scout_no_busy, monkeypatch):
     start, end = _week()
     wed = (start + timedelta(days=(2 - start.weekday()) % 7)).replace(hour=19)
     _write_config(
@@ -662,21 +581,21 @@ async def test_run_writes_picks_and_never_repeats(tmp_db, fake_cal, no_busy, mon
     )
     result = await es.run_scout(start, end, trigger="chat")
     assert result.outcome == "ok" and [p.title for p in result.picks] == ["Pub trivia"]
-    ((href, ev),) = fake_cal.events.items()
+    ((href, ev),) = scout_fake_cal.events.items()
     assert ev.title == "Pub trivia" and ev.start == wed and ev.url == "https://pub.example.com/"
     assert "After 5 scout" in ev.description and "move it to your Home calendar" in ev.description
 
     # The user deletes it on the phone; the next run must not put it back.
-    fake_cal.events.clear()
+    scout_fake_cal.events.clear()
     again = await es.run_scout(start, end, trigger="chat")
-    assert again.picks == [] and fake_cal.events == {}
+    assert again.picks == [] and scout_fake_cal.events == {}
 
 
-async def test_run_cleans_up_only_its_own_past_picks(tmp_db, fake_cal, no_busy):
+async def test_run_cleans_up_only_its_own_past_picks(tmp_db, scout_fake_cal, scout_no_busy):
     now = datetime.now(TZ)
-    old_scout = fake_cal.add("scout-aaa@jess", "Old pick", now - timedelta(days=2))
-    users_own = fake_cal.add("abc-123@iphone", "User's own", now - timedelta(days=2))
-    upcoming = fake_cal.add("scout-bbb@jess", "Upcoming pick", now + timedelta(days=2))
+    old_scout = scout_fake_cal.add("scout-aaa@jess", "Old pick", now - timedelta(days=2))
+    users_own = scout_fake_cal.add("abc-123@iphone", "User's own", now - timedelta(days=2))
+    upcoming = scout_fake_cal.add("scout-bbb@jess", "Upcoming pick", now + timedelta(days=2))
     _write_config(
         shared.EVENT_SCOUT_CONFIG_PATH,
         "  - name: Feed\n    kind: ics\n    url: https://feed.example.com/cal.ics\n",
@@ -689,12 +608,12 @@ async def test_run_cleans_up_only_its_own_past_picks(tmp_db, fake_cal, no_busy):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(research_helper, "fetch_public_raw", fake_fetch)
         result = await es.run_scout(*_week(), trigger="chat")
-    assert fake_cal.deleted == [old_scout]
-    assert users_own in fake_cal.events and upcoming in fake_cal.events
+    assert scout_fake_cal.deleted == [old_scout]
+    assert users_own in scout_fake_cal.events and upcoming in scout_fake_cal.events
     assert result.failed == ["Feed (had no events I could read)"]
 
 
-async def test_run_without_the_calendar_says_so(tmp_db, monkeypatch, no_busy):
+async def test_run_without_the_calendar_says_so(tmp_db, monkeypatch, scout_no_busy):
     cal = FakeScoutCalendar(has_calendar=False)
     monkeypatch.setattr(es, "get_caldav_client", lambda http_client=None: cal)
     _write_config(
@@ -705,7 +624,7 @@ async def test_run_without_the_calendar_says_so(tmp_db, monkeypatch, no_busy):
     assert any('no calendar named "After 5"' in p for p in result.problems)
 
 
-async def test_failed_sources_are_named_and_the_rest_still_run(tmp_db, fake_cal, no_busy, monkeypatch):
+async def test_failed_sources_are_named_and_the_rest_still_run(tmp_db, scout_fake_cal, scout_no_busy, monkeypatch):
     from orchestrator import research_helper
 
     async def refuse(url, **kw):
@@ -770,17 +689,17 @@ def test_resolve_pick():
     assert es.resolve_pick([], "1", now)[0] is None
 
 
-async def test_tool_list_keep_skip(tmp_db, fake_cal):
+async def test_tool_list_keep_skip(tmp_db, scout_fake_cal):
     now = datetime.now(TZ)
-    a = fake_cal.add(
+    a = scout_fake_cal.add(
         "scout-a@jess",
         "Pub trivia",
         now + timedelta(days=1),
         url="https://pub.example.com/",
         description="Quiz night.\n\nSuggested by Jess's After 5 scout (from X). Keep it: …",
     )
-    b = fake_cal.add("scout-b@jess", "Salsa class", now + timedelta(days=2))
-    fake_cal.add("someone@iphone", "User's own", now + timedelta(days=1))
+    b = scout_fake_cal.add("scout-b@jess", "Salsa class", now + timedelta(days=2))
+    scout_fake_cal.add("someone@iphone", "User's own", now + timedelta(days=1))
     es._record([("scout-a@jess", now), ("scout-b@jess", now)])
 
     listing = await es.tool_event_scout({"action": "list"})
@@ -789,12 +708,12 @@ async def test_tool_list_keep_skip(tmp_db, fake_cal):
 
     kept = await es.tool_event_scout({"action": "keep", "pick": "trivia"})
     assert "Kept: Pub trivia" in kept and "Home calendar" in kept
-    (created,) = fake_cal.created
+    (created,) = scout_fake_cal.created
     assert created["url"] == "https://pub.example.com/" and created["description"] == "Quiz night."
-    assert a not in fake_cal.events
+    assert a not in scout_fake_cal.events
 
     skipped = await es.tool_event_scout({"action": "skip", "pick": "1"})
-    assert "Skipped: Salsa class" in skipped and b not in fake_cal.events
+    assert "Skipped: Salsa class" in skipped and b not in scout_fake_cal.events
 
     from orchestrator.state_store import get_db
 
@@ -803,12 +722,12 @@ async def test_tool_list_keep_skip(tmp_db, fake_cal):
     assert rows == {"scout-a@jess": "kept", "scout-b@jess": "skipped"}
 
 
-async def test_tool_unclear_off_and_find_rate_limit(tmp_db, fake_cal, no_busy, monkeypatch):
+async def test_tool_unclear_off_and_find_rate_limit(tmp_db, scout_fake_cal, scout_no_busy, monkeypatch):
     now = datetime.now(TZ)
-    fake_cal.add("scout-a@jess", "Pub trivia", now + timedelta(days=1))
+    scout_fake_cal.add("scout-a@jess", "Pub trivia", now + timedelta(days=1))
     unclear = await es.tool_event_scout({"action": "keep", "pick": "the opera"})
     assert "more than one" in unclear or "number" in unclear
-    assert fake_cal.created == []
+    assert scout_fake_cal.created == []
 
     _write_config(shared.EVENT_SCOUT_CONFIG_PATH, "  []\n")
     nothing = await es.tool_event_scout({"action": "find"})
@@ -837,7 +756,7 @@ async def test_tool_without_the_calendar(tmp_db, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def test_weekly_digest_posts_card_and_speaks_a_briefing(tmp_db, fake_cal, no_busy, monkeypatch):
+async def test_weekly_digest_posts_card_and_speaks_a_briefing(tmp_db, scout_fake_cal, scout_no_busy, monkeypatch):
     from orchestrator import jobs_calendar, reminder_manager
 
     mirror = AsyncMock()
@@ -858,7 +777,7 @@ async def test_weekly_digest_posts_card_and_speaks_a_briefing(tmp_db, fake_cal, 
     # and vacation mode are _announce_voice's to apply, and count.)
     mirror.reset_mock()
     announce.reset_mock()
-    fake_cal.events.clear()
+    scout_fake_cal.events.clear()
     monkeypatch.setattr(shared, "EVENT_SCOUT_SPEAK", False)
     await es.weekly_digest()
     assert mirror.called and not announce.called
@@ -1038,9 +957,9 @@ async def test_catch_up_uses_the_missed_weeks_window(tmp_db, monkeypatch):
     assert state_store.get_app_state(es.POSTED_KEY)  # the catch-up check's "went out" stamp
 
 
-async def test_a_kept_pick_whose_suggestion_stayed_behind_is_not_listed_again(tmp_db, fake_cal):
+async def test_a_kept_pick_whose_suggestion_stayed_behind_is_not_listed_again(tmp_db, scout_fake_cal):
     now = datetime.now(TZ)
-    fake_cal.add("scout-a@jess", "Pub trivia", now + timedelta(days=1))
+    scout_fake_cal.add("scout-a@jess", "Pub trivia", now + timedelta(days=1))
     es._record([("scout-a@jess", now)])
     es._set_status(["scout-a@jess"], "kept")
     listing = await es.tool_event_scout({"action": "list"})
@@ -1095,7 +1014,7 @@ def test_missed_recent_run_catches_up_only_a_fresh_miss():
     assert es.last_slot(sunday_5pm - timedelta(minutes=1), 6, at) == sunday_5pm - timedelta(days=7)
 
 
-async def test_find_that_errors_can_be_retried(tmp_db, fake_cal, monkeypatch):
+async def test_find_that_errors_can_be_retried(tmp_db, scout_fake_cal, monkeypatch):
     monkeypatch.setattr(es, "run_scout", AsyncMock(side_effect=RuntimeError("boom")))
     assert "hit an error" in await es.tool_event_scout({"action": "find"})
     assert es._last_find == 0.0  # not held off for 15 minutes

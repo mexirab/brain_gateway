@@ -34,7 +34,7 @@ tar czf /tmp/brain-gateway-data-$(date +%F).tgz data/
 curl -s http://localhost:8888/health | jq .
 ```
 
-The `data/` directory holds everything that survives a rebuild: `setup_state.json`, `setup_overrides.env`, `selfcare_schedule.yaml`, `routines.yaml`, `announcement_routes.yaml`, ChromaDB persistence, SQLite state, meal photos, training corpus, paperless inbox. Back it up before any non-trivial upgrade.
+The `data/` directory holds everything that survives a rebuild: `setup_state.json`, `setup_overrides.env`, `selfcare_schedule.yaml`, `routines.yaml`, `announcement_routes.yaml`, `media_presets.yaml`, ChromaDB persistence, SQLite state, meal photos, training corpus, paperless inbox. Back it up before any non-trivial upgrade.
 
 ---
 

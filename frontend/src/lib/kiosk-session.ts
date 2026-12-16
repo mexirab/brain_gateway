@@ -15,6 +15,7 @@ export const KIOSK_PAGES: readonly string[] = ['/dashboard'];
 export const KIOSK_PROXY_GETS: readonly string[] = [
   '/health', // SystemHealthCard
   '/api/calendar/today', // CalendarCard
+  '/api/event-scout', // AfterFiveCard (read-only on the kiosk: keep / skip are POSTs)
   '/api/tasks?status=open', // TasksCard
   '/api/reminders', // RemindersCard
   '/api/selfcare/today', // SelfcareTodayCard

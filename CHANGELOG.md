@@ -37,6 +37,69 @@ Nothing required: the column is added at startup and every existing task and pro
 
 ---
 
+## [Unreleased] — After 5 scout: a dashboard card with Keep / Skip (2026-12-15)
+
+Branch `feat/after5-dashboard-card`. No owner steps: the card appears on its own while the scout is on.
+
+### Why
+The weekly digest reached the dashboard only as a long inbox card with plain-text links and no buttons; picks could be kept or skipped only on the phone or by telling Jess.
+
+### Added
+- **`AfterFiveCard`** on `/dashboard` (after the Calendar card): the week's picks (day/time, title, venue · price, hostname link) with Keep / Skip, and "Playing this week". Hidden while the scout is off.
+- **`GET /api/event-scout`**, **`POST /api/event-scout/picks/{pick_id}/{keep|skip}`** (`orchestrator/routes_event_scout.py`).
+- `/api/event-scout` on the kiosk GET allow-list (read-only on the closet screen).
+
+### Changed
+- **`event_scout.py`**: keep / skip moved into shared `keep_pick` / `skip_pick` (the chat tool and the routes run the same code) under one lock, so two actions on one pick can't both run; `dashboard_state`, `act_on_pick`, `pick_payload`, `schedule_label`; the saved digest also keeps the "playing this week" shows structured (`items`); event text loses bidi direction overrides.
+- **Metrics:** `bgw_event_scout_actions_total` gains `via` (`chat` | `dashboard`) and result `gone`; new `bgw_event_scout_dashboard_reads_total{result}`; the card's read-failure log is change-only. Grafana: the After 5 actions panel splits by `via`, plus a failed-reads panel.
+
+---
+
+## [Unreleased] — Media presets: sounds and music Jess can play by name (2026-12-14)
+
+**Owner step after merge:** add presets in Dashboard → Settings → Media Presets (e.g. "Rain", "Meditation"). Until then Jess says there is nothing set up to play. A radio preset needs Home Assistant's Radio Browser integration; its id is `media-source://radio_browser/` plus the station's `stationuuid` from radio-browser.info.
+
+### Why
+On 2026-12-13 the owner asked for meditation music at bedtime. Jess had no way to find a real station or file id (HA on Jupiter has no media folder, and there is no radio search), so the model made up three radio_browser ids and HA answered 500 each time. Presets give it real items to name, and a code check (not a prompt rule) keeps it from sending anything else.
+
+### Added
+- **`orchestrator/media_presets.py`**: the operator's allow-list of named sounds / music (≤ 24): a radio station UUID, a file in HA's media folder, or an http(s) stream URL. Saved in `/app/data/media_presets.yaml` (`MEDIA_PRESETS_PATH`); a hand edit is re-read on change, and a bad entry is skipped and logged by index only.
+- **`GET/PUT /api/config/media_presets`** and the **Settings → Media Presets** panel (`frontend/src/components/settings/MediaPresetsPanel.tsx`).
+- Metric **`bgw_ha_play_media_total{result}`** (`preset`, `jess_audio`, `unknown`, `none_configured`, `raw_refused`, `missing`), Grafana panel "play_media: outcomes (/1h)" (Tools row 2), and an INFO line per decision `[HA] play_media: result=… preset_index=… presets=…` (no names or URLs) that ties an HA 500 for a dead station to its row.
+
+### Changed
+- **`ha_guard.py`**: `media_player.play_media` from chat (and the NLP / `/api/ha/command` paths) plays only a preset, named in `data.preset` (or sent as the media id), or Jess's own audio (`/api/audio/` clips, the focus streams). Any other `media-source://` id or URL is refused before HA, with a reply that lists the presets or says none are set up. **Behavior change:** a raw `media-source://media_source/…` or `media-source://radio_browser/…` id that isn't a preset's no longer plays; save it as a preset.
+- **Settings `SaveBar`** (every panel): wraps on narrow screens, and its error / saved text is announced (`role="alert"` / `role="status"`).
+- **`tool_definitions.py`**: the home_assistant schema's media_player line lists the preset names (sorted, never their ids) and says never to make up a media id or URL.
+
+### Upgrade
+Nothing required: with no presets saved, play requests get an honest "nothing to play yet". `media_presets.yaml` lives under `data/app/`, so the nightly state backup already covers it. A Light Phone shortcut (`light_shortcuts.yaml`) that plays a raw `media-source://` id now gets refused: give it `data: {preset: <name>}` instead (none on Jupiter used `play_media` on 2026-12-14). A stream URL preset can't point at localhost, loopback or link-local addresses.
+
+---
+
+## [Unreleased] — Home Assistant: the offline-device check on every path that reports an outcome (2026-12-14)
+
+Builds on "Home Assistant: no more "done" from an offline device" further down (same release).
+
+### Why
+The live state check covered only the chat tool and the fast path. Focus audio still said "Focus session started with lo-fi on the office" for a speaker HA had marked unavailable (HA answers 200 and plays nothing), a Light Phone shortcut or room said "Done", a routine step logged its light as switched on, and a wind-down scene counted "ok". Announcements had their own copy of the check.
+
+### Changed
+- **`ha_integration.py`**: one live-state read, `fetch_live_state(http, base_url, headers, entity_id, timeout=)` (`HomeAssistantClient.live_state` uses it). `HomeAssistantClient.dead_target(entity_id, path)` reads and counts. `call_service(..., check_live=<path>)`: a dead target is not sent and comes back with `ExecutionResult.dead_state` ("unavailable" / "missing"). The chat tool and the NLP path use `dead_target`.
+- **Focus audio** (`focus_manager.py`): `play_media` uses `check_live="focus"`; the start functions return `AudioStart(started, offline)` (truthy only when started) instead of a bool. `start_focus` and `focus_sprint` next_sprint say the speaker is offline (the sprint announcement is unchanged). A model-picked `media_player.…` speaker must pass the entity id format, so free text no longer reaches HA or the logs.
+- **Fast path**: detects the offline refusal by `ExecutionResult.dead_state`, not the reason string.
+- **Light Phone** (`light_shortcuts.py`): every device's live state is read before the first call; unavailable → 409 `offline`, gone → 404 `unknown_entity`. `offline` added to `bgw_light_shortcut_runs_total` and `bgw_light_room_changes_total`.
+- **Routine step `ha_action`** and **wind-down scenes**: `check_live`; a dead target is skipped and logged. Wind-down counts `bgw_wind_down_scene_result_total{result="offline"}`, and the "Scene Failures (7d)" stat includes it. Each configured scene's outcome series are now pre-created at startup (`jobs_winddown.seed_scene_metrics`): the rung runs once a night, so the first failure after a deploy used to be a new series that `increase()` missed.
+- **Announcements** (`reminder_manager.py`): `_DEAD_SPEAKER_STATES` / `_speaker_state` removed; `_filter_live_speakers` calls `fetch_live_state` with its own client, `HA_URL` and token (10 s cap). Same behaviour, except a speaker id that fails the entity format check is no longer read (treated live, as an unreadable state was).
+- `bgw_ha_target_check_total{path}` gains `focus`, `light`, `routine`, `winddown`, `announce` (28 series pre-created). Grafana: "HA: Unknown or offline targets" and "Scene Outcomes" now draw only non-zero lines (`> 0`); descriptions updated.
+- Not checked (documented): the Helios plug wake / sleep, the ambient LED, `notify.*`, structured `/api/ha/command`, and dead members behind a live group or scene.
+- Docs: `TECHNICAL_REFERENCE.md` → home_assistant (Live state on the other paths), `/light/v1/ha/*`, start_focus; `monitoring/README.md`; `docs/LIGHT_PHONE.md` → Rooms; `docs/VOICE_AND_TTS.md` → speaker liveness; `jess-features/F-006-routine-scaffolding.md`; CLAUDE.md `ha_guard.py` row (the `check_live` rule).
+
+### Upgrade
+Nothing. The phone's Jess app shows "Error: offline" for the new 409 until it gets its own text for it.
+
+---
+
 ## [Unreleased] — Jess hears "yeah, do that" for device changes (2026-12-14)
 
 ### Why

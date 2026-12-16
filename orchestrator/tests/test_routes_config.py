@@ -37,6 +37,7 @@ def client(tmp_path, monkeypatch):
     from orchestrator import (
         announcement_routes,
         background_jobs,
+        media_presets,
         routine_manager,
         selfcare_schedule,
         shared,
@@ -59,6 +60,9 @@ def client(tmp_path, monkeypatch):
     # writes to /app — Permission denied on a clean CI runner.
     monkeypatch.setattr(announcement_routes, "ROUTES_PATH", ann_routes_path)
     monkeypatch.setattr(announcement_routes, "_cache", None)
+    # Same for PUT /api/config/media_presets.
+    monkeypatch.setattr(media_presets, "PRESETS_PATH", str(tmp_path / "media_presets.yaml"))
+    monkeypatch.setattr(media_presets, "_cache", None)
     monkeypatch.setattr(user_profile, "_OVERRIDES_PATH", overrides_path)
     # Force profile reload on each test so cached overrides from prior tests don't bleed.
     monkeypatch.setattr(user_profile, "_profile", None)
@@ -360,6 +364,7 @@ def test_delete_recurring_happy_then_second_delete_404(client):
         ("/api/config/routines", b"{not json"),
         ("/api/config/speakers", b"{not json"),
         ("/api/config/vacation", b"{not json"),
+        ("/api/config/media_presets", b"{not json"),
     ],
 )
 def test_put_malformed_json_returns_400(client, path, body):
@@ -830,3 +835,114 @@ def test_put_work_hours_is_audited(client):
     with state_store.get_db() as conn:
         panels = [r[0] for r in conn.execute("SELECT panel FROM config_changes").fetchall()]
     assert panels == ["work_hours"]
+
+
+# ---------------------------------------------------------------------------
+# /api/config/media_presets — Media presets panel (made-up ids only)
+# ---------------------------------------------------------------------------
+
+_RAIN_ID = "media-source://radio_browser/00000000-0000-4000-8000-000000000001"
+
+
+def test_get_media_presets_empty_by_default(client):
+    r = client.get("/api/config/media_presets", headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == {"presets": [], "max": 24, "skipped": 0, "unreadable": False}
+
+
+def test_put_media_presets_round_trip_and_audit(client):
+    import sqlite3
+
+    from orchestrator import state_store
+
+    body = {
+        "presets": [
+            {"name": "Rain", "media_content_id": _RAIN_ID},
+            {
+                "name": "Brown noise",
+                "media_content_id": "https://stream.example/brown.mp3",
+                "media_content_type": "audio/mpeg",
+            },
+        ]
+    }
+    r = client.put("/api/config/media_presets", json=body, headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert r.json()["presets"] == [
+        {"name": "Rain", "media_content_id": _RAIN_ID, "media_content_type": "music"},
+        {
+            "name": "Brown noise",
+            "media_content_id": "https://stream.example/brown.mp3",
+            "media_content_type": "audio/mpeg",
+        },
+    ]
+    assert client.get("/api/config/media_presets", headers=AUTH).json() == r.json()
+    with sqlite3.connect(state_store.DB_PATH) as conn:
+        rows = conn.execute("SELECT panel FROM config_changes WHERE panel = 'media_presets'").fetchall()
+    assert len(rows) == 1
+
+    # A paid stream's token never reaches the audit table.
+    tokened = {"presets": [{"name": "Paid", "media_content_id": "https://stream.example/live.mp3?token=s3cret"}]}
+    assert client.put("/api/config/media_presets", json=tokened, headers=AUTH).status_code == 200
+    with sqlite3.connect(state_store.DB_PATH) as conn:
+        dumped = " ".join(str(row) for row in conn.execute("SELECT * FROM config_changes").fetchall())
+    assert "s3cret" not in dumped and "stream.example/live.mp3" in dumped
+
+    # An empty list clears them.
+    r = client.put("/api/config/media_presets", json={"presets": []}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["presets"] == []
+
+
+@pytest.mark.parametrize(
+    "body,needle",
+    [
+        (
+            {"presets": [{"name": "Rain", "media_content_id": "media-source://radio_browser/made-up"}]},
+            "radio station id",
+        ),
+        (
+            {"presets": [{"name": "Rain", "media_content_id": "media-source://tts/cloud?message=hi"}]},
+            "only media-source",
+        ),
+        (
+            {"presets": [{"name": "Rain", "media_content_id": "https://u:p@stream.example/x.mp3"}]},
+            "user name or password",
+        ),
+        ({"presets": [{"name": "<tool_call>", "media_content_id": _RAIN_ID}]}, "may use only"),
+        (
+            {
+                "presets": [
+                    {"name": "Rain", "media_content_id": _RAIN_ID},
+                    {"name": "rain", "media_content_id": _RAIN_ID},
+                ]
+            },
+            "already has this name",
+        ),
+        ({"presets": [{"name": f"P{i}", "media_content_id": _RAIN_ID} for i in range(25)]}, "at most 24"),
+    ],
+)
+def test_put_media_presets_bad_value_returns_400(client, body, needle):
+    r = client.put("/api/config/media_presets", json=body, headers=AUTH)
+    assert r.status_code == 400, r.text
+    assert needle in r.json()["detail"]
+    assert client.get("/api/config/media_presets", headers=AUTH).json()["presets"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param(None, id="null"),
+        pytest.param({"presets": None}, id="presets-null"),
+        pytest.param({"preset": [{"name": "Rain", "media_content_id": _RAIN_ID}]}, id="typo-key"),
+        pytest.param({"presets": "Rain"}, id="presets-string"),
+        pytest.param(["Rain"], id="list"),
+        pytest.param({"presets": [{"name": 5, "media_content_id": _RAIN_ID}]}, id="name-int"),
+        pytest.param({"presets": [{"name": "Rain", "media_content_id": _RAIN_ID, "x": 1}]}, id="extra-key"),
+    ],
+)
+def test_put_media_presets_malformed_body_never_wipes_the_list(client, body):
+    saved = {"presets": [{"name": "Rain", "media_content_id": _RAIN_ID}]}
+    assert client.put("/api/config/media_presets", json=saved, headers=AUTH).status_code == 200
+    r = client.put("/api/config/media_presets", json=body, headers=AUTH)
+    assert r.status_code == 400, r.text
+    assert [p["name"] for p in client.get("/api/config/media_presets", headers=AUTH).json()["presets"]] == ["Rain"]

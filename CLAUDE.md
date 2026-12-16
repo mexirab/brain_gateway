@@ -73,7 +73,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 
 | Tool | Purpose |
 |------|---------|
-| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?"), `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings), then a live state check (an offline device is never called: HA would say 200). |
+| home_assistant | Call an HA service (`{entity_id, service, data}`) on the listed entities. Every call passes `ha_intent` ("did the user ask?"), `ha_guard` (allow-listed domains/services, no unlock/cover-open, deny list, device settings), then a live state check (an offline device is never called: HA would say 200). `play_media` plays only a Settings → Media presets item (`media_presets.py`) or Jess's own audio. |
 | search_memory | Semantic search of the memory palace, optional wing/room filter. |
 | update_memory | Store a correction or new fact; replaces only clearly matching older facts. Meds/projects go through `update_data`. |
 | set_reminder / cancel_reminder | Voice/phone reminders. |
@@ -134,7 +134,7 @@ The files you'll touch most often, with the rule to know before editing each. Ev
 | `orchestrator/reminder_manager.py` + `reminder_actions.py` | Announcements (`_announce_voice`: DND gate, speaker routes) + reminders. `reminder_actions` is THE Done/Snooze for every channel: change ack/snooze semantics there only |
 | `orchestrator/background_jobs.py` | Re-export facade; job code lives in `jobs_<domain>.py` |
 | `orchestrator/calendar_sources.py` | THE calendar read/write path (CalDAV + Exchange push + Google, reports `failed_sources`). `docs/CALENDAR.md` |
-| `orchestrator/ha_guard.py` | THE guard for every user/model-steerable HA call (chat tool, NLP/fast path, `/api/ha/command`). Internal callers bypass it (`call_service` format check only) |
+| `orchestrator/ha_guard.py` | THE guard for every user/model-steerable HA call (chat tool, NLP/fast path, `/api/ha/command`). Internal callers bypass it (`call_service` format check only); one that reports the outcome passes `check_live=<path>` (HA answers 200 for an unavailable entity) |
 | `orchestrator/ha_intent.py` + `tool_intent.py` | "Did the user ask?" gates: every `home_assistant` call; other writes after untrusted content in the turn (incl. an outside announcement anywhere in the history, or a reply to Jess's relay of outside text), and `look_it_up` URLs. A new tool or announcement type must be classified in `tool_intent` (CI test). Docstrings = rules + known limits |
 | `orchestrator/brain_slot.py` | Who gets the single brain slot (`--parallel 1`): chat always first; background idle-waits also treat a coder request as busy (`coder_busy()`) |
 | `orchestrator/actual_client.py` + `finance_manager.py` (+ `actual_writer.py`) | Read-only Actual Budget sync → `finance.db`; `actual_writer` = the one write. `actual_client` docstring defines spending + the SQL confinement: read it before changing either or bumping `actualpy`. Mass-delete guard: comments above `MASS_DELETE_MIN_ROWS` |

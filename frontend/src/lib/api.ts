@@ -39,6 +39,8 @@ import type {
   InboxResponse,
   InboxActionResult,
   WebPushInfo,
+  EventScoutResponse,
+  EventScoutActionResult,
 } from './types';
 
 const PROXY = '/api/proxy';
@@ -59,6 +61,19 @@ async function inboxPost(path: string, body: object): Promise<InboxActionResult>
   });
   try {
     return (await res.json()) as InboxActionResult;
+  } catch {
+    return { ok: false, error: `http_${res.status}` };
+  }
+}
+
+/** Keep / skip an After 5 pick. Returns the JSON body on 4xx / 5xx too (the
+ *  orchestrator's message says what went wrong, e.g. the pick is gone). */
+async function eventScoutPost(id: string, action: 'keep' | 'skip'): Promise<EventScoutActionResult> {
+  const res = await fetch(`${PROXY}/api/event-scout/picks/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST',
+  });
+  try {
+    return (await res.json()) as EventScoutActionResult;
   } catch {
     return { ok: false, error: `http_${res.status}` };
   }
@@ -172,6 +187,9 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, priority, area }),
     }),
+  // After 5 scout (dashboard card)
+  eventScout: () => fetcher<EventScoutResponse>('/api/event-scout'),
+  eventScoutAction: (id: string, action: 'keep' | 'skip') => eventScoutPost(id, action),
   completeTask: (id: string) =>
     fetcher<{ ok: boolean }>(`/api/tasks/${id}/complete`, { method: 'POST' }),
   dropTask: (id: string) =>

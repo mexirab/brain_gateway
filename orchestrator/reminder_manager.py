@@ -19,6 +19,7 @@ import httpx
 
 from orchestrator import state_store
 from orchestrator.bearer_auth import is_public_segment
+from orchestrator.ha_integration import DEAD_STATES, count_target_check, fetch_live_state
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.user_profile import get_profile
 from orchestrator.voice_style import base_announcement_type, style_for_announcement
@@ -554,7 +555,9 @@ async def _announce_voice(
         return {"success": False, "error": err_repr}
 
 
-_DEAD_SPEAKER_STATES = {"unavailable", "missing"}
+# The speaker state read keeps its own 10 s (the chat paths use 3 s): every
+# target is read at once, and announcements aren't a voice turn waiting.
+_SPEAKER_STATE_TIMEOUT_S = 10
 _SPEAKER_ENTITY_RE = re.compile(r"media_player\.[a-z0-9_]+")
 
 
@@ -575,40 +578,27 @@ def _known_speakers() -> set[str]:
         return set()
 
 
-async def _speaker_state(client: httpx.AsyncClient, headers: Dict[str, str], entity_id: str) -> Optional[str]:
-    """HA state of a media_player: its state string, "missing" on 404, None if unknowable.
-
-    None (HA hiccup, timeout) means "don't know" — the caller treats it as
-    live so a flaky state API never suppresses an announcement.
-    """
-    try:
-        resp = await client.get(f"{HA_URL}/api/states/{quote(entity_id, safe='')}", headers=headers, timeout=10)
-    except Exception as e:  # noqa: BLE001
-        logger.debug("[ANNOUNCE] state check failed for %s: %s at %s", entity_id, exc_brief(e), exc_where(e))
-        return None
-    if resp.status_code == 404:
-        return "missing"
-    if resp.status_code != 200:
-        return None
-    try:
-        data = resp.json()
-    except ValueError:
-        return None
-    state = data.get("state") if isinstance(data, dict) else None
-    return str(state) if state is not None else None
-
-
 async def _filter_live_speakers(
     client: httpx.AsyncClient, headers: Dict[str, str], speakers: list[str]
 ) -> tuple[list[str], list[tuple[str, str]]]:
-    """Split `speakers` into (live, [(dead_speaker, state)]) using HA entity state."""
+    """Split `speakers` into (live, [(dead_speaker, state)]) using HA entity state.
+
+    ``ha_integration.fetch_live_state`` (the one live-state read) over this
+    module's own client, ``HA_URL`` and headers: unavailable / 404 → dead;
+    unknowable (HA hiccup, timeout, a malformed id) → live, so a flaky state
+    API never suppresses an announcement. Counted on
+    ``bgw_ha_target_check_total{path="announce"}`` too.
+    """
     if not speakers:
         return [], []
-    states = await asyncio.gather(*[_speaker_state(client, headers, s) for s in speakers])
+    states = await asyncio.gather(
+        *[fetch_live_state(client, HA_URL, headers, s, timeout=_SPEAKER_STATE_TIMEOUT_S) for s in speakers]
+    )
     live: list[str] = []
     dead: list[tuple[str, str]] = []
     for spk, state in zip(speakers, states, strict=True):
-        if state in _DEAD_SPEAKER_STATES:
+        count_target_check("announce", state)
+        if state in DEAD_STATES:
             dead.append((spk, state))
             logger.warning(f"[ANNOUNCE] Skipping {spk}: HA reports it {state}")
             try:
