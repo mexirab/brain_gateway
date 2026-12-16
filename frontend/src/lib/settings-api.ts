@@ -125,6 +125,14 @@ export interface QuietHours {
   days: Weekday[];
 }
 
+/** Work hours (`/api/config/work_hours`): inside this window Jess puts work
+ *  tasks and projects first, outside it personal ones. Empty days = never. */
+export interface WorkHours {
+  start: string;
+  end: string;
+  days: Weekday[];
+}
+
 /** Vacation mode (`/api/config/vacation`): while `enabled`, nothing Jess
  *  does reaches the house speakers. `since` = when it was turned on (ISO). */
 export interface VacationMode {
@@ -323,6 +331,10 @@ export const settingsApi = {
   getQuietHours: () => get<QuietHours>('/api/config/quiet_hours'),
   updateQuietHours: (qh: Partial<QuietHours>) =>
     put<QuietHours>('/api/config/quiet_hours', qh),
+
+  // Work hours
+  getWorkHours: () => get<WorkHours>('/api/config/work_hours'),
+  updateWorkHours: (wh: Partial<WorkHours>) => put<WorkHours>('/api/config/work_hours', wh),
 
   // Vacation mode
   getVacation: () => get<VacationMode>('/api/config/vacation'),

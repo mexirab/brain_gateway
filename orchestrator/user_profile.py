@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from orchestrator.work_hours import DEFAULT_DAYS, DEFAULT_END, DEFAULT_START, WEEKDAYS
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -59,7 +61,53 @@ _DEFAULTS = {
         "retirement_target_age": 62,
         "current_age": 30,
     },
+    # Work hours (work_hours.py): inside this window work tasks/projects come
+    # first, outside it personal ones do.
+    "work": {
+        "days": list(DEFAULT_DAYS),
+        "start": DEFAULT_START,
+        "end": DEFAULT_END,
+    },
 }
+
+
+# Full day names a hand-edited profile may use for work.days.
+_DAY_NAMES = {name: day for day, name in zip(WEEKDAYS, (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+), strict=True)}  # fmt: skip
+
+
+def _clock(value: Any, default: str) -> str:
+    """A work.start / work.end value as "HH:MM". PyYAML reads an unquoted
+    ``17:30`` as the base-60 integer 1050 (minutes past midnight), so a plain
+    number in that range is turned back into a time; anything else is kept as
+    written for work_hours to judge (it falls back to the defaults)."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 24 * 60:
+        return f"{value // 60:02d}:{value % 60:02d}"
+    if value is None or value == "":
+        return default
+    return str(value)
+
+
+def _work_days(value: Any) -> list[str]:
+    """work.days as 3-letter weekdays in calendar order. A non-list falls back
+    to the default workdays; unknown names are dropped (counted in a warning,
+    never echoed)."""
+    if not isinstance(value, (list, tuple)):
+        if value is not None:
+            logger.warning("[PROFILE] work.days is not a list; using Monday to Friday")
+        return list(DEFAULT_DAYS)
+    wanted, unknown = set(), 0
+    for raw in value:
+        word = str(raw).strip().lower()
+        day = word if word in WEEKDAYS else _DAY_NAMES.get(word)
+        if day:
+            wanted.add(day)
+        else:
+            unknown += 1
+    if unknown:
+        logger.warning("[PROFILE] work.days: %d unrecognized day name(s) ignored", unknown)
+    return [d for d in WEEKDAYS if d in wanted]
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +159,11 @@ class UserProfile:
     retirement_target_age: int = 62
     current_age: int = 30
 
+    # Work hours (work_hours.py). Settings → Work Hours writes these.
+    work_days: list[str] = field(default_factory=lambda: list(DEFAULT_DAYS))
+    work_start: str = DEFAULT_START
+    work_end: str = DEFAULT_END
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "UserProfile":
         """Build a UserProfile from a parsed YAML dict."""
@@ -122,6 +175,9 @@ class UserProfile:
         temp = sensors.get("temperature", {})
         coaching = data.get("coaching", {})
         finance = data.get("finance", {})
+        work = data.get("work") or {}
+        if not isinstance(work, dict):
+            work = {}
 
         return cls(
             user_name=user.get("name", _DEFAULTS["user"]["name"]),
@@ -152,6 +208,9 @@ class UserProfile:
                 finance.get("retirement_target_age", _DEFAULTS["finance"]["retirement_target_age"])
             ),
             current_age=int(finance.get("current_age", _DEFAULTS["finance"]["current_age"])),
+            work_days=_work_days(work.get("days", DEFAULT_DAYS)),
+            work_start=_clock(work.get("start"), DEFAULT_START),
+            work_end=_clock(work.get("end"), DEFAULT_END),
         )
 
 
@@ -308,7 +367,7 @@ def reload_profile() -> UserProfile:
 def save_profile_partial(updates: Dict[str, Any]) -> UserProfile:
     """Merge partial updates into the writable overrides YAML + reload.
 
-    Used by `/api/config/identity` PUT. Writes to
+    Used by `/api/config/identity` and `/api/config/work_hours` PUT. Writes to
     `/app/data/user_profile_overrides.yaml` (writable mount), not the
     read-only base `user_profile.yaml`. `load_profile()` merges the
     overrides on top of the base. Unknown keys are silently ignored
@@ -331,6 +390,9 @@ def save_profile_partial(updates: Dict[str, Any]) -> UserProfile:
         "grounding_preference": ("coaching", "grounding_preference"),
         "adhd_mode": ("coaching", "adhd_mode"),
         "tone_preference": ("coaching", "tone_preference"),
+        "work_days": ("work", "days"),
+        "work_start": ("work", "start"),
+        "work_end": ("work", "end"),
     }
     for key, value in updates.items():
         target = section_map.get(key)

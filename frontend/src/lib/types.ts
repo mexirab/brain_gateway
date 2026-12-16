@@ -269,11 +269,16 @@ export interface ShoppingItem {
 // Task backlog (durable to-do list)
 export type TaskPriority = 'low' | 'normal' | 'high';
 
+/** Work tasks come first during the user's work hours, personal ones outside them. */
+export type TaskArea = 'work' | 'personal';
+
 export interface Task {
   id: string;
   text: string;
   status: 'open' | 'done' | 'dropped';
   priority: TaskPriority;
+  /** Missing on rows from an orchestrator older than the work/personal split. */
+  area?: TaskArea;
   source: string;
   notes: string | null;
   due_date: string | null;

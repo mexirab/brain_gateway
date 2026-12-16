@@ -96,7 +96,7 @@ counts as a write):
 - makes something that arrives later with a push: ``make_media`` (a picture
   or video), ``make_music`` (a song);
 - lists and records: ``shopping_list``, ``add_task`` / ``complete_task`` /
-  ``drop_task``, ``pantry``, ``meal_plan``, ``spreadsheet`` writes, and the
+  ``drop_task`` / ``move_task``, ``pantry``, ``meal_plan``, ``spreadsheet`` writes, and the
   workout writes (``workout_setup``, ``modify_workout``, ``log_set``), whose
   names the trusted workout readers echo back.
 
@@ -578,6 +578,7 @@ GATED_TOOLS: Dict[str, GatedTool] = {
             "update_project_status",
             "add_project_step",
             "complete_step",
+            "set_project_area",
         ),
     ),
     "decompose_task": GatedTool(_fs(TASK)),
@@ -597,6 +598,7 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     "add_task": GatedTool(_fs(TASK)),
     "complete_task": GatedTool(_fs(TASK)),
     "drop_task": GatedTool(_fs(TASK)),
+    "move_task": GatedTool(_fs(TASK)),
     "pantry": GatedTool(_fs(KITCHEN, LIST), _fs("view", "search"), _fs("add", "use", "out", "set", "remove")),
     # generate only drafts a plan; accepting it is gated.
     "meal_plan": GatedTool(
@@ -1175,7 +1177,9 @@ def _states_meds(lowered: str, names: Tuple[_MedName, ...]) -> bool:
 # allowed), for words that state that change, read as allow-lists, binding the
 # call's action, name and fields to them — or a yes to Jess's question
 # offering exactly that.
-_PROJECT_ACTIONS = _fs("add_project", "update_project_status", "add_project_step", "complete_step", "remove_project")
+_PROJECT_ACTIONS = _fs(
+    "add_project", "update_project_status", "add_project_step", "complete_step", "remove_project", "set_project_area"
+)
 _ADD, _UPDATE, _REMOVE = "add_medication", "update_medication", "remove_medication"
 _MEDS_LIST_ACTIONS = _fs(_ADD, _UPDATE, _REMOVE)
 # What a project write needs said, besides its name: DATA's project nouns,
@@ -1529,17 +1533,22 @@ _GLUE_WORDS = _terms("a an the and or of for to with on in at by is it my per ev
 # the verb (searched from the verb on: one pass).
 _STEP_WORDS = _terms("step steps milestone milestones")
 _STEP_WORD_RE = re.compile(r"\b(?:step|steps|milestone|milestones)\b")
-_PROJECT_LEVEL_ACTIONS = _terms("add_project remove_project update_project_status")
+_PROJECT_LEVEL_ACTIONS = _terms("add_project remove_project update_project_status set_project_area")
 # The kind of change each project action is, for a yes whose own words name
 # another ("remove it" to "want me to add Garden to your projects?").
 _PROJECT_CHANGE_KINDS = {
     "add_project": _ADD, "add_project_step": _ADD, "remove_project": _REMOVE, "complete_step": _UPDATE,
-    "update_project_status": _UPDATE,
+    "update_project_status": _UPDATE, "set_project_area": _UPDATE,
 }  # fmt: skip
 _PROJECT_ACTION_WORDS = {
     "add_project": re.compile(r"\b(?:add|create|start|started|starting|new|make|set up|begin|began)\b"),
     "remove_project": re.compile(r"\b(?:remove|delete|drop|scrap|cancel|cancelled|canceled)\b"),
     "add_project_step": re.compile(r"\b(?:add|put|new)\b"),
+    # The area itself must be said ("make the website project a work one",
+    # "move the garden project to personal"): _project_change_fits checks the
+    # word for the call's own area. A bare "the website project is work" has no
+    # write verb for DATA, so on a judged turn it costs a "yes".
+    "set_project_area": re.compile(r"\b(?:work|personal)\b"),
     "complete_step": re.compile(
         r"\b(?:done|finished|finish|complete|completed|mark|marked|check off|checked off|tick off|ticked off)\b"
     ),
@@ -1556,8 +1565,11 @@ _PROJECT_CHOICE_WORDS = {
     ("category", "someday_maybe"): re.compile(r"\bsomeday\b"),
     ("category", "parking_lot"): re.compile(r"\b(?:parking lot|park it|parked)\b"),
     ("completed", True): re.compile(r"\b(?:done|finished|complete|completed)\b"),
+    ("area", "work"): re.compile(r"\bwork\b"),
 }
-_PROJECT_FREE_CHOICES = {"priority": ("medium",), "category": ("active",), "completed": (False,)}
+_PROJECT_FREE_CHOICES = {
+    "priority": ("medium",), "category": ("active",), "completed": (False,), "area": ("personal",),
+}  # fmt: skip
 
 
 def _plain_lower(text: str) -> str:
@@ -1814,7 +1826,7 @@ def _named_days(words: str) -> Optional[Set[str]]:
 
 
 def _choice_fits(arguments: Dict[str, Any], field: str, words: str) -> bool:
-    """A project choice field (priority, category, completed) is absent, its
+    """A project choice field (priority, category, completed, area) is absent, its
     default, or said in its words (``_PROJECT_CHOICE_WORDS``)."""
     value = arguments.get(field)
     if value is None or value in _PROJECT_FREE_CHOICES[field]:
@@ -1895,6 +1907,10 @@ def _project_change_fits(arguments: Dict[str, Any], words: str, said: str, numbe
     verb = action_words.search(words) if action_words is not None else None
     if verb is None or (action == "add_project_step" and not _STEP_WORD_RE.search(words, verb.end())):
         return False
+    if action == "set_project_area":
+        area = arguments.get("area")
+        if area not in ("work", "personal") or not re.search(rf"\b{area}\b", words):
+            return False
     if action == "complete_step" and not (isinstance(arguments.get("step"), str) and arguments["step"].strip()):
         # The handler completes the first step an empty name is "in".
         return False
@@ -2539,7 +2555,21 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
 }
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {
     DND: ("do not disturb", "sleep mode", "quiet mode"),
-    TASK: ("to do list", "to do item", "to dos"),
+    # The work / personal lists (work_hours.py) count like "to do list": with a
+    # write verb ("add it to my work list", "make the report a work task"),
+    # never alone — "what's on my work list?" is a read. Not "work to do":
+    # "I have work to do, make it quick" is everyday speech ("my work to do
+    # list" / "work to dos" already match the phrases above).
+    TASK: (
+        "to do list",
+        "to do item",
+        "to dos",
+        *(
+            f"{area} {noun}"
+            for area in ("work", "personal")
+            for noun in ("list", "lists", "task", "tasks", "item", "items")
+        ),
+    ),
     KITCHEN: ("meal plan", "meal prep"),
 }
 # A selfcare noun alone counts in a message this short ("my lunch" + photo).

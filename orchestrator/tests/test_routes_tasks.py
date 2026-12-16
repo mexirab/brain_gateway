@@ -62,3 +62,36 @@ def test_patch_priority(client, tmp_db):
 
 def test_complete_unknown_id_is_false(client, tmp_db):
     assert client.post("/api/tasks/nope/complete").json()["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# Work / personal area
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def work_first(monkeypatch):
+    from orchestrator import work_hours
+
+    monkeypatch.setattr(work_hours, "preferred_area", lambda now=None: "work")
+
+
+def test_add_with_area(client, tmp_db):
+    assert client.post("/api/tasks", json={"text": "Q3 numbers", "area": "work"}).json()["area"] == "work"
+    assert client.post("/api/tasks", json={"text": "milk"}).json()["area"] == "personal"
+    # Only the two area words: the dashboard sends nothing else.
+    assert client.post("/api/tasks", json={"text": "x", "area": "banana"}).status_code == 400
+    assert client.post("/api/tasks", json={"text": "x", "area": "job"}).status_code == 400
+
+
+def test_patch_area(client, tmp_db):
+    tid = client.post("/api/tasks", json={"text": "Q3 numbers"}).json()["id"]
+    assert client.patch(f"/api/tasks/{tid}", json={"area": "work"}).json()["ok"] is True
+    assert client.get("/api/tasks").json()[0]["area"] == "work"
+    assert client.patch(f"/api/tasks/{tid}", json={"area": "banana"}).status_code == 400
+
+
+def test_open_list_puts_work_first_during_work_hours(client, tmp_db, work_first):
+    client.post("/api/tasks", json={"text": "personal high", "priority": "high"})
+    client.post("/api/tasks", json={"text": "work normal", "area": "work"})
+    assert [t["text"] for t in client.get("/api/tasks").json()] == ["work normal", "personal high"]

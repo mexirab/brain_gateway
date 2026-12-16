@@ -189,6 +189,7 @@ export function SaveBar({
   error,
   onSave,
   onDiscard,
+  saveDisabled = false,
 }: {
   dirty: boolean;
   saving: boolean;
@@ -196,13 +197,15 @@ export function SaveBar({
   error: string | null;
   onSave: () => void;
   onDiscard: () => void;
+  /** Keep Save off while the draft is invalid; Discard stays available. */
+  saveDisabled?: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-line-subtle">
       <Button
         type="button"
         variant="primary"
-        disabled={!dirty || saving}
+        disabled={!dirty || saving || saveDisabled}
         onClick={onSave}
       >
         {saving && <Loader2 size={14} className="animate-spin" />}
