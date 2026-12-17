@@ -37,7 +37,13 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from orchestrator import state_store
-from orchestrator.exercises_seed import FALLBACK_VARIANTS
+from orchestrator.exercises_seed import (
+    CUSTOM_GEAR_PREFIX,
+    EQUIPMENT_LABELS,
+    FALLBACK_VARIANTS,
+    custom_gear_token,
+    location_gear,
+)
 from orchestrator.metrics import WORKOUT_GENERATED, WORKOUT_PROGRESSION
 
 logger = logging.getLogger(__name__)
@@ -112,6 +118,8 @@ _PATTERN_LABELS = {
     "carry": "carry",
     "isolation": "isolation",
     "conditioning": "cardio",
+    "warmup_upper": "band warm-up (upper)",
+    "warmup_lower": "band warm-up (hips)",
 }
 
 _UPPER_MUSCLES = frozenset({"chest", "back", "shoulders", "biceps", "triceps", "traps", "forearms"})
@@ -239,6 +247,11 @@ _MINUTES_PER_EXERCISE = 9
 
 # Cardio block: picked first at places without gym gear (home, bodyweight only).
 _CARDIO_SLOTS = ["conditioning", "conditioning"]
+# Band warm-up: one shoulder and one hip move before the lifts, wherever the
+# location has bands. 2 sets starting at 15 (_WARMUP_SCHEME), climbing to 20
+# and then a heavier band like every band move (see _plan_target).
+_BAND_WARMUP_SLOTS = ["warmup_upper", "warmup_lower"]
+_WARMUP_SCHEME = (2, 15)
 _GYM_EQUIPMENT = frozenset({"barbell", "squat_rack", "trap_bar", "cable", "machines", "leg_press"})
 
 # Rest between sets, seconds: short for light and cardio work, long for heavy
@@ -269,6 +282,17 @@ def rest_seconds_for(exercise: Dict[str, Any], goal: str = "general") -> int:
     if exercise.get("equipment") == "bodyweight":
         return _REST_BODYWEIGHT
     return _REST_COMPOUND_STRENGTH if strength else _REST_COMPOUND
+
+
+def _gear_label(token: str) -> str:
+    """A requires token as the user knows it: "Squat rack", or their own equipment's name as they spelled it."""
+    if token.startswith(CUSTOM_GEAR_PREFIX):
+        for loc in state_store.list_workout_locations():
+            for name in loc.get("custom_equipment") or []:
+                if isinstance(name, str) and custom_gear_token(name) == token:
+                    return name
+        return token[len(CUSTOM_GEAR_PREFIX) :]
+    return EQUIPMENT_LABELS.get(token, token)
 
 
 def _home_style(location: Optional[Dict[str, Any]]) -> bool:
@@ -370,7 +394,8 @@ def _pick_for_slots(
         preferred = [c for c in cands if c["name"] not in FALLBACK_VARIANTS]
         # Among fallbacks, a loaded floor variant beats a bodyweight one where
         # the gear exists (dumbbells, no bench: Floor Press over Diamond Push-Up).
-        loaded = [c for c in cands if c["requires"]]
+        # A bodyweight move that only needs a prop (Decline Push-Up: a step) isn't loaded.
+        loaded = [c for c in cands if c["requires"] and c["equipment"] != "bodyweight"]
         return preferred or loaded or cands
 
     def _choose(candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -546,6 +571,13 @@ def _increment(exercise: Dict[str, Any], limits: Dict[str, Any]) -> float:
     ):
         return 10.0
     return 5.0
+
+
+def _band_up_note(limits: Dict[str, Any], back_to: int) -> str:
+    """After the rep cap on a band move: go up a band (the location's bands, lightest first)."""
+    colors = [c for c in limits.get("band_colors") or [] if isinstance(c, str)]
+    order = f" ({' → '.join(colors)})" if len(colors) > 1 else ""
+    return f"{_CAPPED_REP_MAX} reps done — use your next heavier band{order}, back to {back_to} reps"
 
 
 def _gear_ceiling(exercise: Dict[str, Any], limits: Dict[str, Any]) -> Optional[float]:
@@ -759,6 +791,8 @@ def _plan_target(
         return _timed_target(exercise, goal, deload=deload, exclude_workout_id=exclude_workout_id, now=now)
     scheme = _REP_SCHEMES.get(goal, _REP_SCHEMES["general"])
     sets, scheme_reps = scheme["compound" if exercise.get("is_compound") else "isolation"]
+    if str(exercise.get("movement_pattern") or "").startswith("warmup_"):
+        sets, scheme_reps = _WARMUP_SCHEME
     bodyweight = exercise.get("equipment") == "bodyweight"
     rep_counting = bodyweight or exercise.get("equipment") == "kettlebell"
     history = [
@@ -838,13 +872,18 @@ def _plan_target(
                     "grind": "holding — last time was a grinder",
                     "adhoc": None,
                 }[ref["outcome"]]
+        elif w is None and "bands" in (exercise.get("requires") or []) and prev_reps >= _CAPPED_REP_MAX:
+            # Band move done at the rep cap: next heavier band, back to the start
+            # of the range (the same name carries on, so the target must drop).
+            reps, progression = scheme_reps, "up"
+            note = _band_up_note(limits, scheme_reps)
         elif w is None:
-            # Bodyweight: progress reps.
+            # Bodyweight (and bands below the cap): progress reps.
             reps = min(_CAPPED_REP_MAX, max(scheme_reps, prev_reps) + 1)
             progression = "reps"
             note = (
                 f"at {_CAPPED_REP_MAX} reps — try a harder variation"
-                if reps >= _CAPPED_REP_MAX
+                if reps >= _CAPPED_REP_MAX and "bands" not in (exercise.get("requires") or [])
                 else "+1 rep from last time"
             )
         elif owned_bells:
@@ -942,6 +981,7 @@ def _add_exercise_sets(
         "primary_muscle": ex["primary_muscle"],
         "muscle_groups": muscle_groups,
         "equipment": ex.get("equipment"),
+        "band": "bands" in (ex.get("requires") or []),
         "is_compound": bool(ex.get("is_compound", True)),
         "measure": "seconds" if is_timed(ex) else "reps",
         "rest_seconds": rest,
@@ -1014,7 +1054,7 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
         if not location:
             WORKOUT_GENERATED.labels(result="bad_location").inc()
             return {"ok": False, "error": f"Workout location {location_id} not found."}
-    available = set(location["equipment"]) if location else None
+    available = location_gear(location) if location else None
     limits = (location or {}).get("limits") or {}
 
     program = state_store.get_active_program()
@@ -1045,12 +1085,21 @@ def generate_workout(location_id: Optional[int] = None) -> Dict[str, Any]:
         workout_type, reasoning = _decide_workout_type()
         exercises, notes = _build_plan_for_type(workout_type, available)
 
+    warmup: List[Dict[str, Any]] = []
+    if exercises and location and "bands" in (location.get("equipment") or []):
+        warmup, _ = _pick_for_slots(_BAND_WARMUP_SLOTS, available, sticky=sticky)
+        exercises = warmup + exercises
+
+    cardio: List[Dict[str, Any]] = []
     if exercises and _home_style(location):
         # Last time's cardio moves stay too (sticky), so their times can progress.
         cardio, _ = _pick_for_slots(_CARDIO_SLOTS, available, sticky=sticky)
         if cardio:
             exercises = cardio + exercises
             reasoning += f" Starts with {len(cardio)} cardio moves to get your heart rate up."
+    if warmup:
+        lead = "Then" if cardio else "Warms up with"
+        reasoning += f" {lead} {len(warmup)} band moves for your shoulders and hips."
 
     if location:
         reasoning += f" At {location['name']}."
@@ -1281,7 +1330,9 @@ def compact_status(status: Dict[str, Any]) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"name": ex["name"]}
         if ex.get("measure") == "seconds":
             entry["timed"] = True
-        if ex.get("equipment") == "bodyweight":
+        if ex.get("band"):
+            entry["band"] = True
+        elif ex.get("equipment") == "bodyweight":
             entry["bodyweight"] = True
         for key in ("rest_seconds", "note"):
             if ex.get(key):
@@ -1348,6 +1399,7 @@ def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         ex_sets = entry["sets"]
         measure = exercise_measure(ex_sets, ex)
         entry["equipment"] = ex["equipment"] if ex else None
+        entry["band"] = bool(ex and "bands" in (ex.get("requires") or []))
         entry["measure"] = measure
         entry["is_custom"] = bool(ex and ex.get("is_custom"))
         entry["rest_seconds"] = next((s["rest_seconds"] for s in ex_sets if s.get("rest_seconds")), None)
@@ -1417,7 +1469,7 @@ def modify_workout(
         return {"ok": False, "error": f"Workout {workout_id} not found."}
 
     location = state_store.get_workout_location(workout["location_id"]) if workout.get("location_id") else None
-    available = set(location["equipment"]) if location else None
+    available = location_gear(location) if location else None
     limits = (location or {}).get("limits") or {}
     program = state_store.get_active_program()
     goal = program["goal"] if program and program["id"] == workout.get("program_id") else "general"
@@ -1437,7 +1489,7 @@ def modify_workout(
             skipped.append({"name": ex["name"], "reason": "already in today's plan"})
             continue
         if available is not None and not set(ex["requires"]) <= available:
-            missing = sorted(set(ex["requires"]) - available)
+            missing = sorted(_gear_label(t) for t in set(ex["requires"]) - available)
             alternatives = [
                 c["name"]
                 for c in state_store.get_exercises(

@@ -1,27 +1,21 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, Plus, Trash2, Save, X, Check } from 'lucide-react';
 import { settingsApi, SettingsApiError, type LocationTemplate } from '@/lib/settings-api';
 import type { WorkoutGoal, WorkoutLocation, WorkoutProgram } from '@/lib/types';
 import { Button } from '@/components/ui';
 import type { DirtyRegister } from '@/app/(private)/settings/page';
 import { friendlyError } from '@/lib/errors';
-
-const EQUIPMENT_LABELS: Record<string, string> = {
-  barbell: 'Barbell',
-  squat_rack: 'Squat rack',
-  bench: 'Bench',
-  trap_bar: 'Trap bar',
-  dumbbells: 'Dumbbells',
-  kettlebell: 'Kettlebell',
-  cable: 'Cable station',
-  machines: 'Machines',
-  leg_press: 'Leg press',
-  pull_up_bar: 'Pull-up bar',
-  dip_station: 'Dip station',
-  ab_wheel: 'Ab wheel',
-};
+import {
+  EQUIPMENT_LABELS,
+  MAX_GEAR_NAME,
+  bandColorsProblem,
+  builtInGearFor,
+  checkAdjustableKettlebell,
+  gearNameProblem,
+  parseBandColors,
+} from '@/lib/workout-gear';
 
 const GOAL_LABELS: Record<WorkoutGoal, string> = {
   general: 'General fitness',
@@ -59,34 +53,213 @@ function programToDraft(p: WorkoutProgram | null): ProgramDraft {
     : DEFAULT_PROGRAM;
 }
 
+type KettlebellMode = 'set' | 'adjustable';
+
 interface LocationDraft {
   equipment: string[];
+  custom_equipment: string[];
   dumbbell_max_lbs: string;
   dumbbell_step_lbs: string;
+  kettlebell_mode: KettlebellMode;
   kettlebell_weights_lbs: string;
+  kb_lightest: string;
+  kb_heaviest: string;
+  kb_step: string;
+  /** Comma list, lightest first. */
+  band_colors: string;
 }
 
 function toDraft(loc: WorkoutLocation): LocationDraft {
+  const adj = loc.limits.kettlebell_adjustable;
   return {
     equipment: [...loc.equipment],
+    custom_equipment: [...(loc.custom_equipment ?? [])],
     dumbbell_max_lbs: loc.limits.dumbbell_max_lbs?.toString() ?? '',
     dumbbell_step_lbs: loc.limits.dumbbell_step_lbs?.toString() ?? '',
+    kettlebell_mode: adj ? 'adjustable' : 'set',
+    // For an adjustable bell this is what it sets to: switching to "a set"
+    // starts from those weights instead of an empty box.
     kettlebell_weights_lbs: (loc.limits.kettlebell_weights_lbs ?? []).join(', '),
+    kb_lightest: String(adj?.lightest_lbs ?? ''),
+    kb_heaviest: String(adj?.heaviest_lbs ?? ''),
+    kb_step: String(adj?.step_lbs ?? ''),
+    band_colors: (loc.limits.band_colors ?? []).join(', '),
   };
 }
 
 function sameDraft(a: LocationDraft, b: LocationDraft): boolean {
+  const sameKettlebell =
+    a.kettlebell_mode === b.kettlebell_mode &&
+    (a.kettlebell_mode === 'set'
+      ? a.kettlebell_weights_lbs.replace(/\s/g, '') === b.kettlebell_weights_lbs.replace(/\s/g, '')
+      : a.kb_lightest === b.kb_lightest && a.kb_heaviest === b.kb_heaviest && a.kb_step === b.kb_step);
   return (
     a.equipment.slice().sort().join() === b.equipment.slice().sort().join() &&
+    a.custom_equipment.join('\n') === b.custom_equipment.join('\n') &&
     a.dumbbell_max_lbs === b.dumbbell_max_lbs &&
     a.dumbbell_step_lbs === b.dumbbell_step_lbs &&
-    a.kettlebell_weights_lbs.replace(/\s/g, '') === b.kettlebell_weights_lbs.replace(/\s/g, '')
+    parseBandColors(a.band_colors).join('\n') === parseBandColors(b.band_colors).join('\n') &&
+    sameKettlebell
   );
 }
 
 /** '' → null (clears the limit), otherwise a number (NaN is rejected by the backend). */
 function numOrNull(raw: string): number | null {
   return raw.trim() === '' ? null : Number(raw);
+}
+
+const KB_MODES: Array<{ value: KettlebellMode; label: string }> = [
+  { value: 'set', label: 'A set of kettlebells' },
+  { value: 'adjustable', label: 'One adjustable kettlebell' },
+];
+
+const KB_FIELDS = [
+  ['kb_lightest', 'Lightest (lb)', 'e.g. 10'],
+  ['kb_heaviest', 'Heaviest (lb)', 'e.g. 40'],
+  ['kb_step', 'Goes up by (lb)', 'e.g. 5'],
+] as const;
+
+/** Why the kettlebell part of a draft can't be saved, or null. An adjustable bell needs all three numbers. */
+function kettlebellProblem(d: LocationDraft): string | null {
+  if (!d.equipment.includes('kettlebell') || d.kettlebell_mode !== 'adjustable') return null;
+  if ([d.kb_lightest, d.kb_heaviest, d.kb_step].some((v) => v.trim() === '')) {
+    return 'Fill in all three numbers, or pick “A set of kettlebells”.';
+  }
+  return checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step)).error ?? null;
+}
+
+/** Kettlebell weights: the bells you own, or one adjustable bell's range. */
+function KettlebellFields({
+  locationId,
+  draft: d,
+  onChange,
+}: {
+  locationId: number;
+  draft: LocationDraft;
+  onChange: (change: Partial<LocationDraft>) => void;
+}) {
+  const blank = [d.kb_lightest, d.kb_heaviest, d.kb_step].every((v) => v.trim() === '');
+  const problem = kettlebellProblem(d);
+  const check = problem ? null : checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step));
+  const hintId = `kb-hint-${locationId}`;
+
+  // WAI-ARIA radiogroup (as in AppearancePanel): arrows move the choice, Tab enters/leaves once.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const move = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!move) return;
+    e.preventDefault();
+    const i = KB_MODES.findIndex((m) => m.value === d.kettlebell_mode);
+    const next = KB_MODES[(i + move + KB_MODES.length) % KB_MODES.length].value;
+    onChange({ kettlebell_mode: next });
+    e.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next}"]`)?.focus();
+  };
+
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs uppercase tracking-wider text-content-muted mb-2">Kettlebell</legend>
+      <div role="radiogroup" aria-label="Kind of kettlebell" onKeyDown={onKeyDown} className="segmented sm:max-w-md">
+        {KB_MODES.map((m) => {
+          const selected = d.kettlebell_mode === m.value;
+          return (
+            <button
+              key={m.value}
+              type="button"
+              role="radio"
+              data-value={m.value}
+              aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onChange({ kettlebell_mode: m.value })}
+              className={`segmented-item ${selected ? 'segmented-item-active' : ''}`}
+            >
+              {m.label}
+            </button>
+          );
+        })}
+      </div>
+      {d.kettlebell_mode === 'set' ? (
+        <label className="flex flex-col gap-1.5 sm:max-w-xs">
+          <span className="text-xs uppercase tracking-wider text-content-muted">Weights you have (lb)</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={d.kettlebell_weights_lbs}
+            onChange={(e) => onChange({ kettlebell_weights_lbs: e.target.value })}
+            placeholder="e.g. 35, 53"
+            className="input"
+          />
+        </label>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {KB_FIELDS.map(([field, label, placeholder]) => (
+              <label key={field} className="flex flex-col gap-1.5">
+                <span className="text-xs uppercase tracking-wider text-content-muted">{label}</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={field === 'kb_step' ? 0.5 : 1}
+                  max={field === 'kb_step' ? 50 : 300}
+                  step={0.5}
+                  value={d[field]}
+                  onChange={(e) => onChange({ [field]: e.target.value })}
+                  placeholder={placeholder}
+                  aria-describedby={hintId}
+                  className="input"
+                />
+              </label>
+            ))}
+          </div>
+          <p id={hintId} aria-live="polite" className={`text-xs ${problem && !blank ? 'text-danger' : 'text-content-muted'}`}>
+            {blank
+              ? 'Its lightest and heaviest setting, and how much each step adds.'
+              : (problem ?? `Jess will use: ${check?.weights?.join(', ')} lb.`)}
+          </p>
+          <p className="text-xs text-content-muted">
+            If the jumps aren’t even (8, 12, 20, 25…), pick “A set of kettlebells” and list each setting.
+          </p>
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+/** "Your bands, lightest first", with the order Jess will name (or why it won't be accepted). */
+function BandColorsField({
+  locationId,
+  value,
+  onChange,
+}: {
+  locationId: number;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const colors = parseBandColors(value);
+  const problem = bandColorsProblem(colors);
+  const hintId = `band-hint-${locationId}`;
+  let hint = 'Sessions here start with two short band moves. When one gets easy, Jess tells you to go up a band.';
+  if (problem) hint = problem;
+  else if (colors.length === 1 && colors[0].includes(' ')) {
+    hint = `That’s one band called “${colors[0]}”. Separate bands with commas.`;
+  } else if (colors.length > 1) hint = `Lightest to heaviest: ${colors.join(' → ')}.`;
+  return (
+    <div className="flex flex-col gap-1.5 sm:max-w-sm">
+      <label htmlFor={`band-colors-${locationId}`} className="text-xs uppercase tracking-wider text-content-muted">
+        Your bands, lightest first
+      </label>
+      <input
+        id={`band-colors-${locationId}`}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="e.g. yellow, red, green"
+        aria-describedby={hintId}
+        className="input"
+      />
+      <p id={hintId} aria-live="polite" className={`text-xs ${problem ? 'text-danger' : 'text-content-muted'}`}>
+        {hint}
+      </p>
+    </div>
+  );
 }
 
 interface PanelProps {
@@ -105,7 +278,15 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
 
   const [locations, setLocations] = useState<WorkoutLocation[]>([]);
   const [vocabulary, setVocabulary] = useState<string[]>(Object.keys(EQUIPMENT_LABELS));
+  const [labels, setLabels] = useState<Record<string, string>>(EQUIPMENT_LABELS);
+  const [aliases, setAliases] = useState<Record<string, string[]>>({});
+  const [maxOwnGear, setMaxOwnGear] = useState(20);
   const [drafts, setDrafts] = useState<Record<number, LocationDraft>>({});
+  // The "add your own equipment" text box, per location.
+  const [gearInput, setGearInput] = useState<Record<number, string>>({});
+  const gearInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  // Errors shown on the location's own card (the top banner is off-screen on a phone).
+  const [locError, setLocError] = useState<Record<number, string>>({});
   const [newName, setNewName] = useState('');
   const [newTemplate, setNewTemplate] = useState<LocationTemplate>('commercial_gym');
 
@@ -125,6 +306,9 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
         if (!refresh || refresh.resetProgram) setProgramDraft(programToDraft(prog.program));
         setLocations(locs.locations);
         setVocabulary(locs.equipment_vocabulary);
+        setLabels({ ...EQUIPMENT_LABELS, ...(locs.equipment_labels ?? {}) });
+        setAliases(locs.equipment_aliases ?? {});
+        if (locs.max_custom_equipment) setMaxOwnGear(locs.max_custom_equipment);
         setDrafts((prev) =>
           Object.fromEntries(
             locs.locations.map((l) => [
@@ -158,28 +342,34 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
     .filter((l) => drafts[l.id] && !sameDraft(drafts[l.id], toDraft(l)))
     .map((l) => l.id);
 
+  const gearTyped = locations.some((l) => (gearInput[l.id] ?? '').trim() !== '');
+
   useEffect(() => {
     registerDirty?.(
       'workouts',
-      programDirty || dirtyLocationIds.length > 0 || newName.trim() !== '',
+      programDirty || dirtyLocationIds.length > 0 || newName.trim() !== '' || gearTyped,
     );
-  }, [programDirty, dirtyLocationIds.length, newName, registerDirty]);
+  }, [programDirty, dirtyLocationIds.length, newName, gearTyped, registerDirty]);
 
   async function run(
     action: () => Promise<unknown>,
     success: string,
     failure: string,
     reset: { resetIds: number[]; resetProgram: boolean } = { resetIds: [], resetProgram: false },
+    locId?: number,
   ) {
     setWorking(true);
     setError(null);
     setStatusMsg(null);
+    if (locId !== undefined) showLocError(locId, null);
     try {
       await action();
       setStatusMsg(success);
       await load(reset);
     } catch (e) {
-      setError(friendlyError(e, failure, { preferDetail: true }));
+      const msg = friendlyError(e, failure, { preferDetail: true });
+      if (locId !== undefined) showLocError(locId, msg);
+      else setError(msg);
     } finally {
       setWorking(false);
     }
@@ -216,30 +406,84 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
     );
   }
 
-  function saveLocation(loc: WorkoutLocation) {
-    const d = drafts[loc.id];
-    const hasDumbbells = d.equipment.includes('dumbbells');
-    const hasKettlebell = d.equipment.includes('kettlebell');
+  function showLocError(id: number, msg: string | null) {
+    setLocError((prev) => {
+      if (msg) return { ...prev, [id]: msg };
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function kettlebellLimits(d: LocationDraft) {
+    // The two kettlebell keys replace each other: send one, null the other.
+    // (kettlebellProblem has already refused a half-filled adjustable one.)
+    if (!d.equipment.includes('kettlebell')) return { kettlebell_weights_lbs: null, kettlebell_adjustable: null };
+    if (d.kettlebell_mode === 'adjustable') {
+      return {
+        kettlebell_weights_lbs: null,
+        kettlebell_adjustable: {
+          lightest_lbs: Number(d.kb_lightest),
+          heaviest_lbs: Number(d.kb_heaviest),
+          step_lbs: Number(d.kb_step),
+        },
+      };
+    }
     const bells = d.kettlebell_weights_lbs
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .map(Number);
+    return { kettlebell_weights_lbs: bells.length ? bells : null, kettlebell_adjustable: null };
+  }
+
+  function saveLocation(loc: WorkoutLocation) {
+    const d = drafts[loc.id];
+    const kbProblem = kettlebellProblem(d);
+    if (kbProblem) {
+      showLocError(loc.id, kbProblem);
+      return;
+    }
+    // Text typed in the own-equipment box but never Added is saved too.
+    let own = d.custom_equipment;
+    if ((gearInput[loc.id] ?? '').trim()) {
+      const typed = checkGearName(loc.id, gearInput[loc.id]);
+      if ('error' in typed) {
+        showLocError(loc.id, typed.error);
+        return;
+      }
+      own = [...own, typed.name];
+      updateDraft(loc.id, { custom_equipment: own });
+      setGearInput((prev) => ({ ...prev, [loc.id]: '' }));
+    }
+    const hasDumbbells = d.equipment.includes('dumbbells');
     return run(
       () =>
         settingsApi.updateWorkoutLocation(loc.id, {
           equipment: d.equipment,
+          custom_equipment: own,
           // Limits for gear that's toggled off are cleared, not sent hidden.
           limits: {
             dumbbell_max_lbs: hasDumbbells ? numOrNull(d.dumbbell_max_lbs) : null,
             dumbbell_step_lbs: hasDumbbells ? numOrNull(d.dumbbell_step_lbs) : null,
-            kettlebell_weights_lbs: hasKettlebell && bells.length ? bells : null,
+            band_colors: d.equipment.includes('bands') && parseBandColors(d.band_colors).length
+              ? parseBandColors(d.band_colors)
+              : null,
+            ...kettlebellLimits(d),
           },
         }),
       `Saved ${loc.name}.`,
       `Couldn’t save ${loc.name}.`,
       { resetIds: [loc.id], resetProgram: false },
+      loc.id,
     );
+  }
+
+  function undoLocation(loc: WorkoutLocation) {
+    updateDraft(loc.id, toDraft(loc));
+    setGearInput((prev) => ({ ...prev, [loc.id]: '' }));
+    showLocError(loc.id, null);
   }
 
   function deleteLocation(loc: WorkoutLocation) {
@@ -252,6 +496,44 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
 
   function updateDraft(id: number, change: Partial<LocationDraft>) {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...change } }));
+    showLocError(id, null);
+  }
+
+  /** A typed own-equipment name, tidied and checked against this location's draft. */
+  function checkGearName(id: number, raw: string): { name: string } | { error: string } {
+    const name = raw.trim().replace(/\s+/g, ' ');
+    const problem = gearNameProblem(name);
+    if (problem) return { error: problem };
+    const builtIn = builtInGearFor(name, labels, aliases);
+    if (builtIn) {
+      const label = labels[builtIn] ?? builtIn;
+      const adjustable = builtIn === 'kettlebell' && /adjust/i.test(name) ? ', then pick “One adjustable kettlebell”' : '';
+      return { error: `${label} is already in the list above: turn it on there${adjustable}.` };
+    }
+    const current = drafts[id]?.custom_equipment ?? [];
+    if (current.some((g) => g.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      return { error: `${name} is already on this list.` };
+    }
+    if (current.length >= maxOwnGear) return { error: `At most ${maxOwnGear} pieces of your own equipment per place.` };
+    return { name };
+  }
+
+  function addOwnGear(id: number) {
+    if (!(gearInput[id] ?? '').trim()) return;
+    const checked = checkGearName(id, gearInput[id]);
+    if ('error' in checked) {
+      showLocError(id, checked.error);
+      return;
+    }
+    updateDraft(id, { custom_equipment: [...(drafts[id]?.custom_equipment ?? []), checked.name] });
+    setGearInput((prev) => ({ ...prev, [id]: '' }));
+    gearInputRefs.current[id]?.focus();
+  }
+
+  function removeOwnGear(id: number, name: string) {
+    updateDraft(id, { custom_equipment: (drafts[id]?.custom_equipment ?? []).filter((g) => g !== name) });
+    // The removed chip's button is gone: keep keyboard focus in this card.
+    gearInputRefs.current[id]?.focus();
   }
 
   function toggleEquipment(id: number, token: string) {
@@ -412,7 +694,10 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
           {locations.map((loc) => {
             const d = drafts[loc.id];
             if (!d) return null;
-            const dirty = dirtyLocationIds.includes(loc.id);
+            const typedGear = (gearInput[loc.id] ?? '').trim() !== '';
+            const dirty = dirtyLocationIds.includes(loc.id) || typedGear;
+            const kbProblem = kettlebellProblem(d);
+            const bandProblem = d.equipment.includes('bands') ? bandColorsProblem(parseBandColors(d.band_colors)) : null;
             return (
               <li key={loc.id} className="rounded-lg border border-line bg-surface-base/40 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -445,69 +730,129 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
                           }`}
                         >
                           {on && <Check size={12} aria-hidden="true" />}
-                          {EQUIPMENT_LABELS[token] ?? token}
+                          {labels[token] ?? token}
                         </button>
                       );
                     })}
                   </div>
                 </fieldset>
-                {(d.equipment.includes('dumbbells') || d.equipment.includes('kettlebell')) && (
-                  <div className="grid sm:grid-cols-3 gap-3">
-                    {d.equipment.includes('dumbbells') && (
-                      <>
-                        <label className="flex flex-col gap-1.5">
-                          <span className="text-xs uppercase tracking-wider text-content-muted">Heaviest dumbbell (lb)</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={300}
-                            step={0.5}
-                            value={d.dumbbell_max_lbs}
-                            onChange={(e) => updateDraft(loc.id, { dumbbell_max_lbs: e.target.value })}
-                            placeholder="no limit"
-                            className="input"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1.5">
-                          <span className="text-xs uppercase tracking-wider text-content-muted">Dumbbell step (lb)</span>
-                          <input
-                            type="number"
-                            min={0.5}
-                            max={50}
-                            step={0.5}
-                            value={d.dumbbell_step_lbs}
-                            onChange={(e) => updateDraft(loc.id, { dumbbell_step_lbs: e.target.value })}
-                            placeholder="e.g. 2.5"
-                            className="input"
-                          />
-                        </label>
-                      </>
-                    )}
-                    {d.equipment.includes('kettlebell') && (
-                      <label className="flex flex-col gap-1.5">
-                        <span className="text-xs uppercase tracking-wider text-content-muted">Kettlebells (lb)</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={d.kettlebell_weights_lbs}
-                          onChange={(e) => updateDraft(loc.id, { kettlebell_weights_lbs: e.target.value })}
-                          placeholder="e.g. 35, 53"
-                          className="input"
-                        />
-                      </label>
-                    )}
+                {d.equipment.includes('dumbbells') && (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-xs uppercase tracking-wider text-content-muted">Heaviest dumbbell (lb)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={300}
+                        step={0.5}
+                        value={d.dumbbell_max_lbs}
+                        onChange={(e) => updateDraft(loc.id, { dumbbell_max_lbs: e.target.value })}
+                        placeholder="no limit"
+                        className="input"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-xs uppercase tracking-wider text-content-muted">Dumbbell step (lb)</span>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={50}
+                        step={0.5}
+                        value={d.dumbbell_step_lbs}
+                        onChange={(e) => updateDraft(loc.id, { dumbbell_step_lbs: e.target.value })}
+                        placeholder="e.g. 2.5"
+                        className="input"
+                      />
+                    </label>
                   </div>
+                )}
+                {d.equipment.includes('kettlebell') && (
+                  <KettlebellFields locationId={loc.id} draft={d} onChange={(change) => updateDraft(loc.id, change)} />
+                )}
+                {d.equipment.includes('bands') && (
+                  <BandColorsField locationId={loc.id} value={d.band_colors} onChange={(band_colors) => updateDraft(loc.id, { band_colors })} />
+                )}
+                <fieldset>
+                  <legend className="text-xs uppercase tracking-wider text-content-muted mb-1">
+                    Your own equipment
+                  </legend>
+                  <p className="text-xs text-content-muted mb-2">
+                    For gear that isn’t in the list above. Jess doesn’t plan around it, but an exercise you
+                    create can need it: then it’s only offered at places that have it.
+                  </p>
+                  {d.custom_equipment.length > 0 && (
+                    <ul className="flex flex-wrap gap-2 mb-2">
+                      {d.custom_equipment.map((name) => (
+                        <li
+                          key={name}
+                          className="inline-flex items-center pl-3 min-h-[40px] rounded-full text-sm border border-brand-500/60 bg-brand-500/15 text-brand-500"
+                        >
+                          {name}
+                          <button
+                            type="button"
+                            onClick={() => removeOwnGear(loc.id, name)}
+                            aria-label={`Remove ${name}`}
+                            className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] -my-px rounded-full hover:bg-brand-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={(el) => {
+                        gearInputRefs.current[loc.id] = el;
+                      }}
+                      type="text"
+                      value={gearInput[loc.id] ?? ''}
+                      onChange={(e) => {
+                        setGearInput((prev) => ({ ...prev, [loc.id]: e.target.value }));
+                        showLocError(loc.id, null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addOwnGear(loc.id);
+                        }
+                      }}
+                      maxLength={MAX_GEAR_NAME}
+                      placeholder="e.g. Foam roller"
+                      aria-label={`Add your own equipment to ${loc.name}`}
+                      className="input flex-1 min-w-0"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => addOwnGear(loc.id)}
+                      disabled={working || !(gearInput[loc.id] ?? '').trim()}
+                    >
+                      <Plus size={14} />
+                      Add
+                    </Button>
+                  </div>
+                </fieldset>
+                {locError[loc.id] && (
+                  <p role="alert" className="text-sm text-danger">
+                    {locError[loc.id]}
+                  </p>
                 )}
                 {dirty && (
                   <div className="flex items-center gap-2">
-                    <Button type="button" variant="primary" onClick={() => saveLocation(loc)} disabled={working}>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => saveLocation(loc)}
+                      disabled={working || !!kbProblem || !!bandProblem}
+                    >
                       {working ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                       Save
                     </Button>
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => updateDraft(loc.id, toDraft(loc))}
+                      onClick={() => undoLocation(loc)}
                       disabled={working}
                     >
                       <X size={14} />

@@ -373,6 +373,8 @@ export interface WorkoutExerciseGroup {
   note: string | null;
   /** What the load is ('bodyweight', 'dumbbell', …); null when not in the catalog. */
   equipment: string | null;
+  /** A resistance-band move (bodyweight for logging: no lb). */
+  band?: boolean;
   measure: ExerciseMeasure;
   /** Planned rest between sets, seconds; null for an unplanned exercise. */
   rest_seconds: number | null;
@@ -479,16 +481,29 @@ export interface CreateExerciseResult {
 }
 
 // ---------- Workout program builder ----------
+export interface AdjustableKettlebell {
+  lightest_lbs: number;
+  heaviest_lbs: number;
+  step_lbs: number;
+}
+
 export interface WorkoutLocationLimits {
   dumbbell_max_lbs?: number;
   dumbbell_step_lbs?: number;
+  /** A set of bells, or the weights an adjustable bell sets to (what the planner reads). */
   kettlebell_weights_lbs?: number[];
+  /** Present when the kettlebell is one adjustable bell. */
+  kettlebell_adjustable?: AdjustableKettlebell;
+  /** Resistance bands, lightest first (e.g. yellow, red, green): named in "go up a band" notes. */
+  band_colors?: string[];
 }
 
 export interface WorkoutLocation {
   id: number;
   name: string;
   equipment: string[];
+  /** The user's own gear, by name: gates their own exercises, never the planner. */
+  custom_equipment?: string[];
   limits: WorkoutLocationLimits;
   last_used_at: string | null;
   created_at: string;
@@ -498,6 +513,10 @@ export interface WorkoutLocation {
 export interface WorkoutLocationsResponse {
   locations: WorkoutLocation[];
   equipment_vocabulary: string[];
+  equipment_labels?: Record<string, string>;
+  /** Other names for built-in gear ("plyo box" → step), refused as own equipment. */
+  equipment_aliases?: Record<string, string[]>;
+  max_custom_equipment?: number;
   templates: Record<string, string[]>;
 }
 

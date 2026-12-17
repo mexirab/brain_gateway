@@ -359,7 +359,7 @@ limits:
   35 of 363 user turns strict, 20 of them already strict as replies to it;
   about half of the rest were statements without family words;
 - the memory / RAG block in the system prompt and trusted readers that echo
-  text an earlier turn stored (focus task, workout names) don't make a turn
+  text an earlier turn stored (focus task, workout names, own equipment, band colors) don't make a turn
   strict (same as ``ha_intent``);
 - a reply that relayed outside text counts for the next user message only:
   after one more exchange ("thanks" → "you're welcome" → "okay") its text is
@@ -2744,7 +2744,8 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     HELIOS: _terms("helios box server gpu computer brain"),
     WORKOUT: _terms(
         "workout workouts exercise exercises rep reps program location locations gym equipment bench dumbbell "
-        "dumbbells barbell barbells machine machines squat squats deadlift deadlifts curl curls press"
+        "dumbbells barbell barbells kettlebell kettlebells theraband therabands machine machines squat squats deadlift "
+        "deadlifts curl curls press"
     ),
     MEDIA: _terms(
         "picture pictures pic pics image images photo photos video videos clip clips drawing drawings painting "

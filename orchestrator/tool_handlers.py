@@ -2866,6 +2866,8 @@ async def _reg_generate_workout(arguments: dict) -> str:
             amount = f"{len(sets)}x{first.get('target_reps')}"
         if target_w:
             weight_txt = f" @ {target_w:g} lb"
+        elif ex.get("band"):
+            weight_txt = " (resistance band)"
         elif ex.get("equipment") == "bodyweight":
             weight_txt = " (bodyweight)"
         else:
@@ -2908,7 +2910,12 @@ async def _reg_workout_setup(arguments: dict) -> str:
                     else None
                 ),
                 "locations": [
-                    {"name": loc["name"], "equipment": loc["equipment"], "limits": loc["limits"]}
+                    {
+                        "name": loc["name"],
+                        "equipment": loc["equipment"],
+                        "custom_equipment": loc.get("custom_equipment") or [],
+                        "limits": loc["limits"],
+                    }
                     for loc in overview["locations"]
                 ],
                 "equipment_vocabulary": list(EQUIPMENT_TOKENS),
@@ -2951,11 +2958,16 @@ async def _reg_workout_setup(arguments: dict) -> str:
             None,
             arguments.get("limits"),
             "jess",
+            custom_equipment=arguments.get("add_custom_equipment"),
         )
         if not result["ok"]:
             return json.dumps(result)
         loc = result["location"]
-        return f"Location added: {loc['name']} — equipment: {', '.join(loc['equipment']) or 'none (bodyweight only)'}."
+        own = loc.get("custom_equipment") or []
+        return (
+            f"Location added: {loc['name']} — equipment: {', '.join(loc['equipment']) or 'none (bodyweight only)'}"
+            + (f"; own equipment: {', '.join(own)}." if own else ".")
+        )
 
     if action == "add_exercise":
         result = await asyncio.to_thread(
@@ -2966,6 +2978,7 @@ async def _reg_workout_setup(arguments: dict) -> str:
             arguments.get("measure") or "reps",
             None,
             "jess",
+            needs=arguments.get("needs"),
         )
         if not result["ok"]:
             return json.dumps(result)
@@ -2996,12 +3009,15 @@ async def _reg_workout_setup(arguments: dict) -> str:
             arguments.get("remove_equipment"),
             arguments.get("limits"),
             "jess",
+            add_custom_equipment=arguments.get("add_custom_equipment"),
+            remove_custom_equipment=arguments.get("remove_custom_equipment"),
         )
         if not result["ok"]:
             return json.dumps(result)
         loc = result["location"]
         return (
             f"Updated {loc['name']} — equipment: {', '.join(loc['equipment']) or 'none'}; "
+            f"own equipment: {', '.join(loc.get('custom_equipment') or []) or 'none'}; "
             f"limits: {json.dumps(loc['limits']) if loc['limits'] else 'none'}."
         )
 
@@ -3126,7 +3142,11 @@ async def _reg_workout_status(arguments: dict) -> str:
                 # Keep well under the 8000-char tool-result cap.
                 "steps": [s[:500] for s in info["instructions"][:8]],
                 "muscles": info["primary_muscles"],
-                "note": "Photos are on the Workouts page — tap the exercise name.",
+                "note": (
+                    "Photos are on the Workouts page — tap the exercise name."
+                    if info.get("frames")
+                    else "Written steps, no photos; the Workouts page has a video link."
+                ),
             }
         )
     if action == "history":

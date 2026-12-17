@@ -29,6 +29,46 @@ A security review on 2026-12-15 confirmed that on `main` the bare to-do list nam
 
 ---
 
+## [Unreleased] — Workouts: a step/box, resistance bands, an adjustable kettlebell, and your own equipment (2026-12-16)
+
+### Why
+A workout location's equipment was a fixed list of 12 options. The owner couldn't record an adjustable kettlebell (only a typed list of bells, with no hint that it fits), a step-up platform (no step, and no step exercises) or therapy bands (and didn't know how to use them), and couldn't type any gear the list lacks.
+
+### Added
+- **Built-in "Step / box"** (`step`, `exercises_seed.EQUIPMENT_TOKENS`, plus `EQUIPMENT_LABELS`) and six exercises that need it: Step-Up, Lateral Step-Up, Dumbbell Step-Up, Kettlebell Goblet Step-Up, Decline Push-Up, and Step-Up with Knee Raise (a timed cardio move, so a home with a step can get it in the warm-up). How-to photos for the dumbbell step-up, decline push-up and step-up with knee raise.
+- **Resistance bands** (`bands`) with the location's colors, lightest first (`limits.band_colors`), and ten band moves (all bodyweight for weights and logging; how-to steps for each, starting with a check for nicks or tears: library photos for the pull-apart and lateral raise, hand-written steps (`exercise_library._WRITTEN_STEPS`) for all ten, used whenever there's no photo). Wherever a location has bands, sessions open with a **band warm-up**: one shoulder move (Band Pull-Apart, Band External Rotation, Band Shoulder Pass-Through) and one hip move (Banded Glute Bridge, Banded Side Step, Banded Clamshell), 2 sets starting at 15, after the home cardio block. Band moves climb a rep a session to 20; after a session at 20 the plan says "use your next heavier band (yellow → red → green), back to 15 reps". Warm-up sets don't count as training volume when Jess picks the next split day. Band moves show as "Resistance band" on the workouts page. The strength moves (Band Seated Row, Band Biceps Curl, Band Overhead Triceps Extension, Band Lateral Raise) are fallbacks: they fill a slot only where nothing better fits, like a hotel room with a band.
+- **Adjustable kettlebell**: `limits.kettlebell_adjustable` `{lightest_lbs, heaviest_lbs, step_lbs}`, stored with the weights it sets to in `kettlebell_weights_lbs` (the only key the planner reads). A set of bells can now hold 20 weights (was 12).
+- **Your own equipment**: `workout_locations.custom_equipment` (startup migration), up to 20 free-text names per location. Names that are built-in gear ("plyo box", "adjustable kettlebell", "therabands") are refused with "turn on <label> instead". Own equipment only gates your own exercises: a new `needs` on own exercises (built-in or own gear) means only places with it offer the exercise. The planner never plans around own equipment.
+- **API / chat**: `custom_equipment` / `add_custom_equipment` / `remove_custom_equipment` on the location routes and the `workout_setup` tool; `needs` on `POST /api/workouts/exercises` and `add_exercise`; `GET /api/workouts/locations` adds `equipment_labels`, `equipment_aliases`, `max_custom_equipment`.
+- **Dashboard**: Settings → Workouts gets the Step / box chip, a "A set of kettlebells / One adjustable kettlebell" switch with a "Jess will use: …" preview, and "Your own equipment" chips. Names are checked as you type, text typed but not added is saved too, and errors show on the location's card (the top banner is off-screen on a phone). The own-exercise form gets "Also needs".
+
+### Changed
+- The planner, the Add-exercise picker and `modify_workout` read a location's gear as built-in + own equipment (`exercises_seed.location_gear`). A skipped add names gear the way you know it ("needs Bench", "needs Foam roller") instead of tokens.
+- A new gym from the `commercial_gym` template gets every piece of equipment except bands (a band warm-up would open every gym session; turn bands on there if you want it).
+- `workout_status` how_to: steps for an exercise with no photos say so ("Written steps, no photos"); `bgw_exercise_info_lookups_total` counts them as `result="written"`.
+- `tool_intent`: "kettlebell" and "theraband" count as workout words.
+- The bodyweight step moves (Step-Up, Lateral Step-Up, Decline Push-Up) are fallbacks: picked only when nothing else fits a slot, so a new gym (which gets the step) keeps its loaded lunge and press. The dumbbell / kettlebell step-ups and the cardio step move compete normally. Among fallbacks, "loaded beats bodyweight" now means a real load: a dumbbell floor press still beats Decline Push-Up.
+
+### Fixed
+- A limits number too big for a float (a 400-digit JSON integer) was an unhandled 500; it's now a 400. Infinite values are refused too.
+- A stored location whose JSON column held the wrong type (a string, not a list) is read as empty.
+
+### Upgrade
+Nothing required: the column is added at startup and the sixteen exercises are seeded (expect `Migrated workout_locations: added custom_equipment` and `Exercise catalog: 16 rows inserted or updated` once). Existing locations don't get the new gear on their own: turn on Step / box and Resistance bands (with your colors) where you have them, and switch the kettlebell to "One adjustable kettlebell" if that's what you own.
+
+### Rollback
+Older code doesn't know `step` or `bands` (a dashboard save of a location that has one fails with "unknown equipment"; a chat edit drops it) or more than 12 bells. Before reverting, turn off Step / box and Resistance bands everywhere and keep kettlebells at 12 weights or fewer. Revert the frontend and orchestrator together: the new panel always sends `band_colors`, which older code refuses. The extra column and limits keys are ignored by older code, but the 16 new seed rows stay and older code doesn't treat the band and bodyweight step moves as fallbacks, so a no-location plan could pick them; to be fully clean, delete those built-in rows (`is_custom = 0`) by name with the orchestrator stopped.
+
+### Known limits
+- Renaming or removing own equipment hides the own exercises that need it, without a warning; `needs` can't be edited.
+- An adjustable bell with small steps moves up one setting after 4 extra reps (a rule tuned for 4 kg jumps): safe but slow.
+- Which band you used isn't logged: if you didn't actually switch after "go up a band", you simply climb from 15 again.
+- Completing only the warm-up (or the cardio block) still counts as a trained day for the program split and the deload cycle.
+- The band warm-up adds about 5–7 minutes on top of the session length (about 12 with the home cardio block).
+- The planner practically never picks the bodyweight Step-Up, Lateral Step-Up or Decline Push-Up (Bodyweight Reverse Lunge and Push-Up always fit first; a second push slot prefers Diamond Push-Up, a different muscle). Add them by hand from the picker; a hand-added one isn't kept for the next session.
+
+---
+
 ## [Unreleased] — ComfyUI on Helios: owner's own editor access, RAM-folder cleanup + alert, dead Saturn tile gone (2026-12-16)
 
 ### Why

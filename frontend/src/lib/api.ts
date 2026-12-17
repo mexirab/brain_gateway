@@ -296,6 +296,8 @@ export const api = {
     primary_muscle: string;
     equipment: string;
     measure: ExerciseMeasure;
+    /** Other gear it takes: a built-in token ("step") or one of the user's own equipment names. */
+    needs?: string;
   }): Promise<CreateExerciseResult> => {
     const res = await fetch(`${PROXY}/api/workouts/exercises`, {
       method: 'POST',

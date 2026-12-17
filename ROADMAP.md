@@ -70,7 +70,7 @@ The mode router already classifies per-utterance intensity (panic/shame/spiral).
 
 ### 10. Workout program builder — phases 1–2 ✅ BUILT (2026-10-10)
 
-Shipped (behind `WORKOUTS_ENABLED`): weekly program (goal + days/week + session length → fixed split, skipped days come back), per-location equipment (templates, dumbbell/kettlebell limits, load caps), equipment-aware picker with pattern fallbacks, "where are you training?" voice flow, `workout_setup` tool + Settings → Workouts panel. See `docs/WORKOUTS_AND_MEALS.md`.
+Shipped (behind `WORKOUTS_ENABLED`): weekly program (goal + days/week + session length → fixed split, skipped days come back), per-location equipment (templates, dumbbell/kettlebell limits incl. an adjustable kettlebell, step/box, resistance bands + a band warm-up, the user's own equipment, load caps), equipment-aware picker with pattern fallbacks, "where are you training?" voice flow, `workout_setup` tool + Settings → Workouts panel. See `docs/WORKOUTS_AND_MEALS.md`.
 
 Phase 2 ✅ BUILT (2026-10-10, same branch): progression + deloads — per-exercise progressive overload from logged history (weight up / hold / stall deload / comeback, rep progression for bodyweight + capped gear), sticky program-day lifts per training block, deload weeks every N trained weeks (default 6, configurable/off).
 

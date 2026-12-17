@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS workout_locations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     equipment TEXT NOT NULL DEFAULT '[]',
+    custom_equipment TEXT NOT NULL DEFAULT '[]',
     limits TEXT NOT NULL DEFAULT '{}',
     last_used_at TEXT,
     created_at TEXT NOT NULL,
@@ -644,6 +645,8 @@ def init_db():
             # Timed sets (planks, cardio moves), rest between sets, own exercises.
             ("exercises", "measure", "TEXT NOT NULL DEFAULT 'reps'"),
             ("exercises", "is_custom", "INTEGER NOT NULL DEFAULT 0"),
+            # The user's own equipment on a workout location (free-text names).
+            ("workout_locations", "custom_equipment", "TEXT NOT NULL DEFAULT '[]'"),
             ("workout_sets", "target_seconds", "INTEGER"),
             ("workout_sets", "seconds", "INTEGER"),
             ("workout_sets", "rest_seconds", "INTEGER"),
@@ -1891,14 +1894,12 @@ def delete_custom_exercise(name: str) -> Optional[str]:
 def _deserialize_location(d: Dict[str, Any]) -> Dict[str, Any]:
     import json as _json
 
-    try:
-        d["equipment"] = _json.loads(d.get("equipment") or "[]")
-    except (ValueError, TypeError):
-        d["equipment"] = []
-    try:
-        d["limits"] = _json.loads(d.get("limits") or "{}")
-    except (ValueError, TypeError):
-        d["limits"] = {}
+    for key, kind in (("equipment", list), ("custom_equipment", list), ("limits", dict)):
+        try:
+            value = _json.loads(d.get(key) or ("{}" if kind is dict else "[]"))
+        except (ValueError, TypeError):
+            value = None
+        d[key] = value if isinstance(value, kind) else kind()
     return d
 
 
@@ -1917,16 +1918,21 @@ def get_workout_location(location_id: int) -> Optional[Dict[str, Any]]:
     return _deserialize_location(dict(row)) if row else None
 
 
-def create_workout_location(name: str, equipment: List[str], limits: Dict[str, Any]) -> Dict[str, Any]:
+def create_workout_location(
+    name: str,
+    equipment: List[str],
+    limits: Dict[str, Any],
+    custom_equipment: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     """Insert a location. Raises sqlite3.IntegrityError on a duplicate name (case-insensitive)."""
     import json as _json
 
     now = datetime.now().isoformat()
     with get_db() as conn:
         cursor = conn.execute(
-            """INSERT INTO workout_locations (name, equipment, limits, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (name, _json.dumps(equipment), _json.dumps(limits), now, now),
+            """INSERT INTO workout_locations (name, equipment, custom_equipment, limits, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (name, _json.dumps(equipment), _json.dumps(custom_equipment or []), _json.dumps(limits), now, now),
         )
         row = conn.execute("SELECT * FROM workout_locations WHERE id = ?", (cursor.lastrowid,)).fetchone()
     return _deserialize_location(dict(row))
@@ -1937,6 +1943,7 @@ def update_workout_location(
     name: Optional[str] = None,
     equipment: Optional[List[str]] = None,
     limits: Optional[Dict[str, Any]] = None,
+    custom_equipment: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Update the given fields. Returns the row, or None if not found."""
     import json as _json
@@ -1949,6 +1956,9 @@ def update_workout_location(
     if equipment is not None:
         sets.append("equipment = ?")
         params.append(_json.dumps(equipment))
+    if custom_equipment is not None:
+        sets.append("custom_equipment = ?")
+        params.append(_json.dumps(custom_equipment))
     if limits is not None:
         sets.append("limits = ?")
         params.append(_json.dumps(limits))
@@ -2339,14 +2349,21 @@ def get_recent_workouts(days: int = 7, limit: int = 20) -> List[Dict[str, Any]]:
 
 
 def get_recent_muscle_groups(days: int = 3) -> Dict[str, int]:
-    """Return muscle-group -> set count from completed sets in the last N days."""
+    """Return muscle-group -> set count from completed sets in the last N days.
+
+    Band warm-up moves (patterns ``warmup_*``) don't count: two light sets of
+    pull-aparts aren't back training, and counting them would skew the split.
+    """
     import json as _json
 
     cutoff = (datetime.now() - timedelta(days=days)).isoformat()
     counts: Dict[str, int] = {}
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT muscle_groups FROM workout_sets WHERE completed = 1 AND completed_at >= ?",
+            """SELECT ws.muscle_groups FROM workout_sets ws
+               LEFT JOIN exercises e ON e.name = ws.exercise_name
+               WHERE ws.completed = 1 AND ws.completed_at >= ?
+                 AND COALESCE(e.movement_pattern, '') NOT LIKE 'warmup!_%' ESCAPE '!'""",
             (cutoff,),
         ).fetchall()
     for r in rows:

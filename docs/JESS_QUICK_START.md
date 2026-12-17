@@ -338,7 +338,11 @@ The After 5 scout (`docs/EVENT_SCOUT.md`). Every Sunday at 5 pm Jess sends a lis
 | "Set me up on 4 days a week, 45-minute sessions" | Saves a weekly program (strength / muscle / general; 2–6 days, 20–120 min) |
 | "Deload every 8 weeks" / "Turn off deload weeks" | Changes how often you get a lighter recovery week (default every 6 weeks of training; 3–12, or off) |
 | "Add my home gym — just dumbbells and a kettlebell" | Adds a workout location from a template |
-| "My home gym has a pull-up bar now" | Adds equipment to a location |
+| "My home gym has a pull-up bar now" / "I have a step-up platform at home" | Adds equipment to a location (a step or plyo box is "Step / box": dumbbell and kettlebell step-ups, a step cardio move) |
+| "I got an adjustable kettlebell, 10 to 40 pounds in 5s" | Saves it as one adjustable kettlebell; Jess plans with its settings |
+| "I have therabands at home: yellow, red and green" | Turns on Resistance bands with your colors: sessions there open with two short band warm-up moves, and Jess says when to go up a band |
+| "How do I do a banded clamshell?" | Step-by-step how-to (every band move has one) |
+| "Add a foam roller to my home gear" | Saves your own equipment (anything the list lacks). Jess doesn't plan around it, but your own exercises can need it |
 | "My dumbbells go up to 50" / "I have a 25 and a 35 pound kettlebell" | Sets that location's weight limits |
 | "I did 3 sets of bench press at 135 for 10 reps" | Logs the sets, updates PR tracking. A weighted lift needs the weight: if you leave it out, Jess asks |
 | "I did 20 push-ups" / "Held a plank for 45 seconds" | Bodyweight moves need no weight; planks, wall sits and cardio moves are logged in seconds |

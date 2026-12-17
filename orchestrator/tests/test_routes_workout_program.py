@@ -127,8 +127,65 @@ def test_locations_create_patch_delete_flow(client):
     assert client.get("/api/workouts/locations").json()["locations"] == []
 
 
+def test_locations_list_sends_labels_and_own_gear_cap(client):
+    body = client.get("/api/workouts/locations").json()
+    assert body["equipment_labels"]["step"] == "Step / box"
+    assert set(body["equipment_labels"]) == set(body["equipment_vocabulary"])
+    assert body["max_custom_equipment"] == 20
+    assert "plyo box" in body["equipment_aliases"]["step"]
+    assert set(body["equipment_aliases"]) <= set(body["equipment_vocabulary"])
+
+
+def test_locations_own_equipment_and_adjustable_bell(client):
+    loc = _make_loc(client, "Home", template="home_basic", custom_equipment=["TRX"])
+    assert loc["custom_equipment"] == ["TRX"]
+
+    r = client.patch(
+        f"/api/workouts/locations/{loc['id']}",
+        json={
+            "equipment": ["dumbbells", "kettlebell", "step"],
+            "custom_equipment": ["TRX", "Foam roller"],
+            "limits": {
+                "kettlebell_weights_lbs": None,
+                "kettlebell_adjustable": {"lightest_lbs": 10, "heaviest_lbs": 40, "step_lbs": 5},
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    got = r.json()["location"]
+    assert got["equipment"] == ["step", "dumbbells", "kettlebell"]
+    assert got["custom_equipment"] == ["TRX", "Foam roller"]
+    assert got["limits"]["kettlebell_adjustable"] == {"lightest_lbs": 10.0, "heaviest_lbs": 40.0, "step_lbs": 5.0}
+    assert got["limits"]["kettlebell_weights_lbs"] == [10, 15, 20, 25, 30, 35, 40]
+
+    r = client.patch(f"/api/workouts/locations/{loc['id']}", json={"remove_custom_equipment": ["trx"]})
+    assert r.json()["location"]["custom_equipment"] == ["Foam roller"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"custom_equipment": ["plyo box"]}, id="builtin"),
+        pytest.param({"custom_equipment": "TRX"}, id="not-a-list"),
+        pytest.param({"custom_equipment": [{"name": "TRX"}]}, id="object"),
+        pytest.param({"add_custom_equipment": ["<script>"]}, id="markup"),
+        pytest.param(
+            {"limits": {"kettlebell_adjustable": {"lightest_lbs": 40, "heaviest_lbs": 10, "step_lbs": 5}}}, id="kb"
+        ),
+        pytest.param({"limits": {"dumbbell_max_lbs": 10**400}}, id="huge-int"),
+    ],
+)
+def test_locations_patch_own_equipment_400(client, body):
+    loc = _make_loc(client, "Home", template="home_basic")
+    r = client.patch(f"/api/workouts/locations/{loc['id']}", json=body)
+    assert r.status_code == 400
+    assert r.json()["ok"] is False
+    assert client.get("/api/workouts/locations").json()["locations"][0]["custom_equipment"] == []
+
+
 def test_locations_create_defaults_to_full_gym(client):
-    assert _make_loc(client, "Big Gym")["equipment"] == list(EQUIPMENT_TOKENS)
+    # Everything but bands (a band warm-up would open every gym session).
+    assert _make_loc(client, "Big Gym")["equipment"] == [t for t in EQUIPMENT_TOKENS if t != "bands"]
 
 
 def test_locations_duplicate_name_case_insensitive_400(client):
@@ -252,6 +309,39 @@ def test_exercises_filtered_by_location(client):
     at_home = client.get(f"/api/workouts/exercises?location_id={home['id']}").json()
     assert 0 < len(at_home) < len(everything)
     assert all(set(e["requires"]) <= {"dumbbells", "kettlebell"} for e in at_home)
+
+
+def test_exercises_with_step_and_own_gear_follow_the_location(client):
+    home = _make_loc(client, "Home", template="home_basic", custom_equipment=["Foam roller"])
+    gym = _make_loc(client, "Gym")
+    r = client.post(
+        "/api/workouts/exercises",
+        json={
+            "name": "Roller Back Extension",
+            "primary_muscle": "back",
+            "equipment": "bodyweight",
+            "needs": "Foam roller",
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["exercise"]["requires"] == ["gear:foam roller"]
+
+    def names(loc):
+        return {e["name"] for e in client.get(f"/api/workouts/exercises?location_id={loc['id']}").json()}
+
+    assert "Roller Back Extension" in names(home) and "Step-Up" not in names(home)
+    assert "Roller Back Extension" not in names(gym) and "Step-Up" in names(gym)
+
+    client.patch(f"/api/workouts/locations/{home['id']}", json={"add_equipment": ["step"]})
+    assert {"Step-Up", "Kettlebell Goblet Step-Up", "Dumbbell Step-Up"} <= names(home)
+
+
+def test_exercises_create_unknown_needs_400(client):
+    r = client.post(
+        "/api/workouts/exercises",
+        json={"name": "Roller Crunch", "primary_muscle": "back", "equipment": "bodyweight", "needs": "Foam roller"},
+    )
+    assert r.status_code == 400 and r.json()["ok"] is False
 
 
 def test_exercises_unknown_location_404(client):
