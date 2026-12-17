@@ -17,7 +17,9 @@ catalog (an explicit None means "no faithful match" — the dashboard shows a
 video-search link instead of a wrong picture), then an exact normalized-name
 match against the library, so a future catalog addition named like a library
 entry gets photos without code changes. No fuzzy matching: a near-miss photo of
-the wrong movement is worse than none.
+the wrong movement is worse than none. With no library match, `_WRITTEN_STEPS`
+(hand-written steps, no photos, in the repo) answers for the exercises it
+covers — the band moves — whether or not the library is downloaded.
 """
 
 import argparse
@@ -111,6 +113,13 @@ _ALIASES: dict[str, Optional[str]] = {
     "Single-Leg Dumbbell RDL": "Kettlebell_One-Legged_Deadlift",
     "Dumbbell Reverse Lunge": "Dumbbell_Rear_Lunge",
     "Kettlebell Front-Rack Lunge": None,
+    # Step / box. The library's step-ups hold dumbbells or a barbell: only the
+    # dumbbell one is a faithful match.
+    "Step-Up": None,
+    "Lateral Step-Up": None,
+    "Dumbbell Step-Up": "Dumbbell_Step_Ups",
+    "Kettlebell Goblet Step-Up": None,
+    "Decline Push-Up": "Decline_Push-Up",
     "Dumbbell Floor Press": "Dumbbell_Floor_Press",
     "Kettlebell Floor Press": "One-Arm_Kettlebell_Floor_Press",
     "Kettlebell Overhead Press": "One-Arm_Kettlebell_Military_Press_To_The_Side",
@@ -139,6 +148,127 @@ _ALIASES: dict[str, Optional[str]] = {
     "Mountain Climbers": "Mountain_Climbers",
     "Squat Jumps": "Freehand_Jump_Squat",
     "Burpees": None,
+    "Step-Up with Knee Raise": "Step-up_with_Knee_Raise",
+    # Resistance bands. The library's band moves use handles or a rack anchor;
+    # only the pull-apart and lateral raise match a flat band. The rest get
+    # _WRITTEN_STEPS below.
+    "Band Pull-Apart": "Band_Pull_Apart",
+    "Band External Rotation": None,
+    "Band Shoulder Pass-Through": None,
+    "Banded Glute Bridge": None,
+    "Banded Side Step": None,
+    "Banded Clamshell": None,
+    "Band Seated Row": None,
+    "Band Biceps Curl": None,
+    "Band Overhead Triceps Extension": None,
+    "Band Lateral Raise": "Lateral_Raise_-_With_Bands",
+}
+
+# Steps written for catalog exercises with no faithful library entry (photos
+# none: the dashboard shows the steps and the video link). Served when the
+# library has no match, even if the library isn't downloaded. Keep each step
+# one plain sentence; they reach the chat tool, the dashboard and the phone.
+_BAND_CHECK = "Check the band for nicks or tears first: a worn band can snap. Keep it away from your face."
+
+_WRITTEN_STEPS: dict[str, dict[str, Any]] = {
+    # The library has photos for these two; the steps answer when it isn't downloaded.
+    "Band Pull-Apart": {
+        "muscles": ["back", "shoulders"],
+        "steps": [
+            _BAND_CHECK,
+            "Hold the band in front of you at shoulder height, arms straight, hands shoulder-width apart.",
+            "Pull your hands apart and out to the sides until the band touches your chest, squeezing your shoulder blades.",
+            "Return slowly. Keep your arms straight and your shoulders down the whole time.",
+        ],
+    },
+    "Band Lateral Raise": {
+        "muscles": ["shoulders"],
+        "steps": [
+            _BAND_CHECK,
+            "Stand on the middle of the band and hold an end in each hand at your sides.",
+            "With a slight bend in your elbows, raise your arms out to the sides to shoulder height.",
+            "Lower slowly. Stand on the band with one foot to make it easier.",
+        ],
+    },
+    "Band External Rotation": {
+        "muscles": ["shoulders"],
+        "steps": [
+            _BAND_CHECK,
+            "Stand tall holding the band in both hands, palms up, a little narrower than shoulder width.",
+            "Tuck your elbows against your sides, bent to 90 degrees, forearms pointing forward.",
+            "Keeping your elbows pinned to your sides, rotate your forearms outward to stretch the band.",
+            "Pause, then return slowly. Only your forearms move.",
+        ],
+    },
+    "Band Shoulder Pass-Through": {
+        "muscles": ["shoulders"],
+        "steps": [
+            _BAND_CHECK,
+            "Hold the band in front of your hips with straight arms, hands wide apart.",
+            "Keeping your arms straight, raise the band up over your head and down behind you as far as is comfortable.",
+            "Bring it back over your head to the front, slowly.",
+            "If it pinches or you have to bend your elbows, move your hands further apart.",
+        ],
+    },
+    "Banded Glute Bridge": {
+        "muscles": ["glutes", "hamstrings"],
+        "steps": [
+            _BAND_CHECK,
+            "Tie the band into a loop and put it around your legs just above your knees.",
+            "Lie on your back, knees bent, feet flat and hip-width apart.",
+            "Push your knees out against the band, then squeeze your glutes and lift your hips until your body is straight from knees to shoulders.",
+            "Hold a second at the top, then lower slowly. Keep the knees pushing out the whole time.",
+        ],
+    },
+    "Banded Side Step": {
+        "muscles": ["glutes"],
+        "steps": [
+            _BAND_CHECK,
+            "Tie the band into a loop and put it around your legs just above your knees.",
+            "Stand with feet hip-width apart, knees slightly bent, chest up.",
+            "Step sideways with one foot, then bring the other foot halfway in, keeping the band tight.",
+            "Take the reps in one direction, then go back the other way. Don't let your knees cave in.",
+        ],
+    },
+    "Banded Clamshell": {
+        "muscles": ["glutes"],
+        "steps": [
+            _BAND_CHECK,
+            "Tie the band into a loop around your legs just above your knees.",
+            "Lie on your side with your knees bent and stacked, feet together, head resting on your arm.",
+            "Keeping your feet touching, lift your top knee as high as you can without rolling your hips back.",
+            "Lower slowly. Do all the reps, then switch sides.",
+        ],
+    },
+    "Band Seated Row": {
+        "muscles": ["back", "biceps"],
+        "steps": [
+            _BAND_CHECK,
+            "Sit on the floor with your legs straight and loop the middle of the band around the soles of your feet.",
+            "Hold an end in each hand, arms straight, sitting tall.",
+            "Pull your hands to your lower ribs, squeezing your shoulder blades together and keeping your elbows close.",
+            "Return slowly. Wrap the band around your hands once to make it harder.",
+        ],
+    },
+    "Band Biceps Curl": {
+        "muscles": ["biceps"],
+        "steps": [
+            _BAND_CHECK,
+            "Stand on the middle of the band with your feet hip-width apart and hold an end in each hand, palms forward.",
+            "Keep your elbows at your sides and curl your hands up toward your shoulders.",
+            "Lower slowly. Step wider or shorten your grip to make it harder.",
+        ],
+    },
+    "Band Overhead Triceps Extension": {
+        "muscles": ["triceps"],
+        "steps": [
+            _BAND_CHECK,
+            "Hold one end of the band against your lower back with one hand.",
+            "Hold the other end with the other hand, arm bent so the hand is behind your head and the elbow points up.",
+            "Straighten the top arm toward the ceiling, keeping the elbow still and close to your head.",
+            "Lower slowly. Do all the reps, then switch arms.",
+        ],
+    },
 }
 
 
@@ -147,6 +277,7 @@ def _norm(name: str) -> str:
 
 
 _ALIASES_NORM: dict[str, Optional[str]] = {_norm(k): v for k, v in _ALIASES.items()}
+_WRITTEN_STEPS_NORM: dict[str, dict[str, Any]] = {_norm(k): {"name": k, **v} for k, v in _WRITTEN_STEPS.items()}
 
 
 def _root() -> Path:
@@ -230,14 +361,22 @@ def get_info(name: str) -> dict:
     name = name.strip()[:200]
     available = is_available()
     entry = _resolve(name) if available else None
-    result = "found" if entry else ("not_found" if available else "library_missing")
-    EXERCISE_INFO_LOOKUPS.labels(result=result).inc()
+    written = None if entry else _WRITTEN_STEPS_NORM.get(_norm(name))
+    result = "found" if entry else "written" if written else ("not_found" if available else "library_missing")
     info: dict[str, Any] = {
         "name": name,
         "library_available": available,
-        "found": entry is not None,
+        "found": entry is not None or written is not None,
         "video_url": video_search_url(name),
     }
+    if written:
+        info.update(
+            match=written["name"],
+            instructions=list(written["steps"]),
+            primary_muscles=list(written["muscles"]),
+            frames=[],
+        )
+    EXERCISE_INFO_LOOKUPS.labels(result=result).inc()
     if entry:
         info.update(
             match=entry["name"],

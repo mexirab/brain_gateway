@@ -230,7 +230,7 @@ docker compose up -d --build --force-recreate frontend
 - `frontend/src/components/chat/InboxTray.tsx` + `components/layout/ChatNavBadge.tsx` — Inbox cards in /chat + nav count (`useInbox`)
 - `frontend/public/sw.js` + `components/providers/ServiceWorkerRegistrar.tsx` — Push-only service worker + registration / tap routing
 - `frontend/src/components/settings/RecurringRemindersPanel.tsx` — CRUD UI for cron-based recurring reminder rules
-- `frontend/src/components/settings/WorkoutsPanel.tsx` — Workouts panel: weekly program (incl. "Lighter deload week" cadence select + deload status in the summary) + workout locations (equipment, dumbbell/kettlebell limits). Uses `/api/workouts/*`; tab hidden when `workouts_enabled` is false (fails open). See `docs/WORKOUTS_AND_MEALS.md`
+- `frontend/src/components/settings/WorkoutsPanel.tsx` — Workouts panel: weekly program (incl. "Lighter deload week" cadence select + deload status in the summary) + workout locations (equipment incl. Step / box and Resistance bands with their colors, dumbbell limits, a set of kettlebells or one adjustable kettlebell, the user's own equipment as chips; errors show on the location's card). Uses `/api/workouts/*`; tab hidden when `workouts_enabled` is false (fails open). See `docs/WORKOUTS_AND_MEALS.md`
 - `frontend/src/lib/settings-api.ts` — Typed client for `/api/config/*` (+ `/api/workouts/{program,locations}` for the Workouts panel); routed through `/api/proxy` for bearer injection
 - `frontend/src/lib/selfcare-categories.ts` — Shared selfcare-category constants (consumed by `SelfcarePanel`)
 

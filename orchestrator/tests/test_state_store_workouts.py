@@ -9,7 +9,15 @@ import sqlite3
 import pytest
 
 from orchestrator import state_store
-from orchestrator.exercises_seed import EQUIPMENT_TOKENS, EXERCISES, FALLBACK_VARIANTS, exercise_requires
+from orchestrator.exercises_seed import (
+    EQUIPMENT_LABELS,
+    EQUIPMENT_TOKENS,
+    EXERCISES,
+    FALLBACK_VARIANTS,
+    custom_gear_token,
+    exercise_requires,
+    location_gear,
+)
 from orchestrator.tests.fixtures_pantry import workout_session
 
 # ---------------------------------------------------------------------------
@@ -430,9 +438,59 @@ def test_location_crud_and_ordering(tmp_db):
 def test_location_bad_json_columns_deserialize_safely(tmp_db):
     loc = state_store.create_workout_location("Home", [], {})
     with state_store.get_db() as conn:
-        conn.execute("UPDATE workout_locations SET equipment='nope', limits='{' WHERE id=?", (loc["id"],))
+        conn.execute(
+            "UPDATE workout_locations SET equipment='nope', limits='{', custom_equipment='[' WHERE id=?",
+            (loc["id"],),
+        )
     got = state_store.get_workout_location(loc["id"])
-    assert got["equipment"] == [] and got["limits"] == {}
+    assert got["equipment"] == [] and got["limits"] == {} and got["custom_equipment"] == []
+
+
+def test_location_wrong_json_types_deserialize_safely(tmp_db):
+    """Valid JSON of the wrong shape (a string would make location_gear iterate characters)."""
+    loc = state_store.create_workout_location("Home", [], {})
+    with state_store.get_db() as conn:
+        conn.execute(
+            """UPDATE workout_locations SET equipment='"step"', custom_equipment='{"a": 1}', limits='[1]'
+               WHERE id=?""",
+            (loc["id"],),
+        )
+    got = state_store.get_workout_location(loc["id"])
+    assert (got["equipment"], got["custom_equipment"], got["limits"]) == ([], [], {})
+
+
+def test_location_custom_equipment_round_trip(tmp_db):
+    loc = state_store.create_workout_location("Home", ["step"], {}, ["Foam roller"])
+    assert loc["custom_equipment"] == ["Foam roller"]
+    assert state_store.create_workout_location("Gym", [], {})["custom_equipment"] == []
+
+    upd = state_store.update_workout_location(loc["id"], custom_equipment=["TRX"])
+    assert (upd["equipment"], upd["custom_equipment"]) == (["step"], ["TRX"])
+    # Not passing it leaves it alone.
+    assert state_store.update_workout_location(loc["id"], name="House")["custom_equipment"] == ["TRX"]
+
+
+def test_equipment_labels_cover_the_vocabulary():
+    assert list(EQUIPMENT_LABELS) == list(EQUIPMENT_TOKENS)
+    assert all(label.strip() for label in EQUIPMENT_LABELS.values())
+
+
+def test_location_gear_adds_own_equipment_tokens():
+    loc = {"equipment": ["step", "kettlebell"], "custom_equipment": ["Foam  ROLLER", 7]}
+    assert location_gear(loc) == {"step", "kettlebell", custom_gear_token("foam roller")}
+    assert custom_gear_token("Foam  ROLLER") == "gear:foam roller"
+    # Rows from before own equipment, or with junk, still work.
+    assert location_gear({"equipment": ["bench"]}) == {"bench"}
+    assert location_gear({"equipment": None, "custom_equipment": None}) == set()
+
+
+def test_step_exercises_need_the_step(tmp_db):
+    step_moves = {e["name"] for e in EXERCISES if "step" in exercise_requires(e)}
+    assert {"Step-Up", "Dumbbell Step-Up", "Kettlebell Goblet Step-Up", "Decline Push-Up"} <= step_moves
+    without = {e["name"] for e in state_store.get_exercises(available_equipment={"dumbbells", "kettlebell"})}
+    assert not (step_moves & without)
+    with_step = {e["name"] for e in state_store.get_exercises(available_equipment={"dumbbells", "kettlebell", "step"})}
+    assert step_moves <= with_step
 
 
 def test_active_program_lifecycle(tmp_db):
@@ -551,6 +609,8 @@ def test_init_db_adds_deload_columns_to_program_builder_schema(tmp_path, monkeyp
         INSERT INTO workout_programs (goal, days_per_week, session_minutes, active, created_at)
             VALUES ('strength', 4, 60, 1, '2026-09-01T10:00:00');
         UPDATE workouts SET program_id = 1, program_day = 0 WHERE id = 1;
+        INSERT INTO workout_locations (name, equipment, limits, created_at, updated_at)
+            VALUES ('Home', '["dumbbells"]', '{}', '2026-09-01T10:00:00', '2026-09-01T10:00:00');
         """
     )
     conn.commit()
@@ -567,6 +627,10 @@ def test_init_db_adds_deload_columns_to_program_builder_schema(tmp_path, monkeyp
     assert state_store.count_trained_program_sessions(1) == 1
     assert [s["workout_id"] for s in state_store.get_exercise_sessions("Back Squat")] == [1]
 
+    # A location from before own equipment gets the empty list, gear intact.
+    [home] = state_store.list_workout_locations()
+    assert (home["equipment"], home["custom_equipment"]) == (["dumbbells"], [])
+
     state_store.init_db()  # idempotent
     assert state_store.get_active_program()["deload_every_weeks"] == 6
 
@@ -581,7 +645,11 @@ def test_seed_marks_timed_and_cardio_rows(tmp_db):
     assert state_store.get_exercise("Push-Up")["measure"] == "reps"
     cardio = state_store.get_exercises(movement_pattern="conditioning")
     assert {"Jumping Jacks", "High Knees"} <= {e["name"] for e in cardio}
-    assert all(e["measure"] == "seconds" and e["requires"] == [] and e["primary_muscle"] == "cardio" for e in cardio)
+    # Cardio moves are bodyweight; the step is the only gear one may need (the cardio
+    # block only runs at a chosen location, so the gear filter always applies).
+    assert all(
+        e["measure"] == "seconds" and set(e["requires"]) <= {"step"} and e["primary_muscle"] == "cardio" for e in cardio
+    )
 
 
 def test_seed_names_are_unique_ignoring_case():

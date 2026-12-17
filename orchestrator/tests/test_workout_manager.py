@@ -405,6 +405,59 @@ def test_home_basic_never_needs_missing_gear(tmp_db, days):
             state_store.delete_workout(r["workout_id"])
 
 
+def test_step_exercises_only_where_the_step_is(tmp_db):
+    """A home with a step gets step moves offered; without one it never gets them."""
+    from orchestrator.exercises_seed import location_gear
+
+    no_step = _add_loc("Home", template="home_basic")
+    with_step = _add_loc("Garage", equipment=["dumbbells", "kettlebell", "step"])
+    lunges = {e["name"] for e in state_store.get_exercises("lunge", available_equipment=location_gear(with_step))}
+    assert {"Step-Up", "Lateral Step-Up", "Dumbbell Step-Up", "Kettlebell Goblet Step-Up"} <= lunges
+    for _ in range(8):
+        r = generate_workout(no_step["id"])
+        for ex in r["exercises"]:
+            assert "step" not in state_store.get_exercise(ex["name"])["requires"], ex["name"]
+        state_store.delete_workout(r["workout_id"])
+
+
+def test_cardio_block_with_a_step_can_use_it(tmp_db):
+    """A bodyweight place with only a step: the cardio block may pick the step move, never other gear."""
+    picked, _ = _pick_for_slots(["conditioning"] * 7, {"step"})
+    names = {p["name"] for p in picked}
+    assert "Step-Up with Knee Raise" in names
+    assert all(set(p["requires"]) <= {"step"} for p in picked)
+    picked, _ = _pick_for_slots(["conditioning"] * 7, set())
+    assert "Step-Up with Knee Raise" not in {p["name"] for p in picked}
+
+
+def test_home_step_gets_loaded_step_ups_not_bodyweight_ones(tmp_db, monkeypatch):
+    """Bodyweight step moves are fallbacks; the dumbbell / kettlebell step-ups compete normally."""
+    import random
+
+    monkeypatch.setattr(workout_manager, "random", random.Random(7))
+    picks = {_pick_for_slots(["lunge"], {"dumbbells", "kettlebell", "step"})[0][0]["name"] for _ in range(60)}
+    assert picks & {"Dumbbell Step-Up", "Kettlebell Goblet Step-Up"}
+    assert not picks & {"Step-Up", "Lateral Step-Up"}
+    pushes = {_pick_for_slots(["push_horizontal"], {"step"})[0][0]["name"] for _ in range(30)}
+    assert pushes == {"Push-Up"}  # Decline Push-Up only when nothing else fits
+    # Second chest slot at that home (Push-Up taken): a loaded floor press beats Decline Push-Up.
+    gear = {"dumbbells", "kettlebell", "step"}
+    seconds = {_pick_for_slots(["push_horizontal", "push_horizontal"], gear)[0][1]["name"] for _ in range(60)}
+    assert seconds <= {"Dumbbell Floor Press", "Kettlebell Floor Press"}
+
+
+def test_step_only_place_behaviour_is_pinned(tmp_db, monkeypatch):
+    """A step and no weights: the lunge slot is always the reverse lunge (bodyweight step-ups are
+    fallbacks), and a second push slot goes to Diamond Push-Up (triceps: chest is already in the plan)."""
+    import random
+
+    monkeypatch.setattr(workout_manager, "random", random.Random(3))
+    lunges = {_pick_for_slots(["lunge"], {"step"})[0][0]["name"] for _ in range(40)}
+    assert lunges == {"Bodyweight Reverse Lunge"}
+    seconds = {_pick_for_slots(["push_horizontal", "push_horizontal"], {"step"})[0][1]["name"] for _ in range(60)}
+    assert seconds == {"Diamond Push-Up"}
+
+
 def test_full_gym_never_picks_fallback_variants(tmp_db):
     gym = _add_loc("Big Gym")
     for _ in range(8):
@@ -816,6 +869,19 @@ def _unsupported_at_home():
     return next(e for e in state_store.get_exercises(movement_pattern="push_horizontal") if "bench" in e["requires"])
 
 
+def test_modify_own_exercise_needing_own_gear_names_it(tmp_db):
+    from orchestrator.workout_setup import add_custom_exercise
+
+    _add_loc("Garage", template="empty")
+    state_store.update_workout_location(state_store.list_workout_locations()[0]["id"], custom_equipment=["Foam roller"])
+    assert add_custom_exercise("Roller Back Extension", "back", "bodyweight", needs="Foam roller")["ok"]
+    _, r = _home_workout()  # Home: dumbbells + kettlebell, no bands
+    out = modify_workout(r["workout_id"], add_exercises=["Roller Back Extension"])
+    [skip] = out["skipped_exercises"]
+    # Own gear by the spelling the user gave it, not the lowercase token.
+    assert skip["reason"] == "needs Foam roller, which Home doesn't have"
+
+
 def test_modify_unsupported_swap_holds_removal(tmp_db):
     _, r = _home_workout()
     original = r["exercises"][0]["name"]
@@ -830,7 +896,8 @@ def test_modify_unsupported_swap_holds_removal(tmp_db):
     assert out["added_exercises"] == []
     [skip] = out["skipped_exercises"]
     assert skip["name"] == bench_ex["name"]
-    assert "bench" in skip["reason"] and "Home" in skip["reason"]
+    # Gear by its label ("Bench"), not the token.
+    assert "Bench" in skip["reason"] and "Home" in skip["reason"]
     home_push = {e["name"] for e in state_store.get_exercises("push_horizontal", available_equipment=_HOME_GEAR)}
     assert 1 <= len(skip["alternatives"]) <= 2
     assert set(skip["alternatives"]) <= home_push
@@ -1584,3 +1651,106 @@ def test_modify_workout_refuses_too_many_names(tmp_db):
     wid = state_store.create_workout("full_body", True)
     out = modify_workout(wid, [], [f"E{i}" for i in range(21)])
     assert out == {"ok": False, "error": "at most 20 exercises to add or remove at a time"}
+
+
+# --- resistance bands --------------------------------------------------------------
+
+
+def _first_names(r, n):
+    return [e["name"] for e in r["exercises"][:n]]
+
+
+@pytest.mark.parametrize("template", ["home_basic", "commercial_gym"])
+def test_band_warmup_opens_sessions_where_bands_are(tmp_db, template):
+    loc = _add_loc("Place", template=template)
+    state_store.update_workout_location(loc["id"], equipment=loc["equipment"] + ["bands"])
+    r = generate_workout(loc["id"])
+    assert r["ok"] is True
+    names = [e["name"] for e in r["exercises"]]
+    patterns = [state_store.get_exercise(n)["movement_pattern"] for n in names]
+    # Home: cardio first, then the band warm-up; a gym has no cardio block.
+    start = 2 if template == "home_basic" else 0
+    assert patterns[start : start + 2] == ["warmup_upper", "warmup_lower"]
+    assert not any(p.startswith("warmup_") for p in patterns[start + 2 :])
+    warm = r["exercises"][start]
+    assert [(s["target_reps"], s["target_weight_lbs"]) for s in warm["sets"]] == [(15, None), (15, None)]
+    assert "band moves" in r["reasoning"]
+
+
+def test_no_band_warmup_without_bands(tmp_db):
+    gym = _add_loc("Gym")  # the gym template has no bands
+    assert "bands" not in gym["equipment"]
+    for loc_id in (gym["id"], None):
+        r = generate_workout(loc_id)
+        assert not any(
+            state_store.get_exercise(e["name"])["movement_pattern"].startswith("warmup_") for e in r["exercises"]
+        )
+        assert "band moves" not in r["reasoning"]
+        state_store.delete_workout(r["workout_id"])
+
+
+def test_band_warmup_is_two_sets_of_fifteen_even_for_strength(tmp_db):
+    t = _target("Banded Glute Bridge", goal="strength")
+    assert (t["sets"], t["reps"], t["weight"], t["progression"]) == (2, 15, None, "new")
+
+
+def test_band_move_climbs_to_the_cap_then_goes_up_a_band(tmp_db):
+    colors = {"band_colors": ["yellow", "red", "green"]}
+    _session("Band Pull-Apart", 0.0, [19, 19], target_reps=19, days_ago=6)
+    t = _target("Band Pull-Apart", limits=colors)
+    assert (t["reps"], t["progression"], t["note"]) == (20, "reps", "+1 rep from last time")
+
+    # 20 done: next heavier band, back to the warm-up's 15 (not stuck at 20).
+    _session("Band Pull-Apart", 0.0, [20, 20], target_reps=20, days_ago=4)
+    t = _target("Band Pull-Apart", limits=colors)
+    assert (t["reps"], t["progression"]) == (15, "up")
+    assert t["note"] == "20 reps done — use your next heavier band (yellow → red → green), back to 15 reps"
+    assert _target("Band Pull-Apart")["note"] == "20 reps done — use your next heavier band, back to 15 reps"
+
+    # A strength band move goes back to the goal's isolation reps; a miss on the new band holds there.
+    _session("Band Seated Row", 0.0, [20, 20, 20], target_reps=20, days_ago=4)
+    assert _target("Band Seated Row")["reps"] == 12
+    _session("Band Seated Row", 0.0, [12, 11, 10], target_reps=12, days_ago=2)
+    assert (_target("Band Seated Row")["reps"], _target("Band Seated Row")["progression"]) == (12, "hold")
+
+
+def test_band_warmup_sets_dont_count_as_training_volume(tmp_db):
+    wid = state_store.create_workout("full_body", True)
+    state_store.add_planned_set(wid, "Band Pull-Apart", ["back", "shoulders", "traps"], 1, 15, None)
+    state_store.log_completed_set(wid, "Band Pull-Apart", 0.0, 15)
+    state_store.log_completed_set(wid, "Push-Up", 0.0, 12)
+    counts = state_store.get_recent_muscle_groups(days=3)
+    assert counts.get("chest") == 1
+    assert "back" not in counts and "traps" not in counts
+
+
+def test_band_moves_are_labelled_as_bands(tmp_db):
+    home = _add_loc("Home", template="home_basic")
+    state_store.update_workout_location(home["id"], equipment=home["equipment"] + ["bands"])
+    r = generate_workout(home["id"])
+    by_name = {e["name"]: e for e in r["exercises"]}
+    warm = [e for e in r["exercises"] if e["name"].startswith(("Band", "Banded"))]
+    assert warm and all(e["band"] for e in warm)
+    assert not any(e["band"] for n, e in by_name.items() if not n.startswith(("Band", "Banded")))
+    status = workout_manager.get_status()
+    compact = workout_manager.compact_status(status)
+    marked = {e["name"] for e in compact["exercises"] if e.get("band")}
+    assert marked == {e["name"] for e in warm}
+
+
+def test_band_strength_moves_only_when_nothing_else_fits(tmp_db, monkeypatch):
+    import random
+
+    monkeypatch.setattr(workout_manager, "random", random.Random(5))
+    hotel = {"bands"}
+    assert _pick_for_slots(["pull_horizontal"], hotel)[0][0]["name"] == "Band Seated Row"
+    home = {"dumbbells", "kettlebell", "bands"}
+    rows = {_pick_for_slots(["pull_horizontal"], home)[0][0]["name"] for _ in range(30)}
+    assert "Band Seated Row" not in rows
+    # Warm-up moves never take a lifting slot.
+    picked = {
+        p["name"]
+        for _ in range(30)
+        for p in _pick_for_slots(["pull_horizontal", "isolation", "hinge", "push_vertical"], hotel)[0]
+    }
+    assert not any(state_store.get_exercise(n)["movement_pattern"].startswith("warmup_") for n in picked)

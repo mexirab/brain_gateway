@@ -778,3 +778,63 @@ def test_backup_excludes_exercise_library(backup_state, rel):
 )
 def test_backup_keeps_neighbours(backup_state, rel):
     assert backup_state._is_excluded(Path(rel)) is False
+
+
+# ---------------------------------------------------------------------------
+# Written steps (band moves): no photos, served with or without the library
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fixture", ["lib_root", "library"])
+def test_written_steps_found_without_photos(request, fixture):
+    request.getfixturevalue(fixture)
+    info = el.get_info("banded glute BRIDGE")
+    assert info["found"] is True
+    assert info["match"] == "Banded Glute Bridge"
+    assert info["frames"] == []
+    assert len(info["instructions"]) >= 3 and all(isinstance(s, str) and s for s in info["instructions"])
+    assert info["primary_muscles"] == ["glutes", "hamstrings"]
+
+
+def test_written_steps_count_as_written_not_found(lib_root):
+    before = _lookups("written"), _lookups("found")
+    el.get_info("Banded Clamshell")
+    assert (_lookups("written"), _lookups("found")) == (before[0] + 1, before[1])
+
+
+def test_written_steps_cover_every_band_move_without_a_library_alias():
+    from orchestrator.exercises_seed import EXERCISES, exercise_requires
+
+    band_moves = [e["name"] for e in EXERCISES if "bands" in exercise_requires(e)]
+    assert band_moves
+    for name in band_moves:
+        assert el._ALIASES[name] or name in el._WRITTEN_STEPS, name
+
+
+def test_written_steps_keys_are_catalog_names():
+    from orchestrator.exercises_seed import EXERCISES
+
+    assert set(el._WRITTEN_STEPS) <= {e["name"] for e in EXERCISES}
+
+
+def test_band_steps_start_with_the_safety_check():
+    assert all(entry["steps"][0] == el._BAND_CHECK for entry in el._WRITTEN_STEPS.values())
+
+
+def test_written_steps_are_short_plain_sentences():
+    for name, entry in el._WRITTEN_STEPS.items():
+        assert 2 <= len(entry["steps"]) <= 8, name
+        for step in entry["steps"]:
+            assert len(step) <= 200 and "<" not in step and "\n" not in step, name
+
+
+def test_library_photos_beat_written_steps(library, monkeypatch):
+    monkeypatch.setitem(el._ALIASES_NORM, el._norm("Banded Glute Bridge"), "Glute_Ham_Raise")
+    info = el.get_info("Banded Glute Bridge")
+    assert info["match"] == "Glute Ham Raise" and info["frames"]
+
+
+async def test_tool_how_to_written_steps(lib_root, workouts_on):
+    out = json.loads(await _how_to("Band Seated Row"))
+    assert out["reference"] == "Band Seated Row"
+    assert out["steps"] and "no photos" in out["note"].lower()

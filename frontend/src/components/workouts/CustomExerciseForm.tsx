@@ -45,18 +45,29 @@ const MAX_NAME = 60;
  * "Create your own exercise": a machine or variation the built-in list lacks.
  * Saved for good (it shows in the Add exercise list from then on and its sets
  * progress like any other); Jess's planner never picks it by itself.
+ *
+ * "Also needs" ties it to one more piece of gear — built-in (a step, a bench)
+ * or the user's own equipment from Settings → Workouts — so only places with
+ * that gear offer it.
  */
 export function CustomExerciseForm({
   onCreated,
   onCancel,
+  builtInGear = [],
+  ownGear = [],
 }: {
   onCreated: (exercise: ExerciseCatalogEntry) => void;
   onCancel: () => void;
+  /** Built-in equipment that can be "also needs": token + label. */
+  builtInGear?: Array<{ value: string; label: string }>;
+  /** The user's own equipment names across locations. */
+  ownGear?: string[];
 }) {
   const [name, setName] = useState('');
   const [kind, setKind] = useState<Kind>('weights');
   const [equipment, setEquipment] = useState('machine');
   const [muscle, setMuscle] = useState('');
+  const [needs, setNeeds] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,6 +82,7 @@ export function CustomExerciseForm({
         primary_muscle: muscle,
         equipment: kind === 'weights' ? equipment : 'bodyweight',
         measure: kind === 'timed' ? 'seconds' : 'reps',
+        ...(needs ? { needs } : {}),
       });
       if (!res.ok || !res.exercise) {
         setError(res.error && !res.error.startsWith('http_') ? res.error : 'Couldn’t save that exercise.');
@@ -147,6 +159,33 @@ export function CustomExerciseForm({
             ))}
           </select>
         </label>
+        {(builtInGear.length > 0 || ownGear.length > 0) && (
+          <label className="block text-xs text-content-secondary">
+            Also needs
+            <select value={needs} onChange={(e) => setNeeds(e.target.value)} className="input w-full text-sm mt-1">
+              <option value="">Nothing else</option>
+              {ownGear.length > 0 && (
+                <optgroup label="Your own equipment">
+                  {ownGear.map((g) => (
+                    <option key={`own:${g}`} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {builtInGear.length > 0 && (
+                <optgroup label="Built-in equipment">
+                  {builtInGear.map((g) => (
+                    <option key={g.value} value={g.value}>
+                      {g.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            {needs && <span className="block mt-1 text-content-muted">Only offered at places that have it.</span>}
+          </label>
+        )}
       </div>
       {error && (
         <p className="text-xs text-danger/80" role="alert">

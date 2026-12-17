@@ -8,16 +8,25 @@ conditioning moves (so a round of jumping jacks doesn't count as leg volume).
 Movement patterns: squat, hinge, push_horizontal, push_vertical,
 pull_horizontal, pull_vertical, lunge, carry, core, isolation, and
 conditioning (jumping jacks, high knees, … — only the planner's cardio block
-picks these, never a strength slot).
+picks these, never a strength slot), and warmup_upper / warmup_lower (band
+warm-up moves, only for the band warm-up block).
 
 `measure` is "reps" (the default) or "seconds" for holds and cardio moves
 (Plank, Wall Sit, Jumping Jacks): those sets are planned and logged in seconds.
+
+Band moves (`requires` ["bands"]) are bodyweight for weights and progression
+(no lb; reps go up to 20, then "go up a band"). The warm-up ones have their own
+patterns, `warmup_upper` / `warmup_lower`: only the planner's band warm-up block
+asks for those, so they never take a lifting slot.
 
 `requires` lists the EQUIPMENT_TOKENS an exercise needs. Most entries omit it
 and get it derived from `equipment` (see `exercise_requires`); it's spelled out
 only where the gear is more than the implement itself (a bench, a rack, a bar).
 An exercise is available at a workout location when its requires ⊆ the
-location's equipment.
+location's gear (`location_gear`): its built-in EQUIPMENT_TOKENS plus a
+`gear:<name>` token for each piece of the user's own equipment there. Only the
+user's own exercises ever require a `gear:` token; the planner never picks
+those, so own equipment only gates what the user added by hand.
 """
 
 from typing import Any, Dict, List
@@ -27,6 +36,7 @@ EQUIPMENT_TOKENS: tuple[str, ...] = (
     "barbell",
     "squat_rack",
     "bench",
+    "step",
     "trap_bar",
     "dumbbells",
     "kettlebell",
@@ -36,11 +46,50 @@ EQUIPMENT_TOKENS: tuple[str, ...] = (
     "pull_up_bar",
     "dip_station",
     "ab_wheel",
+    "bands",
 )
 
+# Display names (dashboard chips, chat replies, the "that's built in" check
+# for the user's own equipment). One per EQUIPMENT_TOKENS entry (CI test).
+EQUIPMENT_LABELS: Dict[str, str] = {
+    "barbell": "Barbell",
+    "squat_rack": "Squat rack",
+    "bench": "Bench",
+    "step": "Step / box",
+    "trap_bar": "Trap bar",
+    "dumbbells": "Dumbbells",
+    "kettlebell": "Kettlebell",
+    "cable": "Cable station",
+    "machines": "Machines",
+    "leg_press": "Leg press",
+    "pull_up_bar": "Pull-up bar",
+    "dip_station": "Dip station",
+    "ab_wheel": "Ab wheel",
+    "bands": "Resistance bands",
+}
+
+# Requires-token prefix for the user's own equipment (free-text names on a
+# location). Matched case-insensitively: "gear:" + casefolded, space-collapsed name.
+CUSTOM_GEAR_PREFIX = "gear:"
+
+
+def custom_gear_token(name: str) -> str:
+    """The requires token for one piece of the user's own equipment."""
+    return CUSTOM_GEAR_PREFIX + " ".join(name.casefold().split())
+
+
+def location_gear(location: Dict[str, Any]) -> set[str]:
+    """Everything a location offers for the `requires ⊆ gear` check: built-in tokens + own-gear tokens."""
+    gear = {t for t in location.get("equipment") or [] if isinstance(t, str)}
+    gear |= {custom_gear_token(n) for n in location.get("custom_equipment") or [] if isinstance(n, str)}
+    return gear
+
+
 # Starting points for a new location; the user edits the differences.
+# A gym starts without bands: at a place with bands every session opens with a
+# short band warm-up, which a gym user turns on by choice.
 LOCATION_TEMPLATES: Dict[str, List[str]] = {
-    "commercial_gym": list(EQUIPMENT_TOKENS),
+    "commercial_gym": [t for t in EQUIPMENT_TOKENS if t != "bands"],
     "home_basic": ["dumbbells", "kettlebell"],
     "empty": [],
 }
@@ -60,6 +109,18 @@ FALLBACK_VARIANTS: frozenset[str] = frozenset(
         "Single-Leg Glute Bridge",
         "Superman",
         "Wall Sit",
+        # Bodyweight step moves: a gym (which has a box) keeps its loaded lunge
+        # and press; a home with a step still gets the dumbbell / kettlebell
+        # step-ups, which aren't fallbacks.
+        "Step-Up",
+        "Lateral Step-Up",
+        "Decline Push-Up",
+        # Light band strength moves (therapy-band weights): for a place with
+        # nothing better, like a hotel room with a band.
+        "Band Seated Row",
+        "Band Biceps Curl",
+        "Band Overhead Triceps Extension",
+        "Band Lateral Raise",
     }
 )
 
@@ -587,6 +648,47 @@ EXERCISES: List[Dict[str, Any]] = [
         "equipment": "kettlebell",
         "movement_pattern": "lunge",
     },
+    # --- Step / box (a bench-height box or an aerobic step platform) ---
+    {
+        "name": "Step-Up",
+        "primary_muscle": "quads",
+        "secondary_muscles": ["glutes", "hamstrings"],
+        "equipment": "bodyweight",
+        "requires": ["step"],
+        "movement_pattern": "lunge",
+    },
+    {
+        "name": "Lateral Step-Up",
+        "primary_muscle": "quads",
+        "secondary_muscles": ["glutes"],
+        "equipment": "bodyweight",
+        "requires": ["step"],
+        "movement_pattern": "lunge",
+    },
+    {
+        "name": "Dumbbell Step-Up",
+        "primary_muscle": "quads",
+        "secondary_muscles": ["glutes", "hamstrings"],
+        "equipment": "dumbbell",
+        "requires": ["dumbbells", "step"],
+        "movement_pattern": "lunge",
+    },
+    {
+        "name": "Kettlebell Goblet Step-Up",
+        "primary_muscle": "quads",
+        "secondary_muscles": ["glutes", "core"],
+        "equipment": "kettlebell",
+        "requires": ["kettlebell", "step"],
+        "movement_pattern": "lunge",
+    },
+    {
+        "name": "Decline Push-Up",
+        "primary_muscle": "chest",
+        "secondary_muscles": ["shoulders", "triceps", "core"],
+        "equipment": "bodyweight",
+        "requires": ["step"],
+        "movement_pattern": "push_horizontal",
+    },
     {
         "name": "Dumbbell Floor Press",
         "primary_muscle": "chest",
@@ -771,6 +873,107 @@ EXERCISES: List[Dict[str, Any]] = [
         "primary_muscle": "cardio",
         "secondary_muscles": [],
         "equipment": "bodyweight",
+        "is_compound": False,
+        "movement_pattern": "conditioning",
+        "measure": "seconds",
+    },
+    # --- Resistance bands (flat therapy bands or loops; see the module docstring) ---
+    {
+        "name": "Band Pull-Apart",
+        "primary_muscle": "back",
+        "secondary_muscles": ["shoulders", "traps"],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_upper",
+    },
+    {
+        "name": "Band External Rotation",
+        "primary_muscle": "shoulders",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_upper",
+    },
+    {
+        "name": "Band Shoulder Pass-Through",
+        "primary_muscle": "shoulders",
+        "secondary_muscles": ["back"],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_upper",
+    },
+    {
+        "name": "Banded Glute Bridge",
+        "primary_muscle": "glutes",
+        "secondary_muscles": ["hamstrings"],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_lower",
+    },
+    {
+        "name": "Banded Side Step",
+        "primary_muscle": "glutes",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_lower",
+    },
+    {
+        "name": "Banded Clamshell",
+        "primary_muscle": "glutes",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "warmup_lower",
+    },
+    {
+        "name": "Band Seated Row",
+        "primary_muscle": "back",
+        "secondary_muscles": ["biceps"],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "pull_horizontal",
+    },
+    {
+        "name": "Band Biceps Curl",
+        "primary_muscle": "biceps",
+        "secondary_muscles": ["forearms"],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "isolation",
+    },
+    {
+        "name": "Band Overhead Triceps Extension",
+        "primary_muscle": "triceps",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "isolation",
+    },
+    {
+        "name": "Band Lateral Raise",
+        "primary_muscle": "shoulders",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["bands"],
+        "is_compound": False,
+        "movement_pattern": "isolation",
+    },
+    {
+        "name": "Step-Up with Knee Raise",
+        "primary_muscle": "cardio",
+        "secondary_muscles": [],
+        "equipment": "bodyweight",
+        "requires": ["step"],
         "is_compound": False,
         "movement_pattern": "conditioning",
         "measure": "seconds",

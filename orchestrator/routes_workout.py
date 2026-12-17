@@ -9,7 +9,7 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from orchestrator import exercise_library, state_store, workout_setup
-from orchestrator.exercises_seed import EQUIPMENT_TOKENS, LOCATION_TEMPLATES
+from orchestrator.exercises_seed import EQUIPMENT_LABELS, EQUIPMENT_TOKENS, LOCATION_TEMPLATES, location_gear
 from orchestrator.workout_manager import (
     MAX_MODIFY_NAMES,
     generate_today,
@@ -107,14 +107,18 @@ async def workouts_exercises(
         loc = await asyncio.to_thread(state_store.get_workout_location, location_id)
         if not loc:
             return JSONResponse({"ok": False, "error": "location not found"}, status_code=404)
-        available = set(loc["equipment"])
+        available = location_gear(loc)
     rows = await asyncio.to_thread(state_store.get_exercises, movement_pattern, equipment, available)
     return JSONResponse(rows)
 
 
 @router.post("/api/workouts/exercises")
 async def workouts_exercise_create(req: Request) -> JSONResponse:
-    """Save one of the user's own exercises. Body: {name, primary_muscle, equipment, measure?, is_compound?}."""
+    """Save one of the user's own exercises.
+
+    Body: {name, primary_muscle, equipment, measure?, is_compound?, needs?}. needs: one more piece
+    of gear it takes, built-in ("step") or the user's own equipment name.
+    """
     body = await _safe_json(req)
     result = await asyncio.to_thread(
         workout_setup.add_custom_exercise,
@@ -123,6 +127,7 @@ async def workouts_exercise_create(req: Request) -> JSONResponse:
         body.get("equipment"),
         body.get("measure") or "reps",
         body.get("is_compound"),
+        needs=body.get("needs"),
     )
     return _setup_response(result, ok_status=201)
 
@@ -198,6 +203,9 @@ async def workouts_locations_list() -> JSONResponse:
         {
             "locations": locations,
             "equipment_vocabulary": list(EQUIPMENT_TOKENS),
+            "equipment_labels": EQUIPMENT_LABELS,
+            "equipment_aliases": {t: list(names) for t, names in workout_setup.BUILTIN_GEAR_ALIASES.items()},
+            "max_custom_equipment": workout_setup.MAX_CUSTOM_EQUIPMENT,
             "templates": LOCATION_TEMPLATES,
         }
     )
@@ -205,7 +213,7 @@ async def workouts_locations_list() -> JSONResponse:
 
 @router.post("/api/workouts/locations")
 async def workouts_locations_create(req: Request) -> JSONResponse:
-    """Body: {name, template? | equipment?, limits?}."""
+    """Body: {name, template? | equipment?, limits?, custom_equipment?}."""
     body = await _safe_json(req)
     result = await asyncio.to_thread(
         workout_setup.add_location,
@@ -213,13 +221,15 @@ async def workouts_locations_create(req: Request) -> JSONResponse:
         body.get("template") or "commercial_gym",
         body.get("equipment"),
         body.get("limits"),
+        custom_equipment=body.get("custom_equipment"),
     )
     return _setup_response(result, ok_status=201)
 
 
 @router.patch("/api/workouts/locations/{location_id}")
 async def workouts_locations_update(req: Request, location_id: IdPath) -> JSONResponse:
-    """Body: any of {name, equipment, add_equipment, remove_equipment, limits}."""
+    """Body: any of {name, equipment, add_equipment, remove_equipment, limits, custom_equipment,
+    add_custom_equipment, remove_custom_equipment}."""
     body = await _safe_json(req)
     result = await asyncio.to_thread(
         workout_setup.update_location,
@@ -229,6 +239,9 @@ async def workouts_locations_update(req: Request, location_id: IdPath) -> JSONRe
         body.get("add_equipment"),
         body.get("remove_equipment"),
         body.get("limits"),
+        custom_equipment=body.get("custom_equipment"),
+        add_custom_equipment=body.get("add_custom_equipment"),
+        remove_custom_equipment=body.get("remove_custom_equipment"),
     )
     return _setup_response(result)
 
