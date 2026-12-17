@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 import httpx
 
+from orchestrator import media_sleep_timer
 from orchestrator.ha_guard import (
     DEVICE_SETTING_REFUSAL,
     ENTITY_ID_RE,
@@ -840,6 +841,9 @@ class HomeAssistantClient:
             url = f"{self.url}/api/services/{domain}/{service}"
             resp = await self._client().post(url, headers=self._headers, json=service_data, timeout=10)
             resp.raise_for_status()
+            if domain == "media_player":
+                # "stop the music" here ends a pending sleep timer, as in chat.
+                media_sleep_timer.speaker_changed(entity.entity_id, service)
 
             # Build descriptive message
             if cmd.action == "set_color_brightness" and isinstance(cmd.value, dict):
@@ -1009,6 +1013,10 @@ class HomeAssistantClient:
                 msg = f"✓ Set {friendly_name} to {pct}%"
             else:
                 msg = f"✓ {service.replace('_', ' ')} {friendly_name}"
+            if domain == "media_player":
+                # A new play, a stop or off ends the speaker's pending sleep
+                # timer (media_sleep_timer.py); never raises.
+                media_sleep_timer.speaker_changed(entity_id, service)
 
             return ExecutionResult(
                 success=True,

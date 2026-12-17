@@ -211,6 +211,18 @@ def _reset_vacation_mode():
 
 
 @pytest.fixture(autouse=True)
+def _reset_media_sleep_timers():
+    """media_sleep_timer keeps pending timers in a module global that every
+    successful media_player call through the HA client reads: a timer one
+    test sets must never end (or survive into) another test."""
+    from orchestrator import media_sleep_timer
+
+    media_sleep_timer._timers.clear()
+    yield
+    media_sleep_timer._timers.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_ha_registry_network(monkeypatch):
     """The HA guard warms ``ha_registry`` (a WebSocket read of HA's
     registries) before every chat/NLP call. No test reaches a real HA: start

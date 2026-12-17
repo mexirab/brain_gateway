@@ -461,6 +461,7 @@ _JOB_FAMILY_PREFIXES = (
     ("auto_learn_", "auto_learn"),  # auto_learn_<session_key>
     ("interrupt_checkin_", "interrupt"),  # interrupt_checkin_<hhmmss>
     ("ambient_summary_", "ambient"),  # ambient_summary_<...>
+    ("media_sleep_", "media_sleep"),  # media_sleep_<entity_id>
 )
 
 
@@ -2048,6 +2049,34 @@ HA_PLAY_MEDIA_TOTAL = Counter(
 )
 for _r in ("preset", "jess_audio", "unknown", "none_configured", "raw_refused", "missing"):
     HA_PLAY_MEDIA_TOTAL.labels(result=_r)
+
+# Speaker sleep timers (media_sleep_timer.py), by event: scheduled (play_media
+# with minutes, or the sleep_timer service); cancelled (sleep_timer 0: the user
+# asked); superseded (a later play_media / media_stop / turn_off on that
+# speaker ended it); when it fires: stopped, idle (nothing was playing),
+# unavailable (speaker offline / gone), refused (denied or a device setting
+# by now: nothing sent), retry (the stop failed, one more try in 2 min),
+# failed (the retry failed too: the speaker may still be playing);
+# at startup: restored (re-armed), expired (came due > 30 min ago while down).
+MEDIA_SLEEP_TIMER_TOTAL = Counter(
+    "bgw_media_sleep_timer_total",
+    "Speaker sleep timers by event",
+    ["event"],
+)
+for _r in (
+    "scheduled",
+    "cancelled",
+    "superseded",
+    "stopped",
+    "idle",
+    "unavailable",
+    "refused",
+    "retry",
+    "failed",
+    "restored",
+    "expired",
+):
+    MEDIA_SLEEP_TIMER_TOTAL.labels(event=_r)
 
 # Dashboard /home: HA registry reads (rooms + entity categories) over the WS API.
 HA_REGISTRY_FETCH = Counter(

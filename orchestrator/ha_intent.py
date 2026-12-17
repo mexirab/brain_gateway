@@ -26,6 +26,8 @@ text already stripped; the first ``_MAX_CHARS`` only):
   from the controllable listing, with the same cues (no short-message pass;
   single-word entity names never count — Hue scenes are called "Relax",
   "Read", "Concentrate");
+- a speaker sleep timer: "set a sleep timer for 30 minutes", "cancel the
+  sleep timer", "sleep timer off";
 - a bare command: "off", "back on", "stop", "pause", "next", "68 degrees";
 - a near-whole-message yes with no negation ("yes", "ok", "yes please", "go
   ahead", and for this gate only also "yeah do that", "go", "let's do it",
@@ -110,6 +112,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Set, Tuple
 
 from orchestrator.ha_guard import HA_ALLOWED_SERVICES, HA_LISTED_DOMAINS, ha_device_setting, ha_tool_denied
+from orchestrator.media_sleep_timer import SERVICE as SLEEP_TIMER
 from orchestrator.metrics import HA_INTENT_DECISION, HA_UNREQUESTED_BLOCKED
 
 logger = logging.getLogger(__name__)
@@ -283,6 +286,14 @@ _VERB_RES = (
         r"events?)\b)(?:\s+\S+){0,4}?\s+(?:to|at)\s+\d"
     ),
     re.compile(r"\bmake\s+it\s+\d{2}\b"),
+    # A speaker sleep timer (media_sleep_timer.py): "set a sleep timer for 30
+    # minutes", "cancel the sleep timer", "sleep timer off". The "set … timer"
+    # rule above leaves timers out (reminders and focus have their own tools).
+    re.compile(
+        r"\b(?:set|start|add|put|cancel|clear|stop|remove|kill|delete|change|extend|reset|drop|scrap|turn|"
+        r"switch)\b(?:\s+\S+){0,3}?\s+sleep\s+timers?\b"
+    ),
+    re.compile(r"\bsleep\s+timers?\s+(?:off\b|for\s+\d|\d)"),
     re.compile(rf"\b(?:make|turn|change|set)\s+{_OBJ}\s+(?:to\s+)?(?:{_COLORS})\b"),
     re.compile(rf"\bmake\s+{_OBJ}\s+(?:brighter|darker|dimmer|louder|quieter|softer|warmer|cooler)\b"),
     re.compile(r"\b(?:all|everything|both)\s+(?:on|off)\b"),
@@ -832,7 +843,10 @@ def _log_refusal(arguments: Any, label: str, *, reason: str, shadow: bool, first
     client = getattr(shared, "ha_client", None)
     known = isinstance(entity_id, str) and client is not None and client.get_entity(entity_id) is not None
     entity = entity_id if known else "-"
-    svc = service if isinstance(service, str) and service in HA_ALLOWED_SERVICES.get(domain, ()) else "-"
+    known_svc = isinstance(service, str) and (
+        service in HA_ALLOWED_SERVICES.get(domain, ()) or (domain == "media_player" and service == SLEEP_TIMER)
+    )
+    svc = service if known_svc else "-"
     if shadow:
         logger.info(
             "[%s] Would block unrequested home_assistant call (shadow mode, reason=%s): domain=%s entity=%s service=%s",

@@ -179,6 +179,15 @@ REQUESTS = [
     "kitchen lights please",
     "retry the bedroom speaker",
     "Retry the lights",
+    # Speaker sleep timer (media_sleep_timer.py)
+    "set a sleep timer for 30 minutes",
+    "cancel the sleep timer",
+    "stop the sleep timer please",
+    "turn off the sleep timer",
+    "put a sleep timer on the bedroom speaker",
+    "sleep timer off",
+    "sleep timer 20 minutes",
+    "sleep timer for 45 minutes",
 ]
 
 NOT_REQUESTS = [
@@ -241,6 +250,12 @@ NOT_REQUESTS = [
     "retry looking up that song",
     "can you retry finding the TV remote manual online",
     "retry the playlist lookup",
+    "how do I set a sleep timer?",
+    "what's a sleep timer",
+    "does the bedroom pair have a sleep timer",
+    "sleep timers are handy",
+    "sleep timers offer a nice way to wind down",
+    "what happens at the end of the sleep timer",
     "",
     "   ",
 ]
