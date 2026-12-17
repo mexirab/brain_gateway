@@ -68,6 +68,20 @@ EQUIPMENT_LABELS: Dict[str, str] = {
     "bands": "Resistance bands",
 }
 
+# Weights are stored in lb everywhere. A location can show and take its
+# kettlebell weights in kg (limits.kettlebell_unit): converted at the edges.
+LB_PER_KG = 2.20462262
+
+
+def kg_to_lb(kg: float) -> float:
+    return round(kg * LB_PER_KG, 2)
+
+
+def lb_to_kg(lb: float) -> float:
+    """To the nearest 0.5 kg: bells and plates come in whole or half kilos."""
+    return round(lb / LB_PER_KG * 2) / 2
+
+
 # Requires-token prefix for the user's own equipment (free-text names on a
 # location). Matched case-insensitively: "gear:" + casefolded, space-collapsed name.
 CUSTOM_GEAR_PREFIX = "gear:"

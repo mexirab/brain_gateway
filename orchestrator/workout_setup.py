@@ -35,11 +35,13 @@ from orchestrator.exercises_seed import (
     EQUIPMENT_LABELS,
     EQUIPMENT_TOKENS,
     EXERCISE_EQUIPMENT,
+    LB_PER_KG,
     LOCATION_TEMPLATES,
     MEASURES,
     MUSCLES,
     custom_gear_token,
     exercise_requires,
+    kg_to_lb,
 )
 
 logger = logging.getLogger(__name__)
@@ -228,13 +230,18 @@ LIMIT_KEYS = (
     "kettlebell_weights_lbs",
     "kettlebell_adjustable",
     "band_colors",
+    "kettlebell_unit",
 )
 MAX_BANDS = 8
 _MAX_BAND_NAME = 20
 # A band's name: letters in any script, words split by one space or hyphen ("yellow", "extra-heavy").
 _BAND_NAME_RE = re.compile(r"[^\W\d_]+(?:[ -][^\W\d_]+)*")
 _KB_KEYS = ("kettlebell_weights_lbs", "kettlebell_adjustable")
-_ADJUSTABLE_KEYS = frozenset({"lightest_lbs", "heaviest_lbs", "step_lbs"})
+_ADJUSTABLE_KEYS = {
+    "lb": frozenset({"lightest_lbs", "heaviest_lbs", "step_lbs"}),
+    "kg": frozenset({"lightest_kg", "heaviest_kg", "step_kg"}),
+}
+KETTLEBELL_UNITS = ("lb", "kg")
 
 
 def _empty(value: Any) -> bool:
@@ -251,20 +258,34 @@ def _bell_set(value: Any) -> tuple[Optional[List[float]], Optional[str]]:
 
 
 def _adjustable_bell(value: Any) -> tuple[Optional[Dict[str, float]], Optional[List[float]], Optional[str]]:
-    """{lightest_lbs, heaviest_lbs, step_lbs} → (spec, the weights it sets to, error).
+    """{lightest_lbs, heaviest_lbs, step_lbs} or {lightest_kg, heaviest_kg, step_kg} →
+    (spec, the weights it sets to in lb, error).
 
-    Weights run lightest, lightest + step, … and always end at the heaviest,
-    even when the range isn't a whole number of steps.
+    Weights run lightest, lightest + step, … in the spec's own unit and always
+    end at the heaviest, even when the range isn't a whole number of steps;
+    a kg spec's settings are then converted to lb (what the planner reads).
     """
-    if not isinstance(value, dict) or set(value) != _ADJUSTABLE_KEYS:
-        return None, None, "kettlebell_adjustable must be {lightest_lbs, heaviest_lbs, step_lbs}"
-    lo = _num(value["lightest_lbs"], 1, _MAX_LOAD_LBS)
-    hi = _num(value["heaviest_lbs"], 1, _MAX_LOAD_LBS)
-    step = _num(value["step_lbs"], 0.5, _MAX_STEP_LBS)
+    unit = next((u for u, keys in _ADJUSTABLE_KEYS.items() if isinstance(value, dict) and set(value) == keys), None)
+    if unit is None:
+        return (
+            None,
+            None,
+            (
+                "kettlebell_adjustable must be {lightest_lbs, heaviest_lbs, step_lbs} or {lightest_kg, heaviest_kg, step_kg}"
+            ),
+        )
+    f, suffix = (LB_PER_KG, "kg") if unit == "kg" else (1.0, "lbs")
+    lo = _num(value[f"lightest_{suffix}"], 1 / f, _MAX_LOAD_LBS / f)
+    hi = _num(value[f"heaviest_{suffix}"], 1 / f, _MAX_LOAD_LBS / f)
+    step = _num(value[f"step_{suffix}"], 0.5 / f, _MAX_STEP_LBS / f)
     if lo is None or hi is None:
-        return None, None, f"adjustable kettlebell: lightest and heaviest must be 1–{_MAX_LOAD_LBS:.0f} lb"
+        return (
+            None,
+            None,
+            f"adjustable kettlebell: lightest and heaviest must be 1–{_MAX_LOAD_LBS:.0f} lb (or kg equivalent)",
+        )
     if step is None:
-        return None, None, f"adjustable kettlebell: step must be 0.5–{_MAX_STEP_LBS:.0f} lb"
+        return None, None, f"adjustable kettlebell: step must be 0.5–{_MAX_STEP_LBS:.0f} lb (or kg equivalent)"
     if hi < lo:
         return None, None, "adjustable kettlebell: heaviest must be at least the lightest"
     n = int((hi - lo) / step + 1e-9) + 1
@@ -275,6 +296,8 @@ def _adjustable_bell(value: Any) -> tuple[Optional[Dict[str, float]], Optional[L
         if n == _MAX_KETTLEBELLS:
             return None, None, f"adjustable kettlebell: more than {_MAX_KETTLEBELLS} settings, use a bigger step"
         weights.append(round(hi, 2))
+    if unit == "kg":
+        return {"lightest_kg": lo, "heaviest_kg": hi, "step_kg": step}, [kg_to_lb(w) for w in weights], None
     return {"lightest_lbs": lo, "heaviest_lbs": hi, "step_lbs": step}, weights, None
 
 
@@ -336,7 +359,11 @@ def merge_limits(existing: Dict[str, Any], raw: Any) -> tuple[Optional[Dict[str,
         if _empty(value):
             out.pop(key, None)
             continue
-        if key == "band_colors":
+        if key == "kettlebell_unit":
+            if value not in KETTLEBELL_UNITS:
+                return None, "kettlebell_unit must be lb or kg"
+            out[key] = value
+        elif key == "band_colors":
             colors, err = _band_colors(value)
             if err:
                 return None, err
@@ -378,6 +405,8 @@ def merge_limits(existing: Dict[str, Any], raw: Any) -> tuple[Optional[Dict[str,
                 return None, err
             out["kettlebell_adjustable"] = spec
             out["kettlebell_weights_lbs"] = bells
+            if spec and "lightest_kg" in spec:
+                out["kettlebell_unit"] = "kg"  # a range given in kg is shown in kg
     return out, None
 
 
