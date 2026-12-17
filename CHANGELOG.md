@@ -4,6 +4,12 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Workouts: kettlebells in kg (2026-12-17)
+
+Kettlebells are sold in kg (an adjustable bell going 12–32 kg by 2 kg is 11 even settings, but 26.46 / 30.86 … lb). A location can now show and log its kettlebell weights in kg: `limits.kettlebell_unit = "kg"`, and `kettlebell_adjustable` also takes `{lightest_kg, heaviest_kg, step_kg}` (expanded in kg, stored in lb, which sets the unit to kg). Everything is still stored in lb; kettlebell exercises there show targets and notes in kg ("moving up to the 16 kg bell"), the workouts page takes kg (`POST /api/workouts/sets` `weight_kg`), and the chat tool's `log_set` takes `weight_kg`. Settings → Workouts gets an lb / kg switch on the kettlebell that converts what's typed. Limits: the Light Phone workout tool and history still show lb; only kettlebell exercises switch.
+
+---
+
 ## [Unreleased] — Workouts: a step/box, resistance bands, an adjustable kettlebell, and your own equipment (2026-12-16)
 
 ### Why

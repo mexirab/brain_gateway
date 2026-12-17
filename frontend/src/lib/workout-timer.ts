@@ -6,6 +6,7 @@
  * they stay right when the phone screen sleeps or the tab is in the
  * background. The rest timer is kept in localStorage so a reload doesn't lose it.
  */
+import { lbToKg } from './workout-gear';
 import type { WorkoutExerciseGroup, WorkoutSet } from '@/lib/types';
 
 /** Used when a set has no planned rest (an unplanned or pre-rest-timer set). */
@@ -106,7 +107,11 @@ export function describeSet({ exercise, set }: PendingSet): string {
     parts.push(`${set.target_seconds} s`);
   } else if (set.target_reps) {
     parts.push(
-      set.target_weight_lbs ? `${set.target_reps} × ${set.target_weight_lbs} lb` : `${set.target_reps} reps`,
+      set.target_weight_lbs
+        ? exercise.weight_unit === 'kg'
+          ? `${set.target_reps} × ${lbToKg(set.target_weight_lbs)} kg`
+          : `${set.target_reps} × ${set.target_weight_lbs} lb`
+        : `${set.target_reps} reps`,
     );
   }
   return parts.join(' · ');

@@ -9,7 +9,14 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from orchestrator import exercise_library, state_store, workout_setup
-from orchestrator.exercises_seed import EQUIPMENT_LABELS, EQUIPMENT_TOKENS, LOCATION_TEMPLATES, location_gear
+from orchestrator.exercises_seed import (
+    EQUIPMENT_LABELS,
+    EQUIPMENT_TOKENS,
+    LB_PER_KG,
+    LOCATION_TEMPLATES,
+    kg_to_lb,
+    location_gear,
+)
 from orchestrator.workout_manager import (
     MAX_MODIFY_NAMES,
     generate_today,
@@ -253,10 +260,11 @@ async def workouts_locations_delete(location_id: IdPath) -> JSONResponse:
 
 @router.post("/api/workouts/sets")
 async def workouts_log_set(req: Request) -> JSONResponse:
-    """Record a completed set. Body: {exercise, weight_lbs?, reps?, seconds?, rpe?, set_id?, workout_id?}.
+    """Record a completed set. Body: {exercise, weight_lbs? | weight_kg?, reps?, seconds?, rpe?, set_id?, workout_id?}.
 
-    weight_lbs missing, blank or 0 = bodyweight. Needs reps or seconds (timed
-    sets: planks, cardio moves).
+    weight missing, blank or 0 = bodyweight. weight_kg (a location that shows
+    its kettlebells in kg) is stored as lb. Needs reps or seconds (timed sets:
+    planks, cardio moves).
     """
     body = await _safe_json(req)
     raw_name = body.get("exercise")
@@ -270,8 +278,11 @@ async def workouts_log_set(req: Request) -> JSONResponse:
         )
     try:
         weight = opt_number(body.get("weight_lbs"), 0, MAX_WEIGHT_LBS, integer=False)
+        weight_kg = opt_number(body.get("weight_kg"), 0, MAX_WEIGHT_LBS / LB_PER_KG, integer=False)
     except BadNumber:
         return JSONResponse({"error": f"weight_lbs must be between 0 and {MAX_WEIGHT_LBS:g}"}, status_code=400)
+    if weight is None and weight_kg:
+        weight = kg_to_lb(weight_kg)
     try:
         reps_f = opt_number(body.get("reps"), 1, MAX_REPS, integer=True)
     except BadNumber:
