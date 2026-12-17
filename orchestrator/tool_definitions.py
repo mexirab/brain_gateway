@@ -1523,7 +1523,9 @@ STATIC_TOOLS = [
                         "description": (
                             "Gear limits in lb: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (list: "
                             "a set of bells) or kettlebell_adjustable ({lightest_lbs, heaviest_lbs, step_lbs}: one "
-                            "adjustable bell); band_colors: the user's resistance bands, lightest first (e.g. "
+                            "adjustable bell; or {lightest_kg, heaviest_kg, step_kg} for one sold in kg); "
+                            "kettlebell_unit: 'kg' to show and log kettlebell weights in kg; "
+                            "band_colors: the user's resistance bands, lightest first (e.g. "
                             "['yellow', 'red', 'green']). null clears one."
                         ),
                     },
@@ -1572,6 +1574,10 @@ STATIC_TOOLS = [
                     "weight_lbs": {
                         "type": "number",
                         "description": "Weight used for this set, in pounds. Omit for bodyweight (push-ups, planks).",
+                    },
+                    "weight_kg": {
+                        "type": "number",
+                        "description": "Instead of weight_lbs when the user gives kilos (kettlebells logged in kg).",
                     },
                     "reps": {
                         "type": "integer",

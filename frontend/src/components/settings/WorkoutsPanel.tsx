@@ -14,6 +14,9 @@ import {
   builtInGearFor,
   checkAdjustableKettlebell,
   gearNameProblem,
+  kgToLb,
+  lbToKg,
+  type WeightUnit,
   parseBandColors,
 } from '@/lib/workout-gear';
 
@@ -61,6 +64,9 @@ interface LocationDraft {
   dumbbell_max_lbs: string;
   dumbbell_step_lbs: string;
   kettlebell_mode: KettlebellMode;
+  /** The unit the kettlebell numbers below are typed in (stored in lb either way). */
+  kettlebell_unit: WeightUnit;
+  /** Comma list in kettlebell_unit. */
   kettlebell_weights_lbs: string;
   kb_lightest: string;
   kb_heaviest: string;
@@ -71,18 +77,28 @@ interface LocationDraft {
 
 function toDraft(loc: WorkoutLocation): LocationDraft {
   const adj = loc.limits.kettlebell_adjustable;
+  const unit: WeightUnit = loc.limits.kettlebell_unit === 'kg' ? 'kg' : 'lb';
+  const fromLb = (lb: number) => (unit === 'kg' ? lbToKg(lb) : lb);
+  // A range keeps the unit it was given in; one in lb shown in kg is converted.
+  const range =
+    adj && 'lightest_kg' in adj
+      ? [adj.lightest_kg, adj.heaviest_kg, adj.step_kg]
+      : adj
+        ? [fromLb(adj.lightest_lbs), fromLb(adj.heaviest_lbs), unit === 'kg' ? lbToKg(adj.step_lbs) : adj.step_lbs]
+        : null;
   return {
     equipment: [...loc.equipment],
     custom_equipment: [...(loc.custom_equipment ?? [])],
     dumbbell_max_lbs: loc.limits.dumbbell_max_lbs?.toString() ?? '',
     dumbbell_step_lbs: loc.limits.dumbbell_step_lbs?.toString() ?? '',
     kettlebell_mode: adj ? 'adjustable' : 'set',
+    kettlebell_unit: unit,
     // For an adjustable bell this is what it sets to: switching to "a set"
     // starts from those weights instead of an empty box.
-    kettlebell_weights_lbs: (loc.limits.kettlebell_weights_lbs ?? []).join(', '),
-    kb_lightest: String(adj?.lightest_lbs ?? ''),
-    kb_heaviest: String(adj?.heaviest_lbs ?? ''),
-    kb_step: String(adj?.step_lbs ?? ''),
+    kettlebell_weights_lbs: (loc.limits.kettlebell_weights_lbs ?? []).map(fromLb).join(', '),
+    kb_lightest: String(range?.[0] ?? ''),
+    kb_heaviest: String(range?.[1] ?? ''),
+    kb_step: String(range?.[2] ?? ''),
     band_colors: (loc.limits.band_colors ?? []).join(', '),
   };
 }
@@ -90,6 +106,7 @@ function toDraft(loc: WorkoutLocation): LocationDraft {
 function sameDraft(a: LocationDraft, b: LocationDraft): boolean {
   const sameKettlebell =
     a.kettlebell_mode === b.kettlebell_mode &&
+    a.kettlebell_unit === b.kettlebell_unit &&
     (a.kettlebell_mode === 'set'
       ? a.kettlebell_weights_lbs.replace(/\s/g, '') === b.kettlebell_weights_lbs.replace(/\s/g, '')
       : a.kb_lightest === b.kb_lightest && a.kb_heaviest === b.kb_heaviest && a.kb_step === b.kb_step);
@@ -114,10 +131,33 @@ const KB_MODES: Array<{ value: KettlebellMode; label: string }> = [
 ];
 
 const KB_FIELDS = [
-  ['kb_lightest', 'Lightest (lb)', 'e.g. 10'],
-  ['kb_heaviest', 'Heaviest (lb)', 'e.g. 40'],
-  ['kb_step', 'Goes up by (lb)', 'e.g. 5'],
+  ['kb_lightest', 'Lightest', { lb: 'e.g. 10', kg: 'e.g. 12' }],
+  ['kb_heaviest', 'Heaviest', { lb: 'e.g. 40', kg: 'e.g. 32' }],
+  ['kb_step', 'Goes up by', { lb: 'e.g. 5', kg: 'e.g. 2' }],
 ] as const;
+
+const KB_UNITS: WeightUnit[] = ['lb', 'kg'];
+
+/** The typed kettlebell numbers, converted when the unit is switched (so 12 kg doesn't become 12 lb). */
+function convertKettlebellDraft(d: LocationDraft, unit: WeightUnit): Partial<LocationDraft> {
+  if (unit === d.kettlebell_unit) return {};
+  const conv = (raw: string) => {
+    const n = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(n)) return raw;
+    return String(unit === 'kg' ? lbToKg(n) : kgToLb(n));
+  };
+  return {
+    kettlebell_unit: unit,
+    kb_lightest: conv(d.kb_lightest),
+    kb_heaviest: conv(d.kb_heaviest),
+    kb_step: conv(d.kb_step),
+    kettlebell_weights_lbs: d.kettlebell_weights_lbs
+      .split(',')
+      .map((x) => conv(x.trim()))
+      .filter(Boolean)
+      .join(', '),
+  };
+}
 
 /** Why the kettlebell part of a draft can't be saved, or null. An adjustable bell needs all three numbers. */
 function kettlebellProblem(d: LocationDraft): string | null {
@@ -125,7 +165,10 @@ function kettlebellProblem(d: LocationDraft): string | null {
   if ([d.kb_lightest, d.kb_heaviest, d.kb_step].some((v) => v.trim() === '')) {
     return 'Fill in all three numbers, or pick “A set of kettlebells”.';
   }
-  return checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step)).error ?? null;
+  return (
+    checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step), d.kettlebell_unit)
+      .error ?? null
+  );
 }
 
 /** Kettlebell weights: the bells you own, or one adjustable bell's range. */
@@ -140,7 +183,10 @@ function KettlebellFields({
 }) {
   const blank = [d.kb_lightest, d.kb_heaviest, d.kb_step].every((v) => v.trim() === '');
   const problem = kettlebellProblem(d);
-  const check = problem ? null : checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step));
+  const unit = d.kettlebell_unit;
+  const check = problem
+    ? null
+    : checkAdjustableKettlebell(Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step), unit);
   const hintId = `kb-hint-${locationId}`;
 
   // WAI-ARIA radiogroup (as in AppearancePanel): arrows move the choice, Tab enters/leaves once.
@@ -157,6 +203,20 @@ function KettlebellFields({
   return (
     <fieldset className="space-y-2">
       <legend className="text-xs uppercase tracking-wider text-content-muted mb-2">Kettlebell</legend>
+      <div role="radiogroup" aria-label="Kettlebell weights in" className="segmented inline-flex">
+        {KB_UNITS.map((u) => (
+          <button
+            key={u}
+            type="button"
+            role="radio"
+            aria-checked={unit === u}
+            onClick={() => onChange(convertKettlebellDraft(d, u))}
+            className={`segmented-item px-4 ${unit === u ? 'segmented-item-active' : ''}`}
+          >
+            {u}
+          </button>
+        ))}
+      </div>
       <div role="radiogroup" aria-label="Kind of kettlebell" onKeyDown={onKeyDown} className="segmented sm:max-w-md">
         {KB_MODES.map((m) => {
           const selected = d.kettlebell_mode === m.value;
@@ -178,31 +238,33 @@ function KettlebellFields({
       </div>
       {d.kettlebell_mode === 'set' ? (
         <label className="flex flex-col gap-1.5 sm:max-w-xs">
-          <span className="text-xs uppercase tracking-wider text-content-muted">Weights you have (lb)</span>
+          <span className="text-xs uppercase tracking-wider text-content-muted">Weights you have ({unit})</span>
           <input
             type="text"
             inputMode="decimal"
             value={d.kettlebell_weights_lbs}
             onChange={(e) => onChange({ kettlebell_weights_lbs: e.target.value })}
-            placeholder="e.g. 35, 53"
+            placeholder={unit === 'kg' ? 'e.g. 16, 24' : 'e.g. 35, 53'}
             className="input"
           />
         </label>
       ) : (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {KB_FIELDS.map(([field, label, placeholder]) => (
+            {KB_FIELDS.map(([field, label, placeholders]) => (
               <label key={field} className="flex flex-col gap-1.5">
-                <span className="text-xs uppercase tracking-wider text-content-muted">{label}</span>
+                <span className="text-xs uppercase tracking-wider text-content-muted">
+                  {label} ({unit})
+                </span>
                 <input
                   type="number"
                   inputMode="decimal"
-                  min={field === 'kb_step' ? 0.5 : 1}
-                  max={field === 'kb_step' ? 50 : 300}
-                  step={0.5}
+                  min={unit === 'kg' ? 0.25 : field === 'kb_step' ? 0.5 : 1}
+                  max={field === 'kb_step' ? (unit === 'kg' ? 22 : 50) : unit === 'kg' ? 136 : 300}
+                  step={unit === 'kg' ? 0.25 : 0.5}
                   value={d[field]}
                   onChange={(e) => onChange({ [field]: e.target.value })}
-                  placeholder={placeholder}
+                  placeholder={placeholders[unit]}
                   aria-describedby={hintId}
                   className="input"
                 />
@@ -212,7 +274,7 @@ function KettlebellFields({
           <p id={hintId} aria-live="polite" className={`text-xs ${problem && !blank ? 'text-danger' : 'text-content-muted'}`}>
             {blank
               ? 'Its lightest and heaviest setting, and how much each step adds.'
-              : (problem ?? `Jess will use: ${check?.weights?.join(', ')} lb.`)}
+              : (problem ?? `Jess will use: ${check?.weights?.join(', ')} ${unit}.`)}
           </p>
           <p className="text-xs text-content-muted">
             If the jumps aren’t even (8, 12, 20, 25…), pick “A set of kettlebells” and list each setting.
@@ -420,22 +482,26 @@ export default function WorkoutsPanel({ registerDirty }: PanelProps = {}) {
     // The two kettlebell keys replace each other: send one, null the other.
     // (kettlebellProblem has already refused a half-filled adjustable one.)
     if (!d.equipment.includes('kettlebell')) return { kettlebell_weights_lbs: null, kettlebell_adjustable: null };
+    const kg = d.kettlebell_unit === 'kg';
+    // Stored in lb; kettlebell_unit says to show and log this place's kettlebells in kg.
+    const unit = { kettlebell_unit: kg ? ('kg' as const) : null };
     if (d.kettlebell_mode === 'adjustable') {
+      const [lo, hi, step] = [Number(d.kb_lightest), Number(d.kb_heaviest), Number(d.kb_step)];
       return {
+        ...unit,
         kettlebell_weights_lbs: null,
-        kettlebell_adjustable: {
-          lightest_lbs: Number(d.kb_lightest),
-          heaviest_lbs: Number(d.kb_heaviest),
-          step_lbs: Number(d.kb_step),
-        },
+        kettlebell_adjustable: kg
+          ? { lightest_kg: lo, heaviest_kg: hi, step_kg: step }
+          : { lightest_lbs: lo, heaviest_lbs: hi, step_lbs: step },
       };
     }
     const bells = d.kettlebell_weights_lbs
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-      .map(Number);
-    return { kettlebell_weights_lbs: bells.length ? bells : null, kettlebell_adjustable: null };
+      .map(Number)
+      .map((n) => (kg ? kgToLb(n) : n));
+    return { ...unit, kettlebell_weights_lbs: bells.length ? bells : null, kettlebell_adjustable: null };
   }
 
   function saveLocation(loc: WorkoutLocation) {

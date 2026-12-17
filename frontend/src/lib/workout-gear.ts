@@ -33,10 +33,29 @@ export type AdjustableCheck = { weights: number[]; error?: undefined } | { weigh
  * always ending at the heaviest), or why the numbers don't work. Mirrors
  * workout_setup._adjustable_bell, which is what's actually saved.
  */
-export function checkAdjustableKettlebell(lightest: number, heaviest: number, step: number): AdjustableCheck {
+export type WeightUnit = 'lb' | 'kg';
+
+/** Weights are stored in lb; a location can show its kettlebells in kg. Same as exercises_seed. */
+export const LB_PER_KG = 2.20462262;
+export const kgToLb = (kg: number) => Math.round(kg * LB_PER_KG * 100) / 100;
+/** To the nearest 0.5 kg: bells and plates come in whole or half kilos. */
+export const lbToKg = (lb: number) => Math.round((lb / LB_PER_KG) * 2) / 2;
+
+export function checkAdjustableKettlebell(
+  lightest: number,
+  heaviest: number,
+  step: number,
+  unit: WeightUnit = 'lb',
+): AdjustableCheck {
   if (![lightest, heaviest, step].every(Number.isFinite)) return { error: 'Fill in all three numbers.' };
-  if (lightest < 1 || lightest > 300 || heaviest > 300) return { error: 'Weights go from 1 to 300 lb.' };
-  if (step < 0.5 || step > 50) return { error: 'It has to go up by 0.5 to 50 lb.' };
+  // The server's limits are in lb (1–300, steps 0.5–50); check the kg numbers against the same.
+  const f = unit === 'kg' ? LB_PER_KG : 1;
+  if (lightest * f < 1 || lightest * f > 300 || heaviest * f > 300) {
+    return { error: unit === 'kg' ? 'Weights go from 0.5 to 136 kg.' : 'Weights go from 1 to 300 lb.' };
+  }
+  if (step * f < 0.5 || step * f > 50) {
+    return { error: unit === 'kg' ? 'It has to go up by 0.25 to 22 kg.' : 'It has to go up by 0.5 to 50 lb.' };
+  }
   if (heaviest < lightest) return { error: 'The heaviest has to be at least the lightest.' };
   const tooMany = { error: `That’s more than ${MAX_KETTLEBELL_SETTINGS} settings: use a bigger jump.` };
   const n = Math.floor((heaviest - lightest) / step + 1e-9) + 1;

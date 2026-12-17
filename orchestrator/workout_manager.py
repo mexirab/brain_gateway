@@ -42,6 +42,7 @@ from orchestrator.exercises_seed import (
     EQUIPMENT_LABELS,
     FALLBACK_VARIANTS,
     custom_gear_token,
+    lb_to_kg,
     location_gear,
 )
 from orchestrator.metrics import WORKOUT_GENERATED, WORKOUT_PROGRESSION
@@ -663,6 +664,17 @@ def _fmt_lb(weight: float) -> str:
     return f"{weight:g} lb"
 
 
+def kettlebell_in_kg(exercise: Optional[Dict[str, Any]], limits: Optional[Dict[str, Any]]) -> bool:
+    """A kettlebell exercise at a place that shows its kettlebell weights in kg."""
+    return bool(
+        exercise and exercise.get("equipment") == "kettlebell" and (limits or {}).get("kettlebell_unit") == "kg"
+    )
+
+
+def _fmt_load(exercise: Dict[str, Any], weight: float, limits: Dict[str, Any]) -> str:
+    return f"{lb_to_kg(weight):g} kg" if kettlebell_in_kg(exercise, limits) else _fmt_lb(weight)
+
+
 def _epley_convert(weight: float, from_reps: int, to_reps: int) -> float:
     """Same estimated 1RM, different rep count (Epley)."""
     return weight * (1 + from_reps / 30) / (1 + to_reps / 30)
@@ -861,7 +873,7 @@ def _plan_target(
             if streak >= _STALL_DELOAD_AFTER and w:
                 progression = "stall_deload"
                 weight = _round5(w * _STALL_DELOAD_FACTOR)
-                note = f"stalled at {_fmt_lb(w)} twice — dropping ~10% to build back up"
+                note = f"stalled at {_fmt_load(exercise, w, limits)} twice — dropping ~10% to build back up"
             else:
                 progression = "hold"
                 weight = w
@@ -890,7 +902,7 @@ def _plan_target(
             heavier = [b for b in bells if b > w + 0.01]
             if heavier and prev_reps >= scheme_reps + _KB_REPS_BEFORE_NEXT_BELL:
                 weight, progression = heavier[0], "up"
-                note = f"moving up to the {_fmt_lb(heavier[0])} bell"
+                note = f"moving up to the {_fmt_load(exercise, heavier[0], limits)} bell"
             else:
                 weight, progression = w, "reps"
                 reps = min(_CAPPED_REP_MAX, max(scheme_reps, prev_reps) + 1)
@@ -982,6 +994,7 @@ def _add_exercise_sets(
         "muscle_groups": muscle_groups,
         "equipment": ex.get("equipment"),
         "band": "bands" in (ex.get("requires") or []),
+        "weight_unit": "kg" if kettlebell_in_kg(ex, limits) else "lb",
         "is_compound": bool(ex.get("is_compound", True)),
         "measure": "seconds" if is_timed(ex) else "reps",
         "rest_seconds": rest,
@@ -1288,16 +1301,17 @@ def get_status() -> Dict[str, Any]:
         "ended_at": workout.get("ended_at"),
         "total_sets": len(sets),
         "completed_sets": completed,
-        "exercises": _group_sets_by_exercise(sets),
+        "exercises": _group_sets_by_exercise(sets, (location or {}).get("limits") or {}),
     }
 
 
-def _set_amount(reps: Any, seconds: Any, weight: Any) -> Optional[str]:
-    """ "8 @ 135 lb", "12 reps", "45 s" — None when there's nothing to say."""
+def _set_amount(reps: Any, seconds: Any, weight: Any, kg: bool = False) -> Optional[str]:
+    """ "8 @ 135 lb" (or "8 @ 16 kg"), "12 reps", "45 s" — None when there's nothing to say."""
+    load = (f"{lb_to_kg(weight):g} kg" if kg else f"{weight:g} lb") if weight else ""
     if seconds:
-        return f"{seconds} s" + (f" @ {weight:g} lb" if weight else "")
+        return f"{seconds} s" + (f" @ {load}" if load else "")
     if reps:
-        return f"{reps} @ {weight:g} lb" if weight else f"{reps} reps"
+        return f"{reps} @ {load}" if load else f"{reps} reps"
     return None
 
 
@@ -1338,13 +1352,16 @@ def compact_status(status: Dict[str, Any]) -> Dict[str, Any]:
             if ex.get(key):
                 entry[key] = ex[key]
         sets = []
+        kg = ex.get("weight_unit") == "kg"
+        if kg:
+            entry["log_in_kg"] = True
         for st in ex.get("sets") or []:
             row: Dict[str, Any] = {"n": st.get("set_number")}
-            target = _set_amount(st.get("target_reps"), st.get("target_seconds"), st.get("target_weight_lbs"))
+            target = _set_amount(st.get("target_reps"), st.get("target_seconds"), st.get("target_weight_lbs"), kg)
             if target:
                 row["target"] = target
             if st.get("completed"):
-                row["done"] = _set_amount(st.get("reps"), st.get("seconds"), st.get("weight_lbs")) or "done"
+                row["done"] = _set_amount(st.get("reps"), st.get("seconds"), st.get("weight_lbs"), kg) or "done"
             sets.append(row)
         entry["sets"] = sets
         exercises.append(entry)
@@ -1366,7 +1383,9 @@ def exercise_measure(sets: List[Dict[str, Any]], catalog: Optional[Dict[str, Any
     return (catalog or {}).get("measure") or "reps"
 
 
-def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _group_sets_by_exercise(
+    sets: List[Dict[str, Any]], limits: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, Any]]:
     """Group a flat list of sets into one entry per exercise, in plan order.
 
     Each entry also says how to log it: equipment (None when the name isn't
@@ -1400,6 +1419,8 @@ def _group_sets_by_exercise(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         measure = exercise_measure(ex_sets, ex)
         entry["equipment"] = ex["equipment"] if ex else None
         entry["band"] = bool(ex and "bands" in (ex.get("requires") or []))
+        # Weights stay in lb in the data; "kg" tells clients to show and take kg.
+        entry["weight_unit"] = "kg" if kettlebell_in_kg(ex, limits) else "lb"
         entry["measure"] = measure
         entry["is_custom"] = bool(ex and ex.get("is_custom"))
         entry["rest_seconds"] = next((s["rest_seconds"] for s in ex_sets if s.get("rest_seconds")), None)

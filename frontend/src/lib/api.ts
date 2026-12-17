@@ -319,7 +319,9 @@ export const api = {
   logSet: (body: {
     exercise: string;
     /** null = bodyweight (no added load). */
-    weight_lbs: number | null;
+    weight_lbs?: number | null;
+    /** Instead of weight_lbs for an exercise shown in kg; stored as lb. */
+    weight_kg?: number | null;
     reps: number | null;
     /** Timed sets only. */
     seconds?: number | null;

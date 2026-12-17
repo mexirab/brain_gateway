@@ -17,6 +17,7 @@ from orchestrator import calculator, shared
 from orchestrator.brain_dump_manager import process_brain_dump
 from orchestrator.calendar_sources import get_calendar
 from orchestrator.data_manager import get_medications, handle_get_data, handle_update_data
+from orchestrator.exercises_seed import kg_to_lb, lb_to_kg
 from orchestrator.focus_manager import tool_focus_sprint, tool_focus_status, tool_start_focus, tool_stop_focus
 from orchestrator.google_gmail import EmailMessage, get_gmail_client, is_valid_message_id
 from orchestrator.ha_guard import (
@@ -2864,7 +2865,9 @@ async def _reg_generate_workout(arguments: dict) -> str:
             amount = f"{len(sets)}x{first['target_seconds']} s"
         else:
             amount = f"{len(sets)}x{first.get('target_reps')}"
-        if target_w:
+        if target_w and ex.get("weight_unit") == "kg":
+            weight_txt = f" @ {lb_to_kg(target_w):g} kg"
+        elif target_w:
             weight_txt = f" @ {target_w:g} lb"
         elif ex.get("band"):
             weight_txt = " (resistance band)"
@@ -3053,10 +3056,13 @@ async def _reg_log_set(arguments: dict) -> str:
         return (f if ok else None), ok
 
     weight, ok_w = _opt("weight_lbs", 0, 2000, False)
+    weight_kg, ok_kg = _opt("weight_kg", 0, 900, False)
+    if weight is None and weight_kg:
+        weight = kg_to_lb(weight_kg)
     reps_f, ok_r = _opt("reps", 1, 1000, True)
     seconds_f, ok_s = _opt("seconds", 1, 3600, True)
-    if not ok_w:
-        return "weight_lbs must be between 0 and 2000 (omit it for bodyweight)."
+    if not ok_w or not ok_kg:
+        return "weight_lbs must be between 0 and 2000 (or weight_kg 0–900; omit both for bodyweight)."
     if not ok_r:
         return "reps must be a whole number from 1 to 1000."
     if not ok_s:
@@ -3078,7 +3084,8 @@ async def _reg_log_set(arguments: dict) -> str:
             # Saved without a weight, a loaded set reads as a miss and can trigger a weight cut.
             return (
                 f"weight_lbs is required for {exercise} ({known.get('equipment')}). "
-                "Use the weight from their last set if they said 'same weight', otherwise ask."
+                "Use the weight from their last set if they said 'same weight', otherwise ask "
+                "(weight_kg if they gave kilos)."
             )
     rpe_raw = arguments.get("rpe")
     rpe: float | None = None
@@ -3093,7 +3100,7 @@ async def _reg_log_set(arguments: dict) -> str:
     result = await asyncio.to_thread(log_set, exercise, weight or None, reps, rpe, seconds=seconds)
     if not result.get("ok"):
         return f"Set not logged: {result.get('error')}."
-    parts = [f"{weight:g} lb" if weight else "bodyweight"]
+    parts = [(f"{weight_kg:g} kg" if weight_kg else f"{weight:g} lb") if weight else "bodyweight"]
     if reps is not None:
         parts.append(f"× {reps}")
     if seconds is not None:

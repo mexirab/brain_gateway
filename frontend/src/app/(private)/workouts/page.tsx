@@ -7,7 +7,7 @@ import { Button, Card, Skeleton } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { ExerciseInfoModal } from '@/components/workouts/ExerciseInfoModal';
 import { CustomExerciseForm } from '@/components/workouts/CustomExerciseForm';
-import { EQUIPMENT_LABELS, ownGearNames } from '@/lib/workout-gear';
+import { EQUIPMENT_LABELS, lbToKg, ownGearNames } from '@/lib/workout-gear';
 import { HoldTimerButton } from '@/components/workouts/HoldTimerButton';
 import { RestTimer } from '@/components/workouts/RestTimer';
 import {
@@ -136,11 +136,10 @@ export default function WorkoutsPage() {
         const next: SetInputs = {};
         for (const ex of t.exercises) {
           for (const s of ex.sets) {
+            const lbs = s.weight_lbs ?? s.target_weight_lbs;
             next[s.id] = {
-              weight:
-                s.weight_lbs?.toString() ??
-                s.target_weight_lbs?.toString() ??
-                '',
+              // Shown (and typed) in kg for a kettlebell at a place set to kg.
+              weight: lbs == null ? '' : ex.weight_unit === 'kg' ? String(lbToKg(lbs)) : String(lbs),
               reps:
                 s.reps?.toString() ?? s.target_reps?.toString() ?? '',
               seconds:
@@ -229,22 +228,23 @@ export default function WorkoutsPage() {
     // Bodyweight and timed moves have no weight to enter (a value is still
     // taken as added load, e.g. a weighted dip). Everything else needs one.
     const weightOptional = timed || ex.equipment === 'bodyweight';
+    const unit = ex.weight_unit === 'kg' ? 'kg' : 'lb';
     let weight: number | null = null;
     if (vals.weight.trim() !== '') {
       weight = parseFloat(vals.weight);
       if (isNaN(weight) || weight < 0) {
-        setError('Enter a valid weight in lb');
+        setError(`Enter a valid weight in ${unit}`);
         return;
       }
       if (weight === 0) {
         if (!weightOptional) {
-          setError('Enter the weight in lb');
+          setError(`Enter the weight in ${unit}`);
           return;
         }
         weight = null;
       }
     } else if (!weightOptional) {
-      setError('Enter the weight in lb');
+      setError(`Enter the weight in ${unit}`);
       return;
     }
     let reps: number | null = null;
@@ -272,7 +272,7 @@ export default function WorkoutsPage() {
     try {
       await api.logSet({
         exercise: ex.name,
-        weight_lbs: weight,
+        ...(unit === 'kg' ? { weight_kg: weight } : { weight_lbs: weight }),
         reps,
         seconds,
         set_id: s.id,
@@ -587,8 +587,8 @@ export default function WorkoutsPage() {
                         <input
                           type="number"
                           inputMode="decimal"
-                          placeholder={timed ? '+lb' : 'lb'}
-                          aria-label={`Set ${s.set_number} weight in lb`}
+                          placeholder={`${timed ? '+' : ''}${ex.weight_unit === 'kg' ? 'kg' : 'lb'}`}
+                          aria-label={`Set ${s.set_number} weight in ${ex.weight_unit === 'kg' ? 'kg' : 'lb'}`}
                           value={vals.weight}
                           onChange={(e) =>
                             updateInput(s.id, 'weight', e.target.value)
@@ -642,7 +642,9 @@ export default function WorkoutsPage() {
                             <span className="text-[10px] text-content-muted">
                               target {s.target_reps}
                               {s.target_weight_lbs
-                                ? ` @ ${s.target_weight_lbs}`
+                                ? ex.weight_unit === 'kg'
+                                  ? ` @ ${lbToKg(s.target_weight_lbs)} kg`
+                                  : ` @ ${s.target_weight_lbs}`
                                 : ''}
                             </span>
                           )}

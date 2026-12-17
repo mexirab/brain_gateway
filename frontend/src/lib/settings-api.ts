@@ -313,6 +313,7 @@ export interface WorkoutLocationPatch {
     /** The two kettlebell keys replace each other: send one, null the other. */
     kettlebell_weights_lbs?: number[] | null;
     kettlebell_adjustable?: AdjustableKettlebell | null;
+    kettlebell_unit?: 'kg' | null;
     band_colors?: string[] | null;
   };
 }

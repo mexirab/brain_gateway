@@ -375,6 +375,8 @@ export interface WorkoutExerciseGroup {
   equipment: string | null;
   /** A resistance-band move (bodyweight for logging: no lb). */
   band?: boolean;
+  /** 'kg': show this exercise's weights in kg and log it with weight_kg (data stays in lb). */
+  weight_unit?: 'lb' | 'kg';
   measure: ExerciseMeasure;
   /** Planned rest between sets, seconds; null for an unplanned exercise. */
   rest_seconds: number | null;
@@ -481,11 +483,10 @@ export interface CreateExerciseResult {
 }
 
 // ---------- Workout program builder ----------
-export interface AdjustableKettlebell {
-  lightest_lbs: number;
-  heaviest_lbs: number;
-  step_lbs: number;
-}
+/** One adjustable bell, in lb or (sold in kg) in kg. */
+export type AdjustableKettlebell =
+  | { lightest_lbs: number; heaviest_lbs: number; step_lbs: number }
+  | { lightest_kg: number; heaviest_kg: number; step_kg: number };
 
 export interface WorkoutLocationLimits {
   dumbbell_max_lbs?: number;
@@ -494,6 +495,8 @@ export interface WorkoutLocationLimits {
   kettlebell_weights_lbs?: number[];
   /** Present when the kettlebell is one adjustable bell. */
   kettlebell_adjustable?: AdjustableKettlebell;
+  /** 'kg': kettlebell weights are shown and logged in kg here (stored in lb). */
+  kettlebell_unit?: 'lb' | 'kg';
   /** Resistance bands, lightest first (e.g. yellow, red, green): named in "go up a band" notes. */
   band_colors?: string[];
 }
