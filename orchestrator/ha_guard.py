@@ -19,7 +19,10 @@ One policy, enforced in one place:
   orchestrator's own audio/stream URLs (other data keys dropped). Any other
   ``media-source://`` id or URL is refused before HA: the model has no way to
   find a real one, so it would be made up. ``media_player.join`` only groups
-  listed, non-denied media players.
+  listed, non-denied media players. A sleep timer's ``minutes`` is taken out
+  by the chat tool before this guard (``media_sleep_timer.split_minutes``);
+  on any other path play_media drops it with the other unknown keys, and the
+  tool's own ``sleep_timer`` service is never in ``HA_ALLOWED_SERVICES``.
 
 Internal callers (reminder announcements, focus audio, routines) go through
 ``HomeAssistantClient.call_service`` directly and are not subject to this —

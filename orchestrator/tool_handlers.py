@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
-from orchestrator import calculator, shared
+from orchestrator import calculator, media_sleep_timer, shared
 from orchestrator.brain_dump_manager import process_brain_dump
 from orchestrator.calendar_sources import get_calendar
 from orchestrator.data_manager import get_medications, handle_get_data, handle_update_data
@@ -164,7 +164,16 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
     # refused from chat; keep the registry cache the guard reads warm (never
     # stalls the turn when a cache exists).
     await ensure_ha_registry_fresh(ha_client.url, ha_client.token)
-    refusal, data = check_ha_call(entity_id, service, data)
+    # Sleep timer (media_sleep_timer.py): `minutes` comes out of data before
+    # the guard and never reaches HA. `sleep_timer` is ours, not an HA
+    # service: the speaker is held to the guard's media_stop policy instead,
+    # and nothing is sent now.
+    data, minutes, refusal = media_sleep_timer.split_minutes(entity_id, service, data)
+    if refusal:
+        return refusal  # bad minutes: not a guard refusal, nothing to count
+    timer_only = service == media_sleep_timer.SERVICE and isinstance(entity_id, str)
+    timer_only = timer_only and entity_id.startswith("media_player.")
+    refusal, data = check_ha_call(entity_id, "media_stop" if timer_only else service, data)
     if refusal:
         HA_CALL_REFUSED.labels(path="tool").inc()
         well_formed = isinstance(entity_id, str) and re.fullmatch(r"[a-z_]+\.[a-z0-9_]{1,128}", entity_id)
@@ -214,6 +223,9 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
                 "if it's ambiguous, ask the user."
             )
 
+    if timer_only:
+        return _sleep_timer_service(entity_id, minutes)
+
     # HA answers 200 to a call on an unavailable entity and does nothing, so
     # the model would report it done. Unknowable (None) → call as before.
     state = await ha_client.dead_target(entity_id, "tool")
@@ -225,16 +237,49 @@ async def tool_home_assistant(entity_id: str, service: str, data: Dict[str, Any]
         f"[HA] Calling {service} on {entity_id} with data keys: {sorted(data or {})}",
         extra={"component": "ha", "entity_id": entity_id},
     )
+    had_timer = media_sleep_timer.pending(entity_id) is not None
     result = await ha_client.call_service(entity_id, service, data or {})
 
     if result.success:
         logger.info(f"[HA] Success: {result.message}")
+        if minutes:
+            return f"{result.message}. {_start_sleep_timer(entity_id, minutes, had_timer)}"
+        # call_service ended the speaker's timer (play / stop / off): say so.
+        if had_timer and media_sleep_timer.pending(entity_id) is None:
+            return f"{result.message}. {media_sleep_timer.ended_note(service)}"
         return result.message
     logger.warning("[HA] %s.%s failed: %s", domain, service, result.reason)
     hint = _MEDIA_500_HINTS.get(service) if domain == "media_player" else None
     if hint and (result.details or {}).get("status") == 500:
         return hint.format(name=_entity_label(entity_id))
     return result.message if result.message.startswith("Failed:") else f"Failed: {result.message}"
+
+
+def _start_sleep_timer(entity_id: str, minutes: int, had_timer: bool) -> str:
+    """After a successful play_media with minutes: the timer, as a sentence to
+    append to the play reply (``had_timer``: the play itself ended an earlier
+    one, which this replaces). A scheduler error is reported, never raised:
+    the sound is already playing."""
+    try:
+        timer, replaced = media_sleep_timer.set_timer(entity_id, minutes)
+    except Exception as e:
+        logger.error("[MEDIA_TIMER] Couldn't set the timer on %s (%s)", entity_id, type(e).__name__)
+        return "But the sleep timer couldn't be set: it plays until stopped. Tell the user."
+    return media_sleep_timer.set_reply(timer, replaced or had_timer)
+
+
+def _sleep_timer_service(entity_id: str, minutes: Optional[int]) -> str:
+    """The ``sleep_timer`` service: set / replace (minutes > 0) or cancel (0)
+    the speaker's timer. Nothing is sent to HA."""
+    label = _entity_label(entity_id)
+    if not minutes:
+        return media_sleep_timer.cancel_reply(label, media_sleep_timer.cancel(entity_id, reason="cancelled"))
+    try:
+        timer, replaced = media_sleep_timer.set_timer(entity_id, minutes)
+    except Exception as e:
+        logger.error("[MEDIA_TIMER] Couldn't set the timer on %s (%s)", entity_id, type(e).__name__)
+        return "Failed: the sleep timer couldn't be set. Nothing was changed."
+    return f"{label}: " + media_sleep_timer.set_reply(timer, replaced)
 
 
 # HA's 500 body is a bare "500 Internal Server Error", which told the model

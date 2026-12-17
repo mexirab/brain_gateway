@@ -150,7 +150,9 @@ Requires the wizard's Home Assistant integration.
 | "Turn off the bedroom lights" | Controls any HA device |
 | "Set the office fan to 50%" | Brightness, temperature, scenes |
 | "Movie time please" / "Turn on movie time" | Triggers a scene if you have one named "movie" or similar (a bare "Movie time" gets a "want me to…?" first) |
-| "Play rain sounds in the bedroom" | Plays one of your media presets on that speaker. Jess plays only presets you saved in Dashboard → Settings → Media Presets (a radio station, a file in Home Assistant's media folder, or a stream link). Nothing fits, or none saved yet? She says so instead of guessing |
+| "Play rain sounds in the bedroom" | Plays one of your media presets on that speaker. Jess plays only presets you saved in Dashboard → Settings → Media Presets (a radio station, a file in Home Assistant's media folder, or a stream link). Nothing fits, or none saved yet? She says so instead of guessing. It plays until stopped |
+| "Play rain in the bedroom for an hour" | Same, and the speaker stops on its own after that long (up to 8 hours), like Google's sleep sounds. Survives a restart |
+| "Set a sleep timer for 30 minutes" / "Cancel the sleep timer" | Stops whatever that speaker is playing after that long (music from your phone too), or keeps it playing. Playing something else, or "stop", also ends the timer |
 
 The assistant infers entity IDs from natural language; it doesn't need exact HA syntax.
 

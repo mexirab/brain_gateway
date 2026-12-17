@@ -1091,6 +1091,12 @@ async def _startup_logic():
     # a reboot at 8:55 ate the 9:00 meds reminder with zero signal).
     reminder_counts = reschedule_pending_reminders_on_startup()
 
+    # Re-arm speaker sleep timers ("play rain for an hour") saved before the
+    # restart; one that came due while down fires now if ≤ 30 min late.
+    from orchestrator import media_sleep_timer
+
+    media_sleep_timer.restore()
+
     # Prime the open-task gauge from the DB. It's otherwise only written on a
     # task mutation, so after a restart bgw_tasks_open would read 0 (or a stale
     # value) until the next add/complete — this makes it correct immediately.

@@ -4,6 +4,33 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Sleep timer for speakers: "play rain in the bedroom for an hour" (2026-12-16)
+
+### Why
+The owner is moving off Google's built-in sleep sounds, which stop after a chosen time. Media presets (#263) play until stopped, so a sleep sound ran all night.
+
+### Added
+- **`orchestrator/media_sleep_timer.py`**: one timer per speaker. `play_media` takes `data.minutes` (1–480) next to `preset` and stops that speaker after that long. The home_assistant tool's own `sleep_timer` service (`{"minutes": N}`, `0` cancels) sets one on whatever is already playing, phone casts included, and sends nothing to Home Assistant. `minutes` never reaches HA: the tool takes it out before `ha_guard`, and every other path drops it.
+- A later `play_media`, `media_stop` or `turn_off` on that speaker (chat, dashboard, fast path, focus audio, routines, Light) ends the timer, and the chat reply says so. Pause and volume keep it.
+- When the timer fires, it checks the speaker against the guard again, then reads its live state. It stops a playing, paused or buffering speaker, skips an idle or offline one, and retries a failed stop once 2 minutes later. Vacation mode and sleep mode never hold it back.
+- Timers survive restarts (`app_state` key `media_sleep_timers`). At startup they are re-armed, and one that came due while the orchestrator was down still fires if it is no more than 30 minutes late.
+- `ha_intent`: "set / cancel / stop … sleep timer" and "sleep timer off / 20 minutes" count as asking.
+- Metric `bgw_media_sleep_timer_total{event}` (scheduled, cancelled, superseded, stopped, idle, unavailable, refused, retry, failed, restored, expired). New Grafana panel: Tools row 2 → "Sleep timers (/1h)". Scheduler job family `media_sleep`. Logs carry entity ids and minutes, never preset names.
+
+### Changed
+- The home_assistant schema's media_player line documents `minutes` and `sleep_timer`. The text is static, so the prompt-cache prefix changes once, on deploy.
+
+### Known limits
+- One timer per entity, not per group member: a stop on one speaker of a group doesn't end the group's timer.
+- The model can't read how long is left.
+- Jess's own announcements don't end a timer.
+- A timer that fires while Jess is speaking on that speaker cuts the announcement short (an 8-hour timer set at 23:00 and the 07:00 briefing). A reminder's phone push still goes out.
+
+Runbooks: `monitoring/README.md` → Sleep timers; `.claude/agents/prod-support.md` → "Home Assistant commands fail" step 7.
+
+### Upgrade
+Nothing to do: it ships with the orchestrator deploy.
+
 ## [Unreleased] — ComfyUI on Helios: owner's own editor access, RAM-folder cleanup + alert, dead Saturn tile gone (2026-12-16)
 
 ### Why

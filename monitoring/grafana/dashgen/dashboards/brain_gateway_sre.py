@@ -908,6 +908,22 @@ def build() -> dict:
             "preset rule; a burst can be injected content trying to make a speaker fetch a URL. missing = no "
             "preset and no media id (tool-call arguments dropped). Refusals go back as text, never Tool Errors.",
         ),
+        timeseries(
+            "Sleep timers (/1h)",
+            [("sum by (event) (increase(bgw_media_sleep_timer_total[1h])) > 0", "{{event}}")],
+            unit="none",
+            stack=True,
+            span_nulls=False,
+            description="Speaker sleep timers (media_sleep_timer.py): 'play rain for an hour' or the sleep_timer "
+            "service. scheduled = set; cancelled = the user cancelled it; superseded = a later play / stop / off on "
+            "that speaker ended it. When it fires: stopped; idle = nothing was playing (an announcement may have "
+            "replaced the sound); unavailable = speaker offline or unknown to HA; refused = denied or a device "
+            "setting by now, nothing sent; retry = the stop failed or HA said unknown, one more look in 2 min; "
+            "failed = the retry "
+            "failed too: the speaker may still be playing (Loki |= \"may still be playing\": state=None + "
+            "ConnectError = HA down, state=playing + HA returned 500 = the speaker refused). "
+            "At startup: restored = re-armed; expired = came due over 30 min before the restart, dropped.",
+        ),
     ]
     row, y = grid_row(tools_row_2, y, heights=[8] * len(tools_row_2))
     panels.extend(row)
