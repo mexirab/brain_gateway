@@ -3,6 +3,17 @@ Workout program builder setup — workout locations (what gear each place has),
 the weekly training program, and the user's own exercises (a machine or a
 variation the built-in list doesn't have).
 
+A location's gear is the built-in equipment list (EQUIPMENT_TOKENS, which the
+planner understands) plus the user's own equipment: free-text names for gear
+the list doesn't have ("Resistance bands"). Own equipment only gates the
+user's own exercises (`needs`); the planner never plans around it. A name that
+is a built-in piece ("plyo box" = Step / box) is refused with a pointer to the
+built-in one, so the planner isn't left blind to gear the user has.
+
+An adjustable kettlebell is stored as `limits.kettlebell_adjustable`
+{lightest_lbs, heaviest_lbs, step_lbs} plus the weights it expands to in
+`kettlebell_weights_lbs`, which is all the planner reads.
+
 One validation layer shared by the dashboard routes (`routes_workout.py`) and
 the `workout_setup` chat tool, so both paths enforce the same rules. Every
 function returns `{"ok": True, ...}` or `{"ok": False, "error": ...}` and
@@ -12,6 +23,7 @@ never raises for bad input.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import sqlite3
 import unicodedata
@@ -19,11 +31,14 @@ from typing import Any, Dict, List, Optional
 
 from orchestrator import state_store
 from orchestrator.exercises_seed import (
+    CUSTOM_GEAR_PREFIX,
+    EQUIPMENT_LABELS,
     EQUIPMENT_TOKENS,
     EXERCISE_EQUIPMENT,
     LOCATION_TEMPLATES,
     MEASURES,
     MUSCLES,
+    custom_gear_token,
     exercise_requires,
 )
 
@@ -36,7 +51,10 @@ MAX_LOCATIONS = 20
 DEFAULT_DELOAD_WEEKS = 6
 MIN_DELOAD_WEEKS, MAX_DELOAD_WEEKS = 3, 12  # 0 = no scheduled deload weeks
 _MAX_NAME_LEN = 60
-_MAX_KETTLEBELLS = 12
+# Bells in a set, or settings of one adjustable kettlebell (5–50 lb by 2.5 = 19).
+_MAX_KETTLEBELLS = 20
+MAX_CUSTOM_EQUIPMENT = 20  # own equipment names per location
+_MAX_LIST_INPUT = 100  # list length looked at before refusing outright
 _MAX_LOAD_LBS = 300.0
 _MAX_STEP_LBS = 50.0
 MAX_CUSTOM_EXERCISES = 200
@@ -125,48 +143,241 @@ def clean_equipment(raw: Any) -> tuple[Optional[List[str]], List[str]]:
     return [t for t in EQUIPMENT_TOKENS if t in wanted], unknown
 
 
+def _norm_gear(text: str) -> str:
+    """Lowercase words, singular-ish ("Dumbbells", "plyo boxes", "benches"), for the built-in check."""
+    key = re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+    if re.search(r"(?:x|ch|sh)es$", key):
+        return key[:-2]
+    return key[:-1] if key.endswith("s") and not key.endswith("ss") else key
+
+
+# Other names people use for built-in gear. Typing one as own equipment gets
+# "turn on X instead": own equipment is invisible to the planner. The
+# dashboard gets this list (GET /api/workouts/locations) to warn before Save.
+BUILTIN_GEAR_ALIASES: Dict[str, tuple[str, ...]] = {
+    "step": ("box", "plyo box", "step platform", "aerobic step", "step up box", "step up platform", "stepper"),
+    "pull_up_bar": ("pullup bar", "chin up bar", "chinup bar"),
+    "kettlebell": ("adjustable kettlebell", "kb"),
+    "dumbbells": ("adjustable dumbbell",),
+    "cable": ("cable machine", "cables"),
+    "squat_rack": ("power rack", "rack", "squat stand"),
+    "ab_wheel": ("ab roller",),
+    "bench": ("weight bench", "flat bench", "adjustable bench"),
+    "bands": ("band", "resistance band", "theraband", "thera band", "exercise band", "loop band", "mini band"),
+}
+_BUILTIN_GEAR_INDEX: Dict[str, str] = {
+    _norm_gear(name): token
+    for token in EQUIPMENT_TOKENS
+    for name in (token.replace("_", " "), EQUIPMENT_LABELS[token], *BUILTIN_GEAR_ALIASES.get(token, ()))
+}
+
+
+def builtin_gear_for(name: str) -> Optional[str]:
+    """The built-in equipment token a name means ("Plyo box" → "step"), or None."""
+    return _BUILTIN_GEAR_INDEX.get(_norm_gear(name))
+
+
+def clean_custom_equipment(raw: Any, stored: Optional[List[str]] = None) -> tuple[Optional[List[str]], Optional[str]]:
+    """Validate a list of own equipment names. Returns (names, None) or (None, error).
+
+    Same character rules as an exercise name (the names are echoed into tool
+    results). Duplicates (any case) collapse to the first spelling. A name the
+    location already has (`stored`) skips the built-in check, so a later alias
+    or token can't make every save of that location fail.
+    """
+    keep = {custom_gear_token(n) for n in stored or [] if isinstance(n, str)}
+    if not isinstance(raw, list) or len(raw) > _MAX_LIST_INPUT:
+        return None, "own equipment must be a list of names"
+    out: List[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        name = valid_exercise_name(item)
+        if not name:
+            return None, f"own equipment names: {EXERCISE_NAME_RULE}"
+        key = custom_gear_token(name)
+        builtin = None if key in keep else builtin_gear_for(name)
+        if builtin:
+            how = (
+                " and set it as an adjustable kettlebell"
+                if builtin == "kettlebell" and "adjust" in name.lower()
+                else ""
+            )
+            label = EQUIPMENT_LABELS[builtin]
+            return None, f"'{name}' is already in the equipment list: turn on {label} ('{builtin}'){how} instead"
+        if key not in seen:
+            seen.add(key)
+            out.append(name)
+    if len(out) > MAX_CUSTOM_EQUIPMENT:
+        return None, f"at most {MAX_CUSTOM_EQUIPMENT} pieces of own equipment per location"
+    return out, None
+
+
 def _num(value: Any, lo: float, hi: float) -> Optional[float]:
     if isinstance(value, bool):
         return None
     try:
         f = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a 400-digit JSON integer
         return None
-    return f if lo <= f <= hi else None
+    return f if math.isfinite(f) and lo <= f <= hi else None
+
+
+LIMIT_KEYS = (
+    "dumbbell_max_lbs",
+    "dumbbell_step_lbs",
+    "kettlebell_weights_lbs",
+    "kettlebell_adjustable",
+    "band_colors",
+)
+MAX_BANDS = 8
+_MAX_BAND_NAME = 20
+# A band's name: letters in any script, words split by one space or hyphen ("yellow", "extra-heavy").
+_BAND_NAME_RE = re.compile(r"[^\W\d_]+(?:[ -][^\W\d_]+)*")
+_KB_KEYS = ("kettlebell_weights_lbs", "kettlebell_adjustable")
+_ADJUSTABLE_KEYS = frozenset({"lightest_lbs", "heaviest_lbs", "step_lbs"})
+
+
+def _empty(value: Any) -> bool:
+    return value is None or (isinstance(value, (str, list, dict)) and not value)
+
+
+def _bell_set(value: Any) -> tuple[Optional[List[float]], Optional[str]]:
+    if not isinstance(value, list) or len(value) > _MAX_KETTLEBELLS:
+        return None, f"kettlebell_weights_lbs must be a list of up to {_MAX_KETTLEBELLS} weights"
+    weights = [_num(v, 1, _MAX_LOAD_LBS) for v in value]
+    if any(w is None for w in weights):
+        return None, f"each kettlebell weight must be 1–{_MAX_LOAD_LBS:.0f} lb"
+    return sorted(set(weights)), None  # type: ignore[arg-type]
+
+
+def _adjustable_bell(value: Any) -> tuple[Optional[Dict[str, float]], Optional[List[float]], Optional[str]]:
+    """{lightest_lbs, heaviest_lbs, step_lbs} → (spec, the weights it sets to, error).
+
+    Weights run lightest, lightest + step, … and always end at the heaviest,
+    even when the range isn't a whole number of steps.
+    """
+    if not isinstance(value, dict) or set(value) != _ADJUSTABLE_KEYS:
+        return None, None, "kettlebell_adjustable must be {lightest_lbs, heaviest_lbs, step_lbs}"
+    lo = _num(value["lightest_lbs"], 1, _MAX_LOAD_LBS)
+    hi = _num(value["heaviest_lbs"], 1, _MAX_LOAD_LBS)
+    step = _num(value["step_lbs"], 0.5, _MAX_STEP_LBS)
+    if lo is None or hi is None:
+        return None, None, f"adjustable kettlebell: lightest and heaviest must be 1–{_MAX_LOAD_LBS:.0f} lb"
+    if step is None:
+        return None, None, f"adjustable kettlebell: step must be 0.5–{_MAX_STEP_LBS:.0f} lb"
+    if hi < lo:
+        return None, None, "adjustable kettlebell: heaviest must be at least the lightest"
+    n = int((hi - lo) / step + 1e-9) + 1
+    if n > _MAX_KETTLEBELLS:
+        return None, None, f"adjustable kettlebell: more than {_MAX_KETTLEBELLS} settings, use a bigger step"
+    weights = [round(lo + i * step, 2) for i in range(n)]
+    if hi - weights[-1] > 0.01:
+        if n == _MAX_KETTLEBELLS:
+            return None, None, f"adjustable kettlebell: more than {_MAX_KETTLEBELLS} settings, use a bigger step"
+        weights.append(round(hi, 2))
+    return {"lightest_lbs": lo, "heaviest_lbs": hi, "step_lbs": step}, weights, None
+
+
+def _band_colors(value: Any) -> tuple[Optional[List[str]], Optional[str]]:
+    """Band names, lightest first, as given (brands order colors differently). Lowercased, deduped."""
+    rule = f"band_colors must be a list of up to {MAX_BANDS} names (letters, max {_MAX_BAND_NAME} each), lightest first"
+    if not isinstance(value, list) or len(value) > MAX_BANDS:
+        return None, rule
+    out: List[str] = []
+    for raw in value:
+        # Same clean-up as names echoed into tool results: NFKC, no blank-looking letters.
+        name = normalize_exercise_name(raw)
+        name = name.lower() if name else None
+        if (
+            not name
+            or len(name) > _MAX_BAND_NAME
+            or not _BAND_NAME_RE.fullmatch(name)
+            or not all(ch.isalpha() for ch in name if ch not in " -")
+            or not valid_exercise_name(name)  # its script rule: no Latin mixed with Cyrillic/Greek look-alikes
+        ):
+            return None, rule
+        if name not in out:
+            out.append(name)
+    return out, None
+
+
+def _is_own_expansion(values: Dict[str, Any]) -> bool:
+    """True when kettlebell_weights_lbs is exactly what kettlebell_adjustable expands to."""
+    _, weights, err = _adjustable_bell(values.get("kettlebell_adjustable"))
+    given = values.get("kettlebell_weights_lbs")
+    if err or not isinstance(given, list):
+        return False
+    bells, err = _bell_set(given)
+    return err is None and bells == weights
 
 
 def merge_limits(existing: Dict[str, Any], raw: Any) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Merge a limits patch onto existing limits.
 
-    Keys: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs.
-    A key set to null / "" / [] clears it. Unknown keys are an error.
+    Keys: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (a set
+    of bells), kettlebell_adjustable ({lightest_lbs, heaviest_lbs, step_lbs}:
+    one adjustable bell, stored with the weights it expands to), band_colors
+    (resistance bands, lightest first: only named in "go up a band" notes). A key set to
+    null / "" / [] clears it. The two kettlebell keys replace each other; give
+    at most one with a value (null for the other is fine; both is accepted only
+    when the weights are exactly the adjustable bell's settings, as `get`
+    returns them). Clearing kettlebell_weights_lbs clears both; clearing
+    kettlebell_adjustable clears both only if an adjustable bell is stored.
+    Unknown keys are an error.
     """
     if not isinstance(raw, dict):
         return None, "limits must be an object"
     out = dict(existing)
     for key, value in raw.items():
-        if key not in ("dumbbell_max_lbs", "dumbbell_step_lbs", "kettlebell_weights_lbs"):
+        if key not in LIMIT_KEYS:
             return None, f"unknown limit '{str(key)[:40]}'"
-        if value in (None, "", []):
+        if key in _KB_KEYS:
+            continue
+        if _empty(value):
             out.pop(key, None)
             continue
-        if key == "dumbbell_max_lbs":
+        if key == "band_colors":
+            colors, err = _band_colors(value)
+            if err:
+                return None, err
+            out[key] = colors
+        elif key == "dumbbell_max_lbs":
             n = _num(value, 1, _MAX_LOAD_LBS)
             if n is None:
                 return None, f"dumbbell_max_lbs must be 1–{_MAX_LOAD_LBS:.0f}"
             out[key] = n
-        elif key == "dumbbell_step_lbs":
+        else:
             n = _num(value, 0.5, _MAX_STEP_LBS)
             if n is None:
                 return None, f"dumbbell_step_lbs must be 0.5–{_MAX_STEP_LBS:.0f}"
             out[key] = n
-        else:
-            if not isinstance(value, list) or len(value) > _MAX_KETTLEBELLS:
-                return None, f"kettlebell_weights_lbs must be a list of up to {_MAX_KETTLEBELLS} weights"
-            weights = [_num(v, 1, _MAX_LOAD_LBS) for v in value]
-            if any(w is None for w in weights):
-                return None, f"each kettlebell weight must be 1–{_MAX_LOAD_LBS:.0f} lb"
-            out[key] = sorted(set(weights))
+    given = {k: raw[k] for k in _KB_KEYS if k in raw}
+    if given:
+        values = {k: v for k, v in given.items() if not _empty(v)}
+        if len(values) > 1 and _is_own_expansion(values):
+            # Both keys exactly as `get` returned them (a model echoing the limits back).
+            values.pop("kettlebell_weights_lbs")
+        if len(values) > 1:
+            return (
+                None,
+                "give kettlebell_weights_lbs (a set of bells) or kettlebell_adjustable (one adjustable bell), not both",
+            )
+        if not values and "kettlebell_weights_lbs" not in given and "kettlebell_adjustable" not in out:
+            # A lone kettlebell_adjustable: null where no adjustable bell is stored: keep the set of bells.
+            return out, None
+        for k in _KB_KEYS:
+            out.pop(k, None)
+        if "kettlebell_weights_lbs" in values:
+            bells, err = _bell_set(values["kettlebell_weights_lbs"])
+            if err:
+                return None, err
+            out["kettlebell_weights_lbs"] = bells
+        elif "kettlebell_adjustable" in values:
+            spec, bells, err = _adjustable_bell(values["kettlebell_adjustable"])
+            if err:
+                return None, err
+            out["kettlebell_adjustable"] = spec
+            out["kettlebell_weights_lbs"] = bells
     return out, None
 
 
@@ -209,10 +420,17 @@ def add_location(
     equipment: Any = None,
     limits: Any = None,
     changed_by: str = "user",
+    custom_equipment: Any = None,
 ) -> Dict[str, Any]:
     clean = clean_name(name)
     if not clean:
         return _err(f"name is required (max {_MAX_NAME_LEN} characters)")
+    own: List[str] = []
+    if custom_equipment is not None:
+        own_or_none, err = clean_custom_equipment(custom_equipment)
+        if err or own_or_none is None:
+            return _err(err or "own equipment must be a list of names")
+        own = own_or_none
     if equipment is not None:
         tokens, unknown = clean_equipment(equipment)
         if tokens is None or unknown:
@@ -230,11 +448,11 @@ def add_location(
     if len(state_store.list_workout_locations()) >= MAX_LOCATIONS:
         return _err(f"at most {MAX_LOCATIONS} locations")
     try:
-        loc = state_store.create_workout_location(clean, tokens, merged or {})
+        loc = state_store.create_workout_location(clean, tokens, merged or {}, own)
     except sqlite3.IntegrityError:
         return _err(f"a location named '{clean}' already exists")
     _audit(None, loc, changed_by)
-    logger.info("[WORKOUT] Location added: id=%d equipment=%d tokens", loc["id"], len(tokens))
+    logger.info("[WORKOUT] Location added: id=%d equipment=%d tokens own=%d", loc["id"], len(tokens), len(own))
     return {"ok": True, "location": loc}
 
 
@@ -246,7 +464,13 @@ def update_location(
     remove_equipment: Any = None,
     limits: Any = None,
     changed_by: str = "user",
+    custom_equipment: Any = None,
+    add_custom_equipment: Any = None,
+    remove_custom_equipment: Any = None,
 ) -> Dict[str, Any]:
+    """Change a location. `custom_equipment` replaces the own-equipment list;
+    `add_custom_equipment` / `remove_custom_equipment` edit it (applied after a replace).
+    """
     before = state_store.get_workout_location(location_id)
     if not before:
         return _err("location not found")
@@ -272,6 +496,12 @@ def update_location(
         current = (current | set(add)) - set(rem)
         new_equipment = [t for t in EQUIPMENT_TOKENS if t in current]
 
+    new_custom, err = _edit_custom_equipment(
+        before.get("custom_equipment") or [], custom_equipment, add_custom_equipment, remove_custom_equipment
+    )
+    if err:
+        return _err(err)
+
     new_limits = None
     if limits is not None:
         new_limits, err = merge_limits(before.get("limits") or {}, limits)
@@ -279,14 +509,54 @@ def update_location(
             return _err(err)
 
     try:
-        after = state_store.update_workout_location(location_id, new_name, new_equipment, new_limits)
+        after = state_store.update_workout_location(location_id, new_name, new_equipment, new_limits, new_custom)
     except sqlite3.IntegrityError:
         return _err(f"a location named '{new_name}' already exists")
     if not after:
         return _err("location not found")
     _audit(before, after, changed_by)
-    logger.info("[WORKOUT] Location updated: id=%d equipment=%d tokens", location_id, len(after["equipment"]))
+    logger.info(
+        "[WORKOUT] Location updated: id=%d equipment=%d tokens own=%d",
+        location_id,
+        len(after["equipment"]),
+        len(after.get("custom_equipment") or []),
+    )
     return {"ok": True, "location": after}
+
+
+def _edit_custom_equipment(
+    current: List[str], replace: Any, add: Any, remove: Any
+) -> tuple[Optional[List[str]], Optional[str]]:
+    """The new own-equipment list, None for unchanged, or an error."""
+    if replace is None and add is None and remove is None:
+        return None, None
+    result = list(current)
+    if replace is not None:
+        replaced, err = clean_custom_equipment(replace, stored=current)
+        if err or replaced is None:
+            return None, err or "own equipment must be a list of names"
+        result = replaced
+    if remove is not None:
+        if not isinstance(remove, list) or len(remove) > _MAX_LIST_INPUT:
+            return None, "remove_custom_equipment must be a list of names"
+        keys = set()
+        for raw in remove:
+            name = normalize_exercise_name(raw)
+            key = custom_gear_token(name) if name else None
+            if key not in {custom_gear_token(c) for c in result}:
+                have = ", ".join(result) or "none"
+                return None, f"not in this location's own equipment (it has: {have})"
+            keys.add(key)
+        result = [c for c in result if custom_gear_token(c) not in keys]
+    if add is not None:
+        added, err = clean_custom_equipment(add)
+        if err or added is None:
+            return None, err or "add_custom_equipment must be a list of names"
+        have = {custom_gear_token(c) for c in result}
+        result += [a for a in added if custom_gear_token(a) not in have]
+    if len(result) > MAX_CUSTOM_EQUIPMENT:
+        return None, f"at most {MAX_CUSTOM_EQUIPMENT} pieces of own equipment per location"
+    return result, None
 
 
 def remove_location(location_id: int, changed_by: str = "user") -> Dict[str, Any]:
@@ -374,12 +644,16 @@ def add_custom_exercise(
     measure: Any = "reps",
     is_compound: Any = None,
     changed_by: str = "user",
+    needs: Any = None,
 ) -> Dict[str, Any]:
     """Save one of the user's own exercises so it can be added to workouts and logged.
 
     equipment is what the load is (bodyweight, dumbbell, barbell, kettlebell,
     cable, machine); it decides which locations offer the exercise, the same
-    way as for the built-in list. measure: reps or seconds (holds, cardio).
+    way as for the built-in list. needs (optional) is one more piece of gear it
+    takes: a built-in one ("step", "Bench") or the name of the user's own
+    equipment on some location ("Resistance bands"); only places with it then
+    offer the exercise. measure: reps or seconds (holds, cardio).
     is_compound defaults by main muscle (chest/back/legs/glutes = compound).
     The planner never picks these on its own.
     """
@@ -396,12 +670,20 @@ def add_custom_exercise(
     if meas not in MEASURES:
         return _err(f"measure must be one of: {', '.join(MEASURES)}")
     compound = is_compound if isinstance(is_compound, bool) else (muscle in _COMPOUND_MUSCLES and meas == "reps")
+    requires = exercise_requires({"equipment": equip})
+    needs_given = not (needs is None or (isinstance(needs, str) and not needs.strip()))
+    if needs_given:
+        extra, err = _resolve_needs(needs)
+        if err or extra is None:
+            return _err(err or "unknown equipment")
+        if extra not in requires:
+            requires.append(extra)
     try:
         ex = state_store.create_custom_exercise(
             clean,
             muscle,
             equip,
-            exercise_requires({"equipment": equip}),
+            requires,
             compound,
             meas,
             max_custom=MAX_CUSTOM_EXERCISES,
@@ -411,8 +693,39 @@ def add_custom_exercise(
     if ex is None:
         return _err(f"'{clean}' is already in the exercise list")
     _audit(None, {"exercise": ex}, changed_by)
-    logger.info("[WORKOUT] Own exercise added: equipment=%s measure=%s", equip, meas)
+    logger.info(
+        "[WORKOUT] Own exercise added: equipment=%s measure=%s needs=%s",
+        equip,
+        meas,
+        "own" if any(t.startswith(CUSTOM_GEAR_PREFIX) for t in requires) else ("builtin" if needs_given else "none"),
+    )
     return {"ok": True, "exercise": ex}
+
+
+def _resolve_needs(raw: Any) -> tuple[Optional[str], Optional[str]]:
+    """A `needs` value → its requires token: a built-in token/name, or own equipment some location has."""
+    if not isinstance(raw, str):
+        return None, "needs must be an equipment name"
+    if raw.strip().lower() in EQUIPMENT_TOKENS:
+        return raw.strip().lower(), None
+    name = normalize_exercise_name(raw)
+    if not name:
+        return None, "needs must be an equipment name"
+    builtin = builtin_gear_for(name)
+    if builtin:
+        return builtin, None
+    owned = {
+        custom_gear_token(n): n
+        for loc in state_store.list_workout_locations()
+        for n in loc.get("custom_equipment") or []
+        if isinstance(n, str)
+    }
+    token = custom_gear_token(name)
+    if token in owned:
+        return token, None
+    if not owned:
+        return None, "needs: no location has own equipment yet; add it to a location first"
+    return None, f"needs must be built-in equipment or your own equipment ({', '.join(sorted(set(owned.values())))})"
 
 
 def remove_custom_exercise(name: Any, changed_by: str = "user") -> Dict[str, Any]:

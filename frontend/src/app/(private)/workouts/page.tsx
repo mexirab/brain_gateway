@@ -7,6 +7,7 @@ import { Button, Card, Skeleton } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { ExerciseInfoModal } from '@/components/workouts/ExerciseInfoModal';
 import { CustomExerciseForm } from '@/components/workouts/CustomExerciseForm';
+import { EQUIPMENT_LABELS, ownGearNames } from '@/lib/workout-gear';
 import { HoldTimerButton } from '@/components/workouts/HoldTimerButton';
 import { RestTimer } from '@/components/workouts/RestTimer';
 import {
@@ -47,7 +48,8 @@ function heldSeconds(startedAt: number): number {
 /** "Bodyweight · 30 s per set · rest 45 s between sets" under the exercise name. */
 function ExerciseSummary({ ex }: { ex: WorkoutExerciseGroup }) {
   const parts: string[] = [];
-  if (ex.equipment === 'bodyweight') parts.push('Bodyweight');
+  if (ex.band) parts.push('Resistance band');
+  else if (ex.equipment === 'bodyweight') parts.push('Bodyweight');
   if (ex.measure === 'seconds') {
     const target = (ex.sets.find((s) => !s.completed) ?? ex.sets[0])?.target_seconds;
     if (target) parts.push(`${target} s per set`);
@@ -78,6 +80,8 @@ export default function WorkoutsPage() {
   const [addPickerOpen, setAddPickerOpen] = useState(false);
   const [addSelection, setAddSelection] = useState('');
   const [locations, setLocations] = useState<WorkoutLocation[]>([]);
+  // Built-in equipment as {token, label}, for "Also needs" on your own exercises.
+  const [builtInGear, setBuiltInGear] = useState<Array<{ value: string; label: string }>>([]);
   const [program, setProgram] = useState<WorkoutProgram | null>(null);
   // '' = no location chosen (whole catalog). Defaults to the most recently used.
   const [locationId, setLocationId] = useState<string>('');
@@ -163,6 +167,8 @@ export default function WorkoutsPage() {
     Promise.all([api.workoutLocations(), api.workoutProgram()])
       .then(([locs, prog]) => {
         setLocations(locs.locations);
+        const labels = { ...EQUIPMENT_LABELS, ...(locs.equipment_labels ?? {}) };
+        setBuiltInGear(locs.equipment_vocabulary.map((t) => ({ value: t, label: labels[t] ?? t })));
         setProgram(prog.program);
         // List is most-recently-used first. Only preselect when that means
         // something (the only location, or one you've used) — otherwise an
@@ -677,6 +683,8 @@ export default function WorkoutsPage() {
                 <CustomExerciseForm
                   onCreated={handleExerciseCreated}
                   onCancel={() => setCreatingExercise(false)}
+                  builtInGear={builtInGear}
+                  ownGear={ownGearNames(locations)}
                 />
               ) : !addPickerOpen ? (
                 <Button

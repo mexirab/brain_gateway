@@ -2,6 +2,7 @@
 // All calls route through /api/proxy/[...path] for bearer auth (proxy injects)
 
 import type {
+  AdjustableKettlebell,
   WorkoutGoal,
   WorkoutLocation,
   WorkoutLocationsResponse,
@@ -304,10 +305,15 @@ export type LocationTemplate = 'commercial_gym' | 'home_basic' | 'empty';
 export interface WorkoutLocationPatch {
   name?: string;
   equipment?: string[];
+  /** Replaces the location's own-equipment list. */
+  custom_equipment?: string[];
   limits?: {
     dumbbell_max_lbs?: number | null;
     dumbbell_step_lbs?: number | null;
+    /** The two kettlebell keys replace each other: send one, null the other. */
     kettlebell_weights_lbs?: number[] | null;
+    kettlebell_adjustable?: AdjustableKettlebell | null;
+    band_colors?: string[] | null;
   };
 }
 

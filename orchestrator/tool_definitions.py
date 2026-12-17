@@ -1467,9 +1467,11 @@ STATIC_TOOLS = [
                 "View or change the user's weekly training program and their workout locations "
                 "(each gym/home and the equipment it has). Use for 'set me up on 4 days a week', "
                 "'my sessions are 45 minutes', 'add my work gym', 'my home gym has a pull-up bar now', "
-                "'my dumbbells go up to 50'. add_exercise saves the user's own exercise (a machine or "
-                "variation not in the list) so modify_workout can add it. Call action=get first to see "
-                "equipment names. Only change things the user asked for."
+                "'my dumbbells go up to 50', 'I got an adjustable kettlebell, 10 to 40 in 5s'. "
+                "add_exercise saves the user's own exercise (a machine or variation not in the list) so "
+                "modify_workout can add it. Call action=get first to see equipment names: use built-in "
+                "equipment when it fits (a step-up platform or plyo box is 'step', therabands are 'bands'); own equipment is only "
+                "for gear not in the list, and the planner never plans around it. Only change things the user asked for."
             ),
             "parameters": {
                 "type": "object",
@@ -1502,13 +1504,28 @@ STATIC_TOOLS = [
                     "template": {
                         "type": "string",
                         "enum": ["commercial_gym", "home_basic", "empty"],
-                        "description": "add_location: starting equipment (commercial_gym = everything; home_basic = dumbbells + kettlebell).",
+                        "description": "add_location: starting equipment (commercial_gym = everything but bands; home_basic = dumbbells + kettlebell).",
                     },
                     "add_equipment": {"type": "array", "items": {"type": "string"}},
                     "remove_equipment": {"type": "array", "items": {"type": "string"}},
+                    "add_custom_equipment": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "add/update_location: the user's own gear not in the built-in list, by name (e.g. 'Foam roller').",
+                    },
+                    "remove_custom_equipment": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "update_location: own gear to take off, by name.",
+                    },
                     "limits": {
                         "type": "object",
-                        "description": "Gear limits in lb: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (list). null clears one.",
+                        "description": (
+                            "Gear limits in lb: dumbbell_max_lbs, dumbbell_step_lbs, kettlebell_weights_lbs (list: "
+                            "a set of bells) or kettlebell_adjustable ({lightest_lbs, heaviest_lbs, step_lbs}: one "
+                            "adjustable bell); band_colors: the user's resistance bands, lightest first (e.g. "
+                            "['yellow', 'red', 'green']). null clears one."
+                        ),
                     },
                     "exercise": {"type": "string", "description": "add_exercise: its name, as the user says it."},
                     "muscle": {
@@ -1525,6 +1542,10 @@ STATIC_TOOLS = [
                         "type": "string",
                         "enum": ["reps", "seconds"],
                         "description": "add_exercise: seconds for holds and cardio moves, else reps (default).",
+                    },
+                    "needs": {
+                        "type": "string",
+                        "description": "add_exercise: other gear it takes, built-in ('step') or the user's own equipment name. Omit if none.",
                     },
                 },
                 "required": ["action"],
