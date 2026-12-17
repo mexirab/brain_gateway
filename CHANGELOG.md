@@ -4,6 +4,31 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Write-tool gate: reading the to-do list is not a task request (2026-12-16)
+
+No owner steps.
+
+### Why
+A security review on 2026-12-15 confirmed that on `main` the bare to-do list names ("to do list", "my to-dos", "todo") opened the task family on their own. On a turn where outside text was in play (an email, page, document or photo read, or an outside announcement earlier in the chat), "what's on my to do list? and the newsletter" let that text get the model to call `add_task` / `complete_task` / `drop_task`. A planted `add_task` renders raw into every later system prompt (`backlog_manager.backlog_context()`), so it is a standing prompt injection. A yes to Jess's read offer ("Want me to read your to-do list?") confirmed a task write the same way.
+
+### Changed
+- **`orchestrator/tool_intent.py`**:
+  - The to-do list's names are task nouns (`_FAMILY_NOUN_PHRASES[TASK]`), so they count only with a write verb ("add milk to my to-do list").
+  - Moving a thing on or off the list without a write verb is read by `_TODO_MOVE_RE`, per sentence with pauses kept:
+    - "take the vet off my to-do list", "check off the dentist on my to-dos", "can you stick it on my to-do list" count;
+    - reads, time off, phrasal verbs and cross-clause runs don't ("I took my coat off, my to-do list please", "did anything pop up on my to-do list?", "what got crossed off my to-do list?").
+  - Jess's offer of a move needs an offer frame (`_TODO_OFFER_ALTERNATIVES`): "Should that go on your to-do list?" confirms; a question of fact, a choice or a focus offer doesn't.
+  - The task tools' and `brain_dump`'s refusal notes give an example offer that a yes confirms (`_REFUSAL_ASK_EXAMPLES`), so a refused write isn't refused again after the yes.
+  - Known limits: the module docstring.
+- **Behavior change:** on judged turns, dictation without a verb ("todo: call the vet", "the vet goes on my to-do list") and a few casual forms now cost one "yes". Unjudged turns are unchanged.
+- Docs: `TECHNICAL_REFERENCE.md` → Write-tool gate → Allowed; `monitoring/README.md` → Write-tool gate (what a task block followed by a yes means); `.claude/agents/prod-support.md` (where a to-do detector miss is fixed).
+- Tests: `orchestrator/tests/test_tool_intent_gate.py`. It covers:
+  - to-do reads, cross-clause and pause cases, phrasal verbs, factual and focus offers;
+  - a `check_call` test that reading the list opens no task write, for every task tool and a `brain_dump` task item;
+  - a test that each refusal example's offer confirms its tool.
+
+---
+
 ## [Unreleased] — Workouts: kettlebells in kg (2026-12-17)
 
 Kettlebells are sold in kg (an adjustable bell going 12–32 kg by 2 kg is 11 even settings, but 26.46 / 30.86 … lb). A location can now show and log its kettlebell weights in kg: `limits.kettlebell_unit = "kg"`, and `kettlebell_adjustable` also takes `{lightest_kg, heaviest_kg, step_kg}` (expanded in kg, stored in lb, which sets the unit to kg). Everything is still stored in lb; kettlebell exercises there show targets and notes in kg ("moving up to the 16 kg bell"), the workouts page takes kg (`POST /api/workouts/sets` `weight_kg`), and the chat tool's `log_set` takes `weight_kg`. Settings → Workouts gets an lb / kg switch on the kettlebell that converts what's typed. Limits: the Light Phone workout tool and history still show lb; only kettlebell exercises switch.
