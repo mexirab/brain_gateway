@@ -4,6 +4,22 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — LibreOffice in the browser, and Jess can read your spreadsheets (2026-12-22)
+
+### Why
+Grist has no A1-style formulas: something as simple as `=SUM(A3:A9)` isn't possible. The owner wanted an ordinary spreadsheet on Jupiter that Jess can read.
+
+### Added
+- **`libreoffice/`** (own compose project, optional): LibreOffice streamed to the browser at `:8486`, tailnet only. The image has no login, so it sits on an internal network (no internet, LAN or tailnet) behind a Caddy gate that admits one Tailscale login and strips cookies. Opens straight into a blank sheet, saves into one folder, autosaves every 2 minutes. Runbook: `docs/LIBREOFFICE.md`.
+- **`sheet_files` tool** (default off, `SHEET_FILES_ENABLED`): lists and reads `.ods` / `.xlsx` files, read-only, with formula results. Files are parsed in a child process with memory and CPU limits (`sheet_parser.py`).
+- **Nightly backup** `libreoffice/backup_sheets.sh` + paging `JessSheetsBackupStale`; the off-box alert covers it as `backup="sheets"`.
+- Metric `bgw_sheet_files_total{action,result}`. `libreoffice/` is a refused path for the coder box.
+
+### Upgrade
+Nothing changes until it is set up: follow `docs/LIBREOFFICE.md` → Set up. Grist is untouched.
+
+---
+
 ## [Unreleased] — Workouts: kettlebells in kg (2026-12-17)
 
 Kettlebells are sold in kg (an adjustable bell going 12–32 kg by 2 kg is 11 even settings, but 26.46 / 30.86 … lb). A location can now show and log its kettlebell weights in kg: `limits.kettlebell_unit = "kg"`, and `kettlebell_adjustable` also takes `{lightest_kg, heaviest_kg, step_kg}` (expanded in kg, stored in lb, which sets the unit to kg). Everything is still stored in lb; kettlebell exercises there show targets and notes in kg ("moving up to the 16 kg bell"), the workouts page takes kg (`POST /api/workouts/sets` `weight_kg`), and the chat tool's `log_set` takes `weight_kg`. Settings → Workouts gets an lb / kg switch on the kettlebell that converts what's typed. Limits: the Light Phone workout tool and history still show lb; only kettlebell exercises switch.

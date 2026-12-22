@@ -15,7 +15,7 @@ Helpers: agents (`.claude/agents/`) are the independent reviewers and noisy inve
 | Node | IP (LAN) | IP (Tailscale) | GPU | Role |
 |------|----------|----------------|-----|------|
 | Helios | 10.0.0.195 | — (off Tailscale by design; `ssh -J` through Jupiter or Saturn) | RTX 5090 + RTX PRO 5000 | **GPU model layer, power-tiered**: asleep most of the time, woken through an HA smart plug. Brain + vision on the 5090 alone (`llama-server-primary`, :8080), ComfyUI for `make_media` on the PRO 5000 (:8188), STT on CPU (:8003). No TTS. |
-| Jupiter | 10.0.0.248 | jupiter-amds.tail74fc4a.ts.net | 2x RTX 5080 (16GB each) | **Always-on hub**: orchestrator, frontend, HA, monitoring, Actual, Radicale, Grist, live TTS (VoxCPM2). The voice card is `cuda:0`: pin experiments to the other 5080 by UUID, never by index. |
+| Jupiter | 10.0.0.248 | jupiter-amds.tail74fc4a.ts.net | 2x RTX 5080 (16GB each) | **Always-on hub**: orchestrator, frontend, HA, monitoring, Actual, Radicale, Grist, LibreOffice, live TTS (VoxCPM2). The voice card is `cuda:0`: pin experiments to the other 5080 by UUID, never by index. |
 | Saturn | 10.0.0.58 | saturn-3090.tail74fc4a.ts.net | RTX 3090 (24GB) + RTX 3080 (10GB) | **Backup box**: off-box backup target, ACE-Step for `make_music` (3090; rollback ComfyUI stops it), planned home of the dead-man's switch. |
 | Uranus, Pi, Callisto (retired) | 10.0.0.173, 10.0.0.106, 10.0.0.136 | - | - | Decommissioned (old test box — its two RTX 5080s are now Jupiter's; old HA Pi; old kiosk Pi). Don't use. |
 
@@ -41,6 +41,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Actual Budget (own compose `actual/`) | 5006 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5007; containers: `http://actual-budget:5006`. See `docs/BACKUP.md` → Actual Budget |
 | Radicale CalDAV (own compose `radicale/`) | 5232 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5233; containers: `http://radicale:5232`. See `docs/CALENDAR.md` |
 | Grist (own compose `grist/`; `spreadsheet` tool) | 8484 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:8485; orchestrator: `http://grist:8484` over `grist-net`. See `docs/SPREADSHEETS.md` |
+| LibreOffice (own compose `libreoffice/`; `sheet_files` tool reads its files) | 8486 (127.0.0.1 only, Caddy gate) | https://jupiter-amds.tail74fc4a.ts.net:8486. No login of its own: never publish it past the gate. See `docs/LIBREOFFICE.md` |
 | Voice satellites (ATOM Echo, ESPHome API; default off) | 6053 | `VOICE_SATELLITE_DEVICES`. See `docs/VOICE_AND_TTS.md` → Voice satellite |
 | jupiter-deadman (Saturn, systemd; **not installed yet**) | 9466 | See `monitoring/deadman/README.md` |
 | ComfyUI (Helios GPU1, `make_media`; no login; answers Jupiter only; woken with Helios) | 8188 | http://10.0.0.195:8188; owner's editor: `scripts/comfyui-tunnel.sh` (never a Serve/proxy/tile). Rollback: Saturn. See `docs/PICTURES_AND_VIDEOS.md` |
@@ -100,6 +101,7 @@ One model calls every tool directly in one agentic loop. **[advanced]** = shown 
 | document_vault | Structured document store with semantic search (list/create/read/update/delete). |
 | paperless_save / paperless_search / paperless_read | Push a staged file to Paperless-ngx for OCR; read-only archive search and paged OCR text, framed untrusted. Hidden unless `PAPERLESS_ENABLED`. |
 | spreadsheet | Read, append and update allow-listed Grist sheets; no delete, writes only when asked. Hidden unless `GRIST_ENABLED`. |
+| sheet_files | Read-only: the .ods / .xlsx files the user makes in LibreOffice. Hidden unless `SHEET_FILES_ENABLED`. |
 | look_it_up | Sandboxed research helper for coding questions (docs + public web, no personal context). Hidden unless `RESEARCH_HELPER_ENABLED`. |
 | check_claude_activity | What Claude Code has been working on. **[advanced]** |
 | ~~code_agent~~ | Removed (it gave a model shell + git). Self-troubleshooting = the read-only self-investigator. |
@@ -245,6 +247,7 @@ This is a **load-on-demand router**. Read the specific doc when the task touches
 | `docs/MODE_ROUTER.md` | intent classification (explainer/mirror/counterbalance/challenge/baseline) |
 | `docs/MESSAGES.md` | Light Phone messages (the Comms app): BlueBubbles, Signal and WhatsApp setup (ban risk), the store (encryption, retention), replies, what breaks |
 | `docs/SPREADSHEETS.md` | Self-hosted Grist on Jupiter: security model (forwarded-header trust, isolated networks), deploy order, least-privilege Jess user, rollback, known limits |
+| `docs/LIBREOFFICE.md` | LibreOffice in the browser: setup, security model, limits, rollback |
 | `docs/CALENDAR.md` | Self-hosted Radicale CalDAV on Jupiter: layout, network exposure, users/rights, client setup, backup/restore, monitoring |
 | `docs/EVENT_SCOUT.md` | After 5 scout: weekly things-to-do digest, its calendar, sources, settings |
 | `docs/HA.md` | Home Assistant on Jupiter: run/upgrade, the `homeassistant/` compose, backup/restore, Saturn failover, migration history |
@@ -333,7 +336,7 @@ ADHD-informed feature specs live in `jess-features/`. Each file is a self-contai
 - **Training corpus drain** (`jobs_training_corpus.py`, nightly): registered only with `JESS_ADVANCED`, because it keeps user conversations and Claude Code prompts forever (privacy hazard for fresh installs). Detail: `docs/TRAINING_CORPUS.md`.
 - **Setup-wizard backend (`/api/setup/*`, `routes_setup.py` + `setup_env.py`):** bearer-gated endpoints for the CLI wizard `scripts/setup.sh` (the web `/setup` UI is gone). The container is CPU-only, so `hardware_scan.json` is produced on the host. The env write + validate routes are first-boot-only (410 after `/complete`) and allow-listed; secrets are never echoed. Detail: `TECHNICAL_REFERENCE.md` → Setup Wizard.
 - **SearXNG / web search:** `SEARXNG_SECRET` is required in `.env`; never set `SEARXNG_DEBUG`. Only the orchestrator shares `searxng-net`, so it is recreated BEFORE searxng: never `docker compose up -d searxng` alone on a fresh pull. Never probe `/search`. `web_search` failures return as text, so `bgw_web_search_total` is the only failure signal. Detail: `docs/ENV_VARS.md` → Web search (SearXNG); `monitoring/README.md` → Prometheus Targets → Web search.
-- **Nightly backups:** five host cron jobs on Jupiter (state, HA, Radicale, Actual, Grist) copy off-box to Saturn, each with a paging staleness alert plus the quiet `JessBackupOffboxFailing`; a weekly cron keeps the Google token alive. `media-mirror.timer` copies `/mnt/media`'s irreplaceable folders to the `/mnt/mirror` NVMe; a real copy runs only via `systemctl start media-mirror`. `data/app/auto_learn.key` decrypts every learned fact: losing it bricks memory. Crontabs and units are owner-installed host steps. Detail: `docs/BACKUP.md` → Nightly jobs on Jupiter, Local mirror of /mnt/media.
+- **Nightly backups:** six host cron jobs on Jupiter (state, HA, Radicale, Actual, Grist, LibreOffice sheets) copy off-box to Saturn, each with a paging staleness alert plus the quiet `JessBackupOffboxFailing`; a weekly cron keeps the Google token alive. `media-mirror.timer` copies `/mnt/media`'s irreplaceable folders to the `/mnt/mirror` NVMe; a real copy runs only via `systemctl start media-mirror`. `data/app/auto_learn.key` decrypts every learned fact: losing it bricks memory. Crontabs and units are owner-installed host steps. Detail: `docs/BACKUP.md` → Nightly jobs on Jupiter, Local mirror of /mnt/media.
 
 ### Monitoring and self-audit
 

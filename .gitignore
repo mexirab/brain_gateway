@@ -163,5 +163,8 @@ grist/persist/
 grist/backups/
 grist-*.tar.gz
 
+# LibreOffice: settings + spreadsheets live outside the repo at /opt/apps/libreoffice.
+libreoffice/libreoffice.env
+
 # Chat avatar model (operator-supplied VRM; keep personal models out of the public repo)
 frontend/public/avatar/*.vrm

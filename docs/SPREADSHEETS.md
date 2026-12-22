@@ -2,6 +2,8 @@
 
 Self-hosted [Grist](https://www.getgrist.com) on Jupiter: the local replacement for Google Sheets. The owner edits sheets in the browser / on the phone; Jess reads and edits allow-listed documents through the `spreadsheet` tool. Nothing leaves the box.
 
+For an ordinary spreadsheet with cell formulas (`=SUM(A3:A9)`), use LibreOffice instead: `docs/LIBREOFFICE.md`.
+
 `grist/docker-compose.yml`'s header is authoritative on exposure and auth; this file is the runbook.
 
 ## What it is

@@ -427,6 +427,18 @@ Jess's access to the self-hosted Grist server (`grist/` compose project; runbook
 | `GRIST_API_KEY` | (empty) | API key of the least-privilege `jess@grist.invalid` Grist user (Editor on the allow-listed docs only) — never the owner's or admin's key. See `docs/SPREADSHEETS.md` → Deploy step 7. |
 | `GRIST_DOCS` | (empty) | Allow-list `nickname=docId,...` (docId from the doc URL). Nicknames: lower-case `[a-z0-9_-]`, ≤40 chars; doc ids 10–64 alphanumerics; malformed entries dropped. The only docs Jess can open. Keep medical/financial sheets off it (contents reach chat history + training corpus). |
 
+## Spreadsheet files (`sheet_files` tool)
+
+Jess's read-only view of the files LibreOffice saves (`docs/LIBREOFFICE.md`).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SHEET_FILES_ENABLED` | `false` | Enable the `sheet_files` tool. When off it is left out of the LLM schema and the prompt; the handler self-gates. |
+| `SHEET_FILES_HOST_PATH` | (unset) | Compose only: host folder mounted read-only at `/app/sheet_files`. It must exist first (Docker would create it as root). Unset = an empty named volume, so Jess says "the spreadsheets folder is empty". |
+| `SHEET_FILES_DIR` | `/app/sheet_files` | Folder inside the container. Leave it alone unless you change the mount. |
+
+LibreOffice's own settings (`SHEETS_OWNER_LOGIN`, `SHEETS_ORIGIN`) live in `/opt/apps/libreoffice/libreoffice.env`, not in `.env`.
+
 ## Research helper (`look_it_up` tool)
 
 Sandboxed research helper (`orchestrator/research_helper.py`; behaviour in `TECHNICAL_REFERENCE.md` → Research Helper). Read at process start — after changing: `docker compose up -d --force-recreate orchestrator`. No URL settings: SearXNG comes from the existing web-search config, Context7's endpoint is fixed in code.

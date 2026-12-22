@@ -262,6 +262,19 @@ Styles: calm, gentle, soothing, quiet, warm, thoughtful, encouraging, upbeat, pr
 
 ---
 
+## Spreadsheets (optional)
+
+Off unless `SHEET_FILES_ENABLED=true` in `.env` and LibreOffice is set up (`docs/LIBREOFFICE.md`). Text chat only, not voice.
+
+| Say this | What happens |
+|----------|--------------|
+| "What spreadsheets do I have?" | Lists the files you saved in LibreOffice, newest first |
+| "What's the total in my trip spreadsheet?" | Reads the last saved version, formula results included |
+
+You edit the sheets in LibreOffice in your browser. Jess can read them but never changes them.
+
+---
+
 ## Looking things up (optional)
 
 Off unless `RESEARCH_HELPER_ENABLED=true` in `.env`. Text chat only, not voice.

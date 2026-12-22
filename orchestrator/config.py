@@ -794,6 +794,12 @@ class Settings(BaseSettings):
     # Allow-list: "nickname=docId,..." — the only docs Jess can open.
     grist_docs: str = ""
 
+    # -- Spreadsheet files (sheet_files.py, `sheet_files` tool) --------------------
+    # The folder LibreOffice saves into (libreoffice/docker-compose.yml), mounted
+    # read-only. Jess only reads it. Default off. docs/LIBREOFFICE.md.
+    sheet_files_enabled: bool = False
+    sheet_files_dir: str = "/app/sheet_files"
+
     # -- Research helper (research_helper.py, `look_it_up` tool) ------------------
     # Jess asks a sandboxed helper (own tool loop, no personal context) to look
     # things up in current docs / the web. Default off.

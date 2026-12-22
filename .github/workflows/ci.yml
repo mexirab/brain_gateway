@@ -221,7 +221,7 @@ jobs:
     # Usually under 3 min; a requirements.txt change rebuilds the orchestrator's
     # pip layer and a frontend change runs a full Next.js build, plus ~10 s for
     # the orchestrator's embedding pre-flight, up to ~4 min of SearXNG/Grist/
-    # Loki health waits and ~3 min of final health checks (~6 min if both
+    # Loki health waits, up to 3 min for LibreOffice, and ~3 min of final health checks (~6 min if both
     # services hang) + up to 30 s for the embedding gauge read. A hung step otherwise holds
     # the deploy-jupiter group, and every deploy pending behind it, for
     # GitHub's 360-min default. A timed-out deploy writes no marker, so a
@@ -579,6 +579,20 @@ jobs:
 
             echo "::group::Reloading + verifying Prometheus, Alertmanager and Blackbox"
             bash scripts/reload-monitoring.sh
+            echo "::endgroup::"
+          fi
+
+          # LibreOffice (libreoffice/, docs/LIBREOFFICE.md): only once the owner has
+          # set it up. After monitoring, and a failure is only a warning: an
+          # optional app must not hold up the rest. autostart and Caddyfile are
+          # single-file mounts, so only a recreate applies a change. Never print
+          # its logs here (public CI logs; they can hold file names).
+          if grep -qE "^libreoffice/(docker-compose\.yml|Caddyfile|autostart)$" <<<"$CHANGED" && [ -f /opt/apps/libreoffice/libreoffice.env ]; then
+            echo "::group::Recreating LibreOffice"
+            if ! docker compose -f libreoffice/docker-compose.yml --env-file /opt/apps/libreoffice/libreoffice.env up -d --force-recreate --wait --wait-timeout 180 >/dev/null 2>&1; then
+              echo "::warning::LibreOffice didn't come up healthy. The next deploy won't retry it: see docs/LIBREOFFICE.md, If an update fails."
+              docker inspect -f '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' libreoffice sheets-gate || true
+            fi
             echo "::endgroup::"
           fi
 

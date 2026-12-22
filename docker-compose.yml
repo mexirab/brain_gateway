@@ -83,6 +83,9 @@ services:
       - ${CLAUDE_PROJECTS_HOST_PATH:-/home/labadmin/.claude/projects}:/home/jess/.claude/projects:ro
       # Read-only repo for the self-investigator (SELF_AUDIT_REPO_PATH default).
       - ${GATEWAY_ROOT_PATH:-.}:/opt/gateway_mvp:ro
+      # LibreOffice's spreadsheets (sheet_files tool), read-only. A host path in
+      # SHEET_FILES_HOST_PATH, else an empty named volume.
+      - ${SHEET_FILES_HOST_PATH:-sheet-files}:/app/sheet_files:ro
     environment:
       # Primary model (conversation + tools) — Bring Your Own Model; set in .env
       - MODEL_BACKEND=${MODEL_BACKEND:-openai_compatible}
@@ -1081,6 +1084,8 @@ volumes:
   redis-data:
   brain-audio:
   searxng-data:
+  # Stand-in for SHEET_FILES_HOST_PATH where LibreOffice isn't set up (empty).
+  sheet-files:
   # signal-api's account (identity keys, contacts). Never backed up: see the service.
   signal-cli-data:
   # whatsapp-api's linked session (identity keys). Never backed up: see the service.

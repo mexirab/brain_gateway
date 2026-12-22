@@ -1537,6 +1537,16 @@ Returns the plan as text (location, program day "Label (n of N)", reasoning incl
 - Writes only when the user asked in this conversation (schema + IMPORTANT RULES list it as both untrusted source and state-changing tool).
 - Hidden unless `GRIST_ENABLED` (`GRIST_TOOL_NAMES`), not a voice tool. Client timeout 6 s (3 s connect), ≤3 requests per call, hard 20 s per call. Never raises; logs no cells, filter values or column names. Metric `bgw_spreadsheet_total{action=list|read|add|update, result}` (`ok`, `partial`, `write_unknown`, `disabled`, `unknown_sheet`, `bad_table`, `bad_filter`, `bad_row_id`, `row_not_found`, `no_values`, `too_many_rows`, `unknown_column`, `formula_column`, `bad_value`, `auth`, `not_found`, `http_4xx`, `http_5xx`, `http_other`, `timeout`, `connect_error`, `other`) — no dashboard panel or alert.
 
+### sheet_files
+```json
+{"action": "read", "file": "trip costs", "tab": "Hotels", "start_row": 1}
+```
+- `action` (required): `list` (files, newest first) | `read`. Read-only: no write path. Files come from LibreOffice (`docs/LIBREOFFICE.md`), via `orchestrator/sheet_files.py`.
+- `file`: exact name, name without extension, or a part that fits one file (case-insensitive; an ambiguous part lists the candidates). `tab`: default the first. `start_row`: continue a long tab.
+- Output: `row number | A: value | C: value`, empty cells left out, formula results only, cells cut at 200 chars, framed between `BEGIN/END SPREADSHEET FILE DATA <random tag>`. Ends with the next `start_row` when more follows, and says so when a tab goes past row 5000 or column BH.
+- Parsing runs in a child process (`orchestrator/sheet_parser.py`: no environment, 768 MB, 8 s CPU, 20 s timeout), one at a time (`busy`). Files over 10 MB, or 60 MB unpacked, are refused.
+- Hidden unless `SHEET_FILES_ENABLED`; not a voice tool; classified as a read in `tool_intent`. Never raises; logs no names or cells. Metric `bgw_sheet_files_total{action=list|read, result}`.
+
 ### look_it_up
 ```json
 {"question": "In Next.js 16, what replaced middleware.ts?", "topic": "coding"}

@@ -1463,6 +1463,16 @@ groups:
         annotations:
           summary: "Grist backup is stale (>36h)"
           description: "The nightly Grist backup hasn't succeeded in {{ $value | humanizeDuration }}. Check the cron + /home/labadmin/gateway_nerves/grist/backup_grist.sh (log: /home/labadmin/grist/backup.log)."
+      - alert: JessSheetsBackupStale
+        # LibreOffice spreadsheets on Jupiter. libreoffice/backup_sheets.sh runs
+        # nightly and writes this. >36h stale = the sheets are unprotected.
+        expr: time() - jess_sheets_backup_success_timestamp_seconds > 129600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spreadsheets backup is stale (>36h)"
+          description: "The nightly LibreOffice spreadsheets backup hasn't succeeded in {{ $value | humanizeDuration }}. Check the cron + /home/labadmin/gateway_nerves/libreoffice/backup_sheets.sh (log: /home/labadmin/libreoffice/backup.log)."
       - alert: JessMediaMirrorStale
         # Second copy of /mnt/media's irreplaceable folders (audiobooks +
         # Audiobookshelf, the Immich library, the model archive's jess-live) on
@@ -1499,19 +1509,20 @@ groups:
           summary: "Work calendar hasn't synced from the iPhone in over a day"
           description: "Last iPhone calendar push was {{ $value | humanizeDuration }} ago — check the 'Sync work calendar to Jess' Shortcut automation (docs/CALENDAR.md → Work calendar)."
       - alert: JessBackupOffboxFailing
-        # Covers all five nightly backups: state (jess_backup_*), HA
+        # Covers all six nightly backups: state (jess_backup_*), HA
         # (jess_ha_backup_*), the Radicale calendar (jess_calendar_backup_*),
-        # Actual Budget (jess_actual_backup_*) and Grist (jess_grist_backup_*),
+        # Actual Budget (jess_actual_backup_*), Grist (jess_grist_backup_*) and
+        # the LibreOffice spreadsheets (jess_sheets_backup_*),
         # plus any future jess_<name>_backup_offbox_success gauge.
         #
-        # The five gauges differ only by metric name, and alert labels drop
+        # The gauges differ only by metric name, and alert labels drop
         # __name__. Until 2026-11-06 this rule therefore errored ("vector
         # contains metrics with the same labelset after applying alert labels")
         # whenever two or more copies failed at once — exactly what happens when
         # Saturn is down. Saturn went offline 2026-10-29, every copy failed from
         # the 2026-10-30 nightly run, and the rule sat in health=err notifying
         # nobody. label_replace now
-        # copies the name into a `backup` label (state|ha|calendar|actual|grist)
+        # copies the name into a `backup` label (state|ha|calendar|actual|grist|sheets)
         # so each failing copy is its own alert. RuleEvaluationFailing (group
         # prometheus_self) catches this class of bug from now on.
         #

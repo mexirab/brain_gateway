@@ -35,7 +35,7 @@ CLAUDE.md loads in full into every session **and every subagent** (each post-cha
 | `docs/FRONTEND.md` | Dashboard pages, auth, kiosk session, inbox + Web Push, theme |
 | `docs/CALENDAR.md` | Radicale + calendar sources |
 | `docs/PANTRY.md`, `docs/WORKOUTS_AND_MEALS.md` | Pantry + meal plan; workouts + meal logging |
-| `docs/SPREADSHEETS.md`, `docs/HA.md`, `docs/CODER.md`, `docs/BACKUP.md` | Grist; Home Assistant; coder box; backups |
+| `docs/SPREADSHEETS.md`, `docs/LIBREOFFICE.md`, `docs/HA.md`, `docs/CODER.md`, `docs/BACKUP.md` | Grist; LibreOffice; Home Assistant; coder box; backups |
 | `docs/GOOGLE_INTEGRATIONS.md`, `docs/FOCUS_AND_PIHOLE.md`, `docs/MODE_ROUTER.md`, `docs/TRAINING_CORPUS.md`, `docs/CLAUDE_CODE_INTEGRATION.md` | Their named subsystems |
 | `docs/JESS_QUICK_START.md`, `docs/JESS_REFERENCE_CARD.md` (+ `.html`) | User-facing: what to say to Jess |
 | `docs/JESS_SELF_KNOWLEDGE.md` | What Jess knows about her own infrastructure (update when models, hardware or tools change) |

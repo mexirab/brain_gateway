@@ -63,7 +63,7 @@ container's RAM.
 
 ## Nightly jobs on Jupiter
 
-Five independent host cron jobs back up the irreplaceable state off-box to
+Six independent host cron jobs back up the irreplaceable state off-box to
 Saturn. Each takes a consistent SQLite snapshot (online-backup API), rsyncs to
 its own directory on Saturn and writes textfile metrics for a paging staleness
 alert (>36h). Crontab entries are a host step (CI never installs them).
@@ -75,11 +75,12 @@ alert (>36h). Crontab entries are a host step (CI never installs them).
 | Radicale calendars | `radicale/backup_radicale.sh` | 03:50 | `/home/labadmin/calendar-backups/` | `JessCalendarBackupStale` | `docs/CALENDAR.md` → Backup / restore |
 | Actual Budget | `actual/backup_actual.sh` | 03:55 | `/home/labadmin/actual-backups/` | `JessActualBackupStale` | Actual Budget below |
 | Grist spreadsheets | `grist/backup_grist.sh` | 04:05 | `/home/labadmin/grist-backups/` | `JessGristBackupStale` | Grist below |
+| LibreOffice spreadsheets | `libreoffice/backup_sheets.sh` | 04:10 | `/home/labadmin/sheets-backups/` | `JessSheetsBackupStale` | LibreOffice below |
 
 Every backup also writes an off-box success gauge, which feeds the quiet
 `JessBackupOffboxFailing` (one alert per `backup` label: `state`, `ha`,
-`calendar`, `actual`, `grist`) when a copy has had no off-box success in 3 days.
-All five firing together means Saturn is down or off the tailnet
+`calendar`, `actual`, `grist`, `sheets`) when a copy has had no off-box success in 3 days.
+All of them firing together means Saturn is down or off the tailnet
 (`monitoring/README.md` → Off-box backup alert).
 
 Not a backup, same pattern: `scripts/refresh_google_token.py` runs weekly from
@@ -408,6 +409,36 @@ rm -rf /tmp/grist-restore
 
 Verify: open https://jupiter-amds.tail74fc4a.ts.net:8485 (tailnet only) and ask
 Jess "what spreadsheets do you have?".
+
+## LibreOffice spreadsheets
+
+Separate nightly job for the files made in LibreOffice (`/opt/apps/libreoffice/sheets`).
+Setup: `docs/LIBREOFFICE.md`.
+
+| | |
+|---|---|
+| Script | `libreoffice/backup_sheets.sh` (runs as the host user, no sudo) |
+| Schedule | cron 04:10 on Jupiter (`10 4 * * *`) |
+| What | every regular file, subfolders included; symlinks and lock files skipped. Fails (no metric, so the stale alert fires) if anything can't be read, the total passes 2 GB, or the folder is empty while earlier backups exist |
+| Local | `/home/labadmin/libreoffice/backups/sheets-YYYYmmdd-HHMMSS.tar.gz` (mode 600), keep 30 |
+| Off-box | rsync to `saturn:/home/labadmin/sheets-backups/` (plaintext, never pruned) |
+| Metrics | textfile `jess_sheets_backup.prom`: `jess_sheets_backup_success_timestamp_seconds`, `jess_sheets_backup_offbox_success`, `jess_sheets_backup_files` |
+| Alerts | `JessSheetsBackupStale` (>36h, paging), `JessBackupOffboxFailing` (`backup="sheets"`, quiet) |
+
+Overrides: `JESS_SHEETS_DATA`, `JESS_SHEETS_BACKUP_DIR`, `JESS_SHEETS_BACKUP_REMOTE`,
+`JESS_SHEETS_BACKUP_METRICS_PATH`. Run it once by hand after setup: the stale
+alert can't fire before the first run.
+
+**Restore.** Copy into the existing folder; replacing the folder would leave the
+running containers on the old one.
+
+```bash
+docker stop libreoffice
+mkdir -p -m 700 /tmp/sheets-restore && tar xzf /home/labadmin/libreoffice/backups/sheets-<stamp>.tar.gz -C /tmp/sheets-restore
+rsync -a /tmp/sheets-restore/sheets/ /opt/apps/libreoffice/sheets/   # add --delete to also drop newer files
+docker start libreoffice
+rm -rf /tmp/sheets-restore
+```
 
 ## Local mirror of /mnt/media
 
