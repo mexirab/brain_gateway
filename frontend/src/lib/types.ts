@@ -154,6 +154,21 @@ export interface TemperaturesResponse {
   timestamp: string;
 }
 
+/** GET /api/context: how full the brain's context was on the last chat turn. */
+export interface ContextUsage {
+  ok: boolean;
+  /** Null until the first chat turn after an orchestrator restart. */
+  used_tokens: number | null;
+  /** Null when the model server doesn't say how big its window is. */
+  window_tokens: number | null;
+  percent: number | null;
+  level: 'unknown' | 'ok' | 'warning' | 'critical';
+  warn_percent: number;
+  critical_percent: number;
+  is_voice: boolean | null;
+  measured_at: string | null;
+}
+
 /** OpenAI-style multi-part content: text plus inline (data-URI) images. */
 export type ChatContentPart =
   | { type: 'text'; text: string }

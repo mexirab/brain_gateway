@@ -197,6 +197,8 @@ class OpenAICompatibleBackend(LLMBackend):
             payload.update(extra_body)
         # Never let a caller-provided extra_body flip streaming back off.
         payload["stream"] = True
+        # Token counts in a last, choice-less chunk (context_usage.py).
+        payload["stream_options"] = {"include_usage": True}
 
         headers = {}
         if self.config.api_key:
@@ -209,6 +211,8 @@ class OpenAICompatibleBackend(LLMBackend):
             timeout=timeout,
             headers=headers,
         ) as response:
+            if response.is_error:
+                await response.aread()  # the caller reads why (context overflow)
             response.raise_for_status()
             async for line in response.aiter_lines():
                 if line and line.startswith("data: "):

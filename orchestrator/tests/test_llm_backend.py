@@ -364,6 +364,8 @@ async def test_voice_switch_on_wire_body_has_2048_and_no_template_kwargs(monkeyp
     if stream:
         expected_keys.append("stream")
     expected_keys += ["tools", "tool_choice"]
+    if stream:
+        expected_keys.append("stream_options")  # token counts for the context meter
     assert list(payload) == expected_keys
     assert payload["max_tokens"] == 2048
     assert "chat_template_kwargs" not in payload
