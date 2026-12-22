@@ -104,18 +104,44 @@ def test_note_warns_by_this_chats_size(monkeypatch):
     def note(tokens):
         return context_usage.prompt_note("", None, [{"content": "x" * (tokens * 4 - 15)}])
 
-    assert "about 50%" in note(500) and "only if the user asks" in note(500)
-    assert "start a new one soon" in note(800) and "Unless you already said so" in note(800)
+    assert "about 50%" in note(500) and "Otherwise don't mention it" in note(500)
+    assert "start a new one soon" in note(800) and "Skip that sentence only if" in note(800)
     assert "start a new chat now" in note(950)
     assert "about 100%" in note(5000)
+
+
+@pytest.mark.parametrize(("tokens", "shown"), [(36_000, "36,000"), (52_500, "52,000"), (62_000, "62,000")])
+def test_note_says_it_is_the_counter_at_every_level(monkeypatch, tokens, shown):
+    """Jess denied having a counter when the chat already held an earlier denial."""
+    monkeypatch.setattr(context_usage, "_detected_window", 65_536)
+    note = context_usage.prompt_note("", None, [{"content": "x" * (tokens * 4 - 15)}])
+    assert "Your live context counter" in note and f"about {shown} of 65,536 tokens" in note
+    assert "even if you said earlier in this chat that you have no counter" in note
+
+
+@pytest.mark.parametrize(
+    ("size", "tokens", "shown"),
+    [(65_536, 70_000, "65,536 of 65,536"), (8_192, 100, "400 of 8,192"), (1_000, 500, "500 of 1,000")],
+)
+def test_note_token_figure_is_possible_at_the_edges(monkeypatch, size, tokens, shown):
+    monkeypatch.setattr(context_usage, "_detected_window", size)
+    assert f"about {shown} tokens" in context_usage.prompt_note("", None, [{"content": "x" * (tokens * 4 - 15)}])
+
+
+@pytest.mark.parametrize("tokens", [800, 950])
+def test_the_warning_order_comes_before_the_if_asked_part(monkeypatch, tokens):
+    """The other way round, the live brain mostly skipped the warning."""
+    _window(monkeypatch)
+    note = context_usage.prompt_note("", None, [{"content": "x" * (tokens * 4 - 15)}])
+    assert note.index("Start your reply") < note.index("If the user asks")
 
 
 def test_note_uses_the_measured_ratio(monkeypatch):
     _window(monkeypatch)
     chat = [{"content": "x" * 1600}]
-    assert "only if the user asks" in context_usage.prompt_note("", None, chat)  # ~400 at the default 0.25
+    assert "Otherwise don't mention it" in context_usage.prompt_note("", None, chat)  # ~400 at the default 0.25
     context_usage.record({"prompt_tokens": 500}, 1000)
-    assert "only if the user asks" in context_usage.prompt_note("", None, chat)  # one dense turn isn't enough
+    assert "Otherwise don't mention it" in context_usage.prompt_note("", None, chat)  # one dense turn isn't enough
     for _ in range(10):
         context_usage.record({"prompt_tokens": 500}, 1000)
     assert "start a new one soon" in context_usage.prompt_note("", None, chat)  # ~800 at 0.5
@@ -263,7 +289,7 @@ def test_window_with_several_models_listed():
 
 def test_no_new_chat_advice_when_the_instructions_alone_fill_the_window(monkeypatch):
     _window(monkeypatch)
-    assert "only if the user asks" in context_usage.prompt_note("x" * 3800, None, [{"content": "hi"}])
+    assert "Otherwise don't mention it" in context_usage.prompt_note("x" * 3800, None, [{"content": "hi"}])
 
 
 async def test_streamed_overflow_is_not_sent_twice(monkeypatch):
