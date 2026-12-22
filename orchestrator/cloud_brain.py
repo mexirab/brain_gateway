@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from orchestrator import brain_slot, setup_env, shared, welcome
+from orchestrator import brain_slot, context_usage, setup_env, shared, welcome
 from orchestrator.log_config import exc_brief, exc_where
 from orchestrator.metrics import (
     ACTIVE_REQUESTS,
@@ -653,6 +653,15 @@ class CloudBrain:
         else:
             tools = self._get_all_tools()
 
+        # Jess's own reading of how full this chat is, and the order to warn
+        # when it nearly is. Last, so it stays in the per-turn part of the prompt.
+        # Not for the fallback model: its window is another size.
+        fallback_prompt = system_prompt
+        try:
+            system_prompt += context_usage.prompt_note(system_prompt, tools, messages)
+        except Exception as e:  # noqa: BLE001 — a meter must not break a chat turn
+            logger.warning("[UNIFIED] Context note failed: %s at %s", exc_brief(e), exc_where(e))
+
         # Observability: prompt-size breakdown per turn. Voice prefill is
         # dominated by tool schemas + system prompt; logging per-turn sizes
         # lets us notice regressions when new tools or prompt sections land.
@@ -689,6 +698,7 @@ class CloudBrain:
             return self._stream_loop_response(
                 messages=messages.copy(),
                 system_prompt=system_prompt,
+                fallback_prompt=fallback_prompt,
                 tools=tools,
                 model_url=model_url,
                 model_name=model_name,
@@ -712,7 +722,7 @@ class CloudBrain:
             if self._fallback_model_url:
                 routing_info["fallback"] = "fallback_model"
                 REQUEST_COUNT.labels(mode="unified_fallback").inc()
-                return await self._unified_fallback(messages, system_prompt, stream, routing_info, is_voice)
+                return await self._unified_fallback(messages, fallback_prompt, stream, routing_info, is_voice)
             return JSONResponse({"error": "Service temporarily unavailable"}, status_code=503)
 
         self._schedule_auto_learn(messages)
@@ -1020,6 +1030,7 @@ class CloudBrain:
         model_name: str,
         is_voice: bool,
         started_at: Optional[float] = None,
+        fallback_prompt: Optional[str] = None,
     ):
         """Real streaming: run the unified loop in a producer task and relay
         its gate-safe deltas as OpenAI SSE chunks while it executes.
@@ -1106,7 +1117,7 @@ class CloudBrain:
                     try:
                         result = await self._run_unified_loop(
                             messages=original_messages,
-                            system_prompt=system_prompt,
+                            system_prompt=system_prompt if fallback_prompt is None else fallback_prompt,
                             tools=self._get_all_tools(),
                             model_url=self._fallback_model_url,
                             model_name=self._fallback_model_name,

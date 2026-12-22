@@ -380,8 +380,8 @@ def test_real_app_has_no_route_the_middleware_lets_through_unchecked():
 
 # --- RequestSizeLimitMiddleware / RateLimitMiddleware ----------------------
 # They key on exact paths too, so they must read the same string the router
-# matches. request.url.path drops a decoded \t \r \n; the router's "$"
-# matches before ONE final \n, so "/x%0a" is still served by the /x route.
+# matches. request.url.path drops a decoded \t \r \n; the router doesn't, so
+# "/x%0a" is not the /x route (Starlette >= 1.11.1, see the router test below).
 
 MAX_BODY = 1_000_000  # orchestrator.MAX_BODY_SIZE default
 
@@ -434,7 +434,16 @@ def test_large_upload_path_list_matches_the_app():
 class TestLimitsUseTheRoutedPath:
     @pytest.mark.parametrize(
         "target",
-        ["/metrics%09", "/health%09", "/metrics%0d", "/%09metrics", "/metr%0aics", "/metrics%0a%0a", "/health%0d%0a"],
+        [
+            "/metrics%09",
+            "/health%09",
+            "/metrics%0d",
+            "/%09metrics",
+            "/metr%0aics",
+            "/metrics%0a",
+            "/metrics%0a%0a",
+            "/health%0d%0a",
+        ],
     )
     async def test_mangled_exempt_path_is_rate_limited(self, limits_app, target):
         # Counted like any path (served or 404 — the catch-all's "." skips a
@@ -442,15 +451,12 @@ class TestLimitsUseTheRoutedPath:
         statuses = [(await _asgi_status(limits_app, target))[0] for _ in range(4)]
         assert 429 not in statuses[:3] and statuses[3] == 429
 
-    @pytest.mark.parametrize("target", ["/metrics", "/health", "/metrics%0a"])
+    @pytest.mark.parametrize("target", ["/metrics", "/health"])
     async def test_exempt_paths_stay_exempt(self, limits_app, target):
-        # "/metrics%0a" is served by the /metrics route, so it is /metrics.
         statuses = [(await _asgi_status(limits_app, target))[0] for _ in range(5)]
         assert statuses == [200] * 5
 
-    # "%0a%0a": only ONE trailing "\n" is the router's (see the two-newline
-    # router test below), so _routed_path must not rstrip them all.
-    @pytest.mark.parametrize("suffix", ["%09", "%0d", "%0d%0a", "%0a%0a"])
+    @pytest.mark.parametrize("suffix", ["%09", "%0d", "%0a", "%0d%0a", "%0a%0a"])
     @pytest.mark.parametrize("path", LARGE_UPLOAD_PATHS)
     @pytest.mark.parametrize("method", ["POST", "PUT"])
     async def test_mangled_upload_path_gets_the_default_cap(self, limits_app, path, suffix, method):
@@ -503,44 +509,29 @@ class TestLimitsUseTheRoutedPath:
     @pytest.mark.parametrize("path", LARGE_UPLOAD_PATHS)
     async def test_upload_path_keeps_its_larger_cap(self, limits_app, path):
         headers = {"content-length": str(MAX_BODY + 1)}
-        for target in (path, path + "%0a"):
-            status, body = await _asgi_status(limits_app, target, headers=headers, method="POST")
-            assert status == 200, (target, body)
+        status, body = await _asgi_status(limits_app, path, headers=headers, method="POST")
+        assert status == 200, body
 
-    @pytest.mark.parametrize("target", ["/api/self_audit/alert%0a", "/api/self_audit/alert"])
-    async def test_webhook_cap_survives_a_trailing_newline(self, limits_app, target):
+    async def test_webhook_post_over_its_cap_is_413(self, limits_app):
         headers = {"content-length": str(64 * 1024 + 1)}
-        status, _ = await _asgi_status(limits_app, target, headers=headers, method="POST")
+        status, _ = await _asgi_status(limits_app, "/api/self_audit/alert", headers=headers, method="POST")
         assert status == 413
 
     @pytest.mark.parametrize("path", ["/api/pantry/scan", "/api/documents/suggest-name", "/api/self_audit/alert"])
-    @pytest.mark.parametrize("suffix", ["", "%0a"])
-    async def test_length_required_survives_a_trailing_newline(self, limits_app, path, suffix):
+    async def test_upload_without_a_length_is_411(self, limits_app, path):
         # Chunked (no Content-Length) upload to a route the router serves.
-        status, body = await _asgi_status(limits_app, path + suffix, method="POST")
+        status, body = await _asgi_status(limits_app, path, method="POST")
         assert status == 411, body
 
 
-@pytest.mark.parametrize("path", ["/api/self_audit/alert", "/v1/chat/completions", "/api/stt/transcribe"])
-def test_router_serves_a_path_with_one_trailing_newline(path):
-    """Why ``_routed_path`` drops one trailing "\\n": the real app serves
-    "<path>\\n" at <path>'s handler (Starlette's route regexes end in "$").
-    If a Starlette upgrade stops doing that, this fails and the removesuffix
-    in ``_routed_path`` can go."""
-    from starlette.routing import Match
-
-    import orchestrator.orchestrator as orch
-
-    scope = {"type": "http", "method": "POST", "path": path + "\n", "root_path": "", "headers": [], "query_string": b""}
-    served = [r.path for r in _leaf_routes(orch.app.router.routes) if r.matches(scope)[0] == Match.FULL]
-    assert served == [path]
-
-
-@pytest.mark.parametrize("path", ["/api/self_audit/alert", "/v1/chat/completions", "/metrics", "/health"])
-def test_router_does_not_serve_a_path_with_two_trailing_newlines(path):
-    """Why ``_routed_path`` drops exactly ONE "\\n" (removesuffix, not
-    rstrip): "$" only matches before a final newline, so "<path>\\n\\n" is not
-    <path>'s route and must not get its exemption or cap."""
+@pytest.mark.parametrize(
+    "path", ["/api/self_audit/alert", "/v1/chat/completions", "/api/stt/transcribe", "/metrics", "/health"]
+)
+def test_router_does_not_serve_a_path_with_a_trailing_newline(path):
+    """Why ``_routed_path`` needs no newline handling: the real app doesn't
+    serve "<path>\\n" at <path>'s handler. Starlette < 1.11.1 did
+    (GHSA-r9ph-x68w-rx5r), which let "<path>%0a" miss that path's caps. If
+    this fails, the starlette floor in requirements.txt was lowered."""
     from starlette.routing import Match
 
     import orchestrator.orchestrator as orch
@@ -550,5 +541,6 @@ def test_router_does_not_serve_a_path_with_two_trailing_newlines(path):
         # != NONE: a method mismatch (PARTIAL) still means the path matched.
         return [r.path for r in _leaf_routes(orch.app.router.routes) if r.matches(scope)[0] != Match.NONE]
 
-    assert path in matched("\n")  # the route exists and takes one newline
+    assert path in matched("")
+    assert path not in matched("\n")
     assert path not in matched("\n\n")

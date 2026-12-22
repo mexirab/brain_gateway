@@ -1,6 +1,11 @@
 # Brain Gateway orchestrator dependencies
 # Pin major.minor to allow patch updates but prevent breaking changes
 fastapi>=0.135,<1.0
+# Comes in through fastapi; the floor is for security fixes. 1.11.0: multipart
+# charset DoS (GHSA-g2cf-gvmv-xqv6, high). 1.11.1: routes no longer match a
+# trailing newline (GHSA-r9ph-x68w-rx5r), which _routed_path in orchestrator.py
+# relies on: never go below it. 1.11.2: route regex DoS (GHSA-c375-xmjr-3hg8).
+starlette>=1.11.2,<2.0
 uvicorn[standard]>=0.41,<1.0
 websockets>=15,<18  # ha_registry (HA WebSocket API); also pulled in by uvicorn[standard]
 httpx>=0.28,<1.0

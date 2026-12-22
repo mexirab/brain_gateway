@@ -5,10 +5,11 @@ Manages the primary model server (any GPU node running llama.cpp, vLLM, etc.).
 """
 
 import asyncio
+import contextlib
 import logging
 import time
 
-from orchestrator import shared
+from orchestrator import context_usage, shared
 from orchestrator.metrics import (
     HELIOS_START_COUNT as MODEL_START_COUNT,
 )
@@ -94,7 +95,12 @@ async def check_model_health() -> bool:
     probe = _models_probe_url(shared.MODEL_URL)
     try:
         r = await shared._http.get(probe, timeout=5)
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        # The same reply says how big the server's context window is.
+        with contextlib.suppress(Exception):
+            context_usage.note_models_response(r.json())
+        return True
     except Exception as e:
         logger.debug("[MODEL] Health check failed for %s: %s", probe, e)
         return False
