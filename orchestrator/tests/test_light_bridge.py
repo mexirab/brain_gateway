@@ -2204,7 +2204,7 @@ class TestVoiceSizeLimits:
         assert size_app.post("/light/v1/chat", content=body()).status_code == 411
         assert size_app.request("DELETE", "/light/v1/device", content=body()).status_code == 411
         assert size_app.request("GET", "/light/v1/status", content=body()).status_code == 411
-        # The exact-path voice route, spelled with the trailing newline the router still serves.
+        # The exact-path voice route, spelled with a trailing newline (the chunked check goes by prefix).
         assert size_app.post("/light/v1/voice/turn%0a", content=body()).status_code == 411
 
     def test_transfer_encoding_beside_content_length_refused(self, size_app):

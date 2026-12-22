@@ -220,6 +220,12 @@ class Settings(BaseSettings):
     # for the fastest first spoken word; turn on for a brain that takes
     # unrequested actions with thinking off (see unified_loop voice mode).
     voice_thinking_enabled: bool = False
+    # The brain's context window in tokens, for the context meter
+    # (context_usage.py). 0 = ask the model server (llama.cpp and vLLM say it).
+    brain_context_window: int = 0
+    # How full (percent) a chat may get before Jess suggests a new one; from
+    # context_usage.CRITICAL_PCT (90) she says it on every reply.
+    context_warn_pct: int = 75
 
     # -- Home Assistant (empty = disabled) ----------------------------------------
     ha_url: str = ""
@@ -1899,6 +1905,29 @@ class Settings(BaseSettings):
 
             logging.getLogger(__name__).error("[CONFIG] PANTRY_EVENTS_RETENTION_DAYS is not a whole number; using 365")
             return 365
+
+    @field_validator("brain_context_window", "context_warn_pct", mode="before")
+    @classmethod
+    def _context_meter_parse(cls, v, info):
+        """A meter must not stop the orchestrator: an unusable or out-of-range
+        value is the default, with an ERROR line. Empty = unset = the default."""
+        default = cls.model_fields[info.field_name].default
+        text = "" if v is None else str(v).strip()
+        if not text:
+            return default
+        low, high = (0, 10_000_000) if info.field_name == "brain_context_window" else (10, 90)
+        try:
+            value = int(text)
+        except ValueError:
+            value = low - 1
+        if low <= value <= high:
+            return value
+        import logging
+
+        logging.getLogger(__name__).error(
+            "[CONFIG] %s must be a whole number from %d to %d; using %d.", info.field_name.upper(), low, high, default
+        )
+        return default
 
     @field_validator("movement_steps_threshold", mode="before")
     @classmethod

@@ -5,6 +5,7 @@ import RemindersCard from '@/components/dashboard/RemindersCard';
 import FocusTimerCard from '@/components/dashboard/FocusTimerCard';
 import SystemHealthCard from '@/components/dashboard/SystemHealthCard';
 import FinanceSnapshotCard from '@/components/dashboard/FinanceSnapshotCard';
+import ContextCard from '@/components/dashboard/ContextCard';
 import TemperatureCard from '@/components/dashboard/TemperatureCard';
 import ProgressCard from '@/components/dashboard/ProgressCard';
 import AnnouncementHistoryCard from '@/components/dashboard/AnnouncementHistoryCard';
@@ -24,6 +25,7 @@ export default function DashboardPage() {
         <ProgressCard />
         <AnnouncementHistoryCard />
         <SystemHealthCard />
+        <ContextCard />
         <TemperatureCard />
         <FinanceSnapshotCard />
       </div>

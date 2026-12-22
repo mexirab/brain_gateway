@@ -68,6 +68,21 @@ ACTIVE_REQUESTS = Gauge(
     "Currently processing requests",
 )
 
+# Context meter (context_usage.py): the last chat turn on the primary model,
+# any channel. Window 0 = the server didn't say and BRAIN_CONTEXT_WINDOW is unset.
+CONTEXT_USED_TOKENS = Gauge(
+    "bgw_context_used_tokens",
+    "Tokens (prompt + reply) in the brain's context on the last chat turn (0 = none since the restart)",
+)
+CONTEXT_WINDOW_TOKENS = Gauge(
+    "bgw_context_window_tokens",
+    "Size of the brain's context window in tokens (0 = unknown)",
+)
+CONTEXT_OVERFLOWS = Counter(
+    "bgw_context_overflows_total",
+    "Chat turns answered with 'start a new chat' because the chat no longer fit the context window",
+)
+
 # -- LLM call metrics -------------------------------------------------------
 LLM_CALL_COUNT = Counter(
     "bgw_llm_calls_total",

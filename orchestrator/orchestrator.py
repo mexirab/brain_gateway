@@ -300,16 +300,15 @@ def _routed_path(request: Request) -> str:
 
     Not request.url.path: Starlette rebuilds that through urlsplit, which drops
     a decoded \\t, \\r or \\n, so "/metrics%09" read as "/metrics" (rate-limit
-    exempt) and "/api/documents%09" got the 100 MB upload cap. One trailing
-    "\\n" is dropped because the router's path regexes end in "$", which also
-    matches before a final newline: "/api/self_audit/alert%0a" IS served by
-    the alert handler and must keep its 411 and 64 KB cap. Assumes uvicorn
+    exempt) and "/api/documents%09" got the 100 MB upload cap. No newline
+    handling: "/api/documents%0a" is not served by the /api/documents route
+    since Starlette 1.11.1 (requirements.txt: 1.11.2+). Assumes uvicorn
     runs without --root-path (as BearerAuthMiddleware does): with one,
     scope["path"] would carry the prefix, so none of the sets would match —
     /health + /metrics would lose their exemptions and the alert webhook its
     411 + 64 KB cap.
     """
-    return request.scope["path"].removesuffix("\n")
+    return request.scope["path"]
 
 
 class RequestSizeLimitMiddleware(BaseHTTPMiddleware):

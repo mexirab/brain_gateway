@@ -512,6 +512,27 @@ def build() -> dict:
     ]
     row, y = grid_row(llama_row, y, heights=[8, 8, 8, 8])
     panels.extend(row)
+    context_row = [
+        timeseries(
+            "Context Window Use (last chat turn)",
+            [
+                ("bgw_context_used_tokens", "used"),
+                ("bgw_context_window_tokens", "window"),
+            ],
+            unit="short",
+            min_value=0,
+            description="Tokens in the brain's context on the last chat turn, any channel, against the window. "
+            "Near the window Jess tells the user to start a new chat. "
+            "0 used = no chat since the orchestrator restarted.",
+        ),
+        stat(
+            "Context Overflows (24h)",
+            "increase(bgw_context_overflows_total[24h])",
+            description="Chat turns that no longer fit the context window and got the fixed 'start a new chat' answer.",
+        ),
+    ]
+    row, y = grid_row(context_row, y, heights=[8, 8])
+    panels.extend(row)
 
     # -------------------------------------------------------- Helios Power Management
     r, y = row_divider("Helios Power Management", y)
