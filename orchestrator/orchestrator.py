@@ -302,7 +302,7 @@ def _routed_path(request: Request) -> str:
     a decoded \\t, \\r or \\n, so "/metrics%09" read as "/metrics" (rate-limit
     exempt) and "/api/documents%09" got the 100 MB upload cap. No newline
     handling: "/api/documents%0a" is not served by the /api/documents route
-    since Starlette 1.11.1 (the floor in requirements.txt). Assumes uvicorn
+    since Starlette 1.11.1 (requirements.txt: 1.11.2+). Assumes uvicorn
     runs without --root-path (as BearerAuthMiddleware does): with one,
     scope["path"] would carry the prefix, so none of the sets would match —
     /health + /metrics would lose their exemptions and the alert webhook its

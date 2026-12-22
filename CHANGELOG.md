@@ -19,7 +19,7 @@ The dashboard resends the whole chat on every turn and nothing trims it. Past th
 - Streamed model requests ask for token counts (`stream_options.include_usage`), which the `LLM probe (stream)` log line now shows.
 
 ### Security
-- **Starlette floor `>=1.11.2`** (it was unpinned; the live image had 1.10.0): fixes a high-severity multipart charset DoS (GHSA-g2cf-gvmv-xqv6) and a trailing-newline route match (GHSA-r9ph-x68w-rx5r). `/path%0a` is now a 404, so `_routed_path()` no longer strips a newline.
+- **Starlette floor `>=1.11.2`** (it was unpinned; the live image had 1.10.0): fixes a high-severity multipart charset DoS (GHSA-g2cf-gvmv-xqv6) and a trailing-newline route match (GHSA-r9ph-x68w-rx5r). `/path%0a` no longer matches a literal route, so `_routed_path()` no longer strips a newline.
 
 ### Upgrade
 Nothing required: llama.cpp and vLLM report their window. For another server, set `BRAIN_CONTEXT_WINDOW`.
