@@ -30,6 +30,7 @@ All orchestrator endpoints live on port 8888. Many endpoints require `Authorizat
 | GET | `/api/ha/entities` | Entities chat/dashboard may control (listed domains, not denied) |
 | POST | `/api/ha/command` | One guarded HA call (natural-language or structured) |
 | GET | `/api/temperatures` | Temperature sensor readings from HA |
+| GET | `/api/context` | How full the brain's context was on the last chat turn |
 
 **`GET /api/ha/entities`** → `{total, rooms_available, state_ok, controllable: {domain: [entity]}}`. Only `HA_LISTED_DOMAINS` and entities not denied by `ha_guard` (Helios plug, `HA_TOOL_DENY_ENTITIES`); entities hidden in HA are omitted (listing only — not an access control; chat and `/api/ha/command` can still target them); device-setting entities ARE listed (the `/home` Device settings card) but only the structured `/api/ha/command` body may change them; empty domains omitted; `total` counts only what's shown (vacuum etc. hidden). Raw HA entity count: `/health` → `ha_entities`.
 
@@ -630,6 +631,17 @@ The unified loop enforces `MAX_TOOL_RESULT_CHARS = 8000` (~2000 tokens) on every
 **Error text:** an exception a handler doesn't catch comes back as `Error executing <tool>: <text>` (`Service temporarily unavailable: <text>` for a `TransientError`), with `redaction.redact_secrets()` applied first: every configured setting named `*_token` / `*_key` / `*_password` / `*_secret` (8+ chars) becomes `<redacted>`, so does the `api_key` the profile YAML gave a model or TTS backend (`shared.primary_backend` / `fallback_backend` / `tts_backend`), and so does a URL's `user:pass@`. It is a backstop: handlers return class-only error text themselves (`helios_power`, the Paperless upload, Grist, Paperless read, travel time; `home_assistant` gives `Failed: <Class>` when HA can't be reached, HA's status and first 100 chars of its error text, scrubbed, when it answers with an error; its log line carries only `ExecutionResult.reason`), and it can't catch a secret that isn't a setting or appears escaped. The same scrub runs on every log line as `redaction.RedactSecretsFilter` (root handler, uvicorn's handler, the `check_system` ring buffer), message and traceback; if it fails, the line becomes `[log line withheld: rendering or redaction failed]: <Class> (<module>:<line>)` and `bgw_log_lines_withheld_total` counts it. `test_redaction.py` pins which settings count as secrets. The unified loop's own backstop (an exception escaping `execute_tool`) gives the model a generic retry line and logs `<Class> at <file:line in func>` (`log_config.exc_where`), no traceback.
 
 **Design implication:** Tools must not be designed around returning large blobs (full email threads, long document text, etc.). Summarize or paginate at the tool handler level — the cap is a safety net, not a substitute for well-scoped tool output.
+
+## Context Meter
+
+`context_usage.py`. The model keeps nothing between turns: every request resends the prompt, the tool schemas and the whole chat, and the dashboard never trims a chat, so a long one ends up too big for the window.
+
+- **Measured:** `usage` from each round on the primary model (streamed requests send `stream_options.include_usage`). "Primary" = `MODEL_URL` + `MODEL_NAME`, not "isn't the fallback": both may be the same server. The fallback model and background brain calls aren't counted. In memory, so empty after a restart.
+- **`GET /api/context`** → `{ok, used_tokens, window_tokens, percent, level: unknown|ok|warning|critical, warn_percent, critical_percent, is_voice, measured_at}`: the last turn on **any** channel (a short voice command replaces a long chat's reading). `used_tokens` null = no turn since the restart; `window_tokens` / `percent` null = window unknown. Sizes only, no chat text; on the kiosk allow-list.
+- **Jess's reading:** `prompt_note()` adds one `[CONTEXT SPACE]` line at the very end of the system prompt (per-turn part), an estimate for *this* chat from its characters and a smoothed tokens-per-character ratio. From `CONTEXT_WARN_PCT` it tells her to suggest a new chat once, from 90 % on every reply. **The warning opens the reply, never closes it:** `ha_intent` / `tool_intent` accept a bare "yes" only when the reply it answers ends with Jess's question. It is a soft prompt rule; the card is the hard signal. No suggestion when her own instructions alone fill the window (a new chat wouldn't help).
+- **Too full to answer:** a context-size HTTP 400 (llama.cpp `exceed_context_size_error`, vLLM / OpenAI wording), or a blank `finish_reason=length` reply with the window ≥ 98 % used, gets a fixed "start a new chat" reply instead of the generic apology, without a second request. If a tool already ran that turn, it says to check before asking again. Counted in `bgw_context_overflows_total`. A visible reply cut off by a full window isn't flagged.
+
+---
 
 ## Tool-Call Loop Guards
 

@@ -135,6 +135,8 @@ All metrics defined in `orchestrator/metrics.py`. Source of truth is that file â
 | `bgw_request_duration_seconds` | Histogram | mode | Whole chat turn incl. tool rounds; real-streamed turns observed when the SSE stream ends (since 2026-10-25) |
 | `bgw_request_errors_total` | Counter | mode, error_type | Request errors |
 | `bgw_active_requests` | Gauge | | In-flight chat turns (streamed ones until the stream ends; not auto_learn / photo-scan / meal-planner brain calls) |
+| `bgw_context_used_tokens` / `bgw_context_window_tokens` | Gauge | | Context used by the last chat turn, and the brain's window (used 0 = no chat since restart) |
+| `bgw_context_overflows_total` | Counter | | Chat turns that no longer fit the window ("start a new chat" reply) |
 | `bgw_llm_calls_total` | Counter | model, purpose | LLM API calls (model: primary/fallback, purpose: conversation/tool_loop/final) |
 | `bgw_llm_call_duration_seconds` | Histogram | model, purpose | LLM call latency |
 | `bgw_llm_call_errors_total` | Counter | model, error_type | LLM call failures |

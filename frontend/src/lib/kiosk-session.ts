@@ -26,6 +26,7 @@ export const KIOSK_PROXY_GETS: readonly string[] = [
   '/api/announcements/history?limit=15', // AnnouncementHistoryCard
   '/api/announcements/stats',
   '/api/temperatures', // TemperatureCard
+  '/api/context', // ContextCard (token counts only, no chat text)
   '/api/finance/budget/current', // FinanceSnapshotCard
   '/api/finance/game-state',
 ];

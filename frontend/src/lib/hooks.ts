@@ -28,6 +28,7 @@ const POLL = {
   announcementsCard: 30_000,
   announcementsPage: 15_000,
   temperature: 60_000,
+  context: 15_000,
   selfcare: 30_000,
   shopping: 10_000,
   tasks: 15_000,
@@ -103,6 +104,11 @@ export function useTemperatures(config?: SWRConfiguration) {
     refreshInterval: POLL.temperature,
     ...config,
   });
+}
+
+/** How full Jess's context was on the last chat turn (ContextCard). */
+export function useContextUsage(config?: SWRConfiguration) {
+  return useSWR('context-usage', () => api.contextUsage(), { refreshInterval: POLL.context, ...config });
 }
 
 export function useSelfcareToday(config?: SWRConfiguration) {

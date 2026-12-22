@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from orchestrator import audio_stream, calendar_sources, reminder_actions, shared
+from orchestrator import audio_stream, calendar_sources, context_usage, reminder_actions, shared
 from orchestrator.bearer_auth import bearer_token_matches
 from orchestrator.exceptions import TransientError
 from orchestrator.focus_manager import tool_start_focus, tool_stop_focus
@@ -920,6 +920,12 @@ async def get_temperatures() -> dict:
         "estimated_monthly_cooling_cost": monthly_cooling_cost,
         "timestamp": datetime.now().isoformat(),
     }
+
+
+@router.get("/api/context")
+async def get_context_usage() -> dict:
+    """How full the brain's context was on the last chat turn (dashboard card). Sizes only."""
+    return {"ok": True, **context_usage.snapshot()}
 
 
 # ---------------------------------------------------------------------------

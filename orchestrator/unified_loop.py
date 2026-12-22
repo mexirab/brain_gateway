@@ -12,12 +12,13 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from orchestrator import shared, tool_intent
+from orchestrator import context_usage, shared, tool_intent
 from orchestrator.ha_intent import TRUSTED_RESULT_TOOLS, UNREQUESTED_RESULT, Assessment, assess, check_call
 from orchestrator.llm_backend import thinking_off_kwargs
 from orchestrator.log_config import content_shape, exc_brief, exc_where
 from orchestrator.metrics import (
     CHAT_STREAM_OUTCOME,
+    CONTEXT_OVERFLOWS,
     EMPTY_REPLY_TOTAL,
     LLM_CALL_COUNT,
     LLM_CALL_ERRORS,
@@ -287,7 +288,7 @@ async def _stream_model_round(
     downgraded to "the stream ended here" so the caller can't double-send
     text by retrying. Returns:
         {"content", "tool_calls", "finish_reason", "emitted", "reasoning_len",
-         "reasoning_has_tool_marker", "error": Exception | None}
+         "reasoning_has_tool_marker", "usage": dict | None, "error": Exception | None}
     """
     gate = StreamGate()
     parts: List[str] = []
@@ -307,6 +308,7 @@ async def _stream_model_round(
     # test would miss most real occurrences — the exact silent-zero failure this
     # instrumentation exists to avoid.
     reasoning_parts: List[str] = []
+    usage: Dict[str, Any] | None = None
     error: Exception | None = None
 
     try:
@@ -328,6 +330,7 @@ async def _stream_model_round(
                 chunk = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            usage = chunk.get("usage") or usage
             choice = (chunk.get("choices") or [{}])[0]
             if choice.get("finish_reason"):
                 finish_reason = choice["finish_reason"]
@@ -394,6 +397,7 @@ async def _stream_model_round(
         "emitted": emitted,
         "reasoning_len": reasoning_len,
         "reasoning_has_tool_marker": bool(_TOOL_CALL_MARKER_RE.search("".join(reasoning_parts))),
+        "usage": usage,
         "error": error,
     }
 
@@ -819,6 +823,17 @@ async def run_unified_tool_loop(
                 logger.warning("[%s] Final emit failed: %s at %s", label, exc_brief(e), exc_where(e))
         return _remember_reply(text, canned=canned)
 
+    async def _overflowed(error: Optional[BaseException] = None) -> str:
+        """The chat no longer fits the context window: say so, since the model
+        can't. ``error``: the server's refusal (None = it had no room left to
+        answer in, already recorded)."""
+        CONTEXT_OVERFLOWS.inc()
+        logger.warning("[%s] Chat no longer fits the context window", label)
+        if error is not None and on_primary:
+            context_usage.record_overflow(error, is_voice=is_voice)
+        text = context_usage.OVERFLOW_REPLY_AFTER_TOOLS if executed_calls else context_usage.OVERFLOW_REPLY
+        return await _finalize(text, already_streamed=False, canned=True)
+
     async def _forced_final(instruction: str, fallback: str) -> str:
         """One tool-less model call for the closing words: the model only
         repeated calls, or kept trying device calls the user didn't ask for."""
@@ -840,10 +855,14 @@ async def run_unified_tool_loop(
             )
             LLM_CALL_COUNT.labels(model=model_name, purpose="unified_final").inc()
             LLM_CALL_LATENCY.labels(model=model_name, purpose="unified_final").observe(time.time() - _final_t0)
+            if on_primary:
+                context_usage.record(final_resp.get("usage"), is_voice=is_voice)
             final_content = final_resp.get("choices", [{}])[0].get("message", {}).get("content", "")
             return await _finalize(clean_response(final_content), already_streamed=False)
         except Exception as e:
             LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
+            if context_usage.overflow_from_error(e):
+                return await _overflowed(e)
             logger.error("[%s] Final response failed: %s at %s", label, exc_brief(e), exc_where(e))
             return await _finalize(fallback, already_streamed=False, canned=True)
 
@@ -880,6 +899,11 @@ async def run_unified_tool_loop(
     valid_tool_names = {t["function"]["name"] for t in tools if "function" in t}
 
     executed_calls = set()
+
+    # The context meter follows the primary brain only: a fallback model has
+    # its own window. Matched as "is the primary", not "isn't the fallback":
+    # an install may point both at the same server and model (Jupiter does).
+    on_primary = model_url == shared.MODEL_URL and model_name == shared.MODEL_NAME
 
     # The user's own words this turn, read before the loop appends its own
     # "respond naturally" user turns: every round's home_assistant calls are
@@ -931,6 +955,8 @@ async def run_unified_tool_loop(
             break
         logger.info("[%s] Round %d/%d", label, round_num + 1, round_limit)
 
+        # Sized before the call: the loop appends to `messages` afterwards.
+        sent_chars = context_usage.prompt_chars(system_prompt, tools, messages) if on_primary else 0
         _llm_t0 = time.time()
         llm_resp = None
         if stream_backend is not None:
@@ -947,7 +973,11 @@ async def run_unified_tool_loop(
             )
             LLM_CALL_COUNT.labels(model=model_name, purpose="unified_loop").inc()
             LLM_CALL_LATENCY.labels(model=model_name, purpose="unified_loop").observe(time.time() - _llm_t0)
-            if sr["error"] is not None and sr["emitted"] == 0:
+            if sr["error"] is not None and sr["emitted"] == 0 and context_usage.overflow_from_error(sr["error"]):
+                # A buffered retry would be refused the same way.
+                LLM_CALL_ERRORS.labels(model=model_name, error_type=type(sr["error"]).__name__).inc()
+                return await _overflowed(sr["error"])
+            elif sr["error"] is not None and sr["emitted"] == 0:
                 # Clean failure before anything reached the client — a
                 # buffered retry below is safe and can't double-send text.
                 LLM_CALL_ERRORS.labels(model=model_name, error_type=type(sr["error"]).__name__).inc()
@@ -984,11 +1014,14 @@ async def run_unified_tool_loop(
                             },
                             "finish_reason": sr["finish_reason"],
                         }
-                    ]
+                    ],
+                    "usage": sr["usage"],
                 }
                 logger.info(
-                    "[%s] LLM probe (stream): raw_len=%d reasoning_len=%d emitted=%d tool_calls=%d finish=%s elapsed=%.2fs",
+                    "[%s] LLM probe (stream): prompt_toks=%s completion_toks=%s raw_len=%d reasoning_len=%d emitted=%d tool_calls=%d finish=%s elapsed=%.2fs",
                     label,
+                    (sr["usage"] or {}).get("prompt_tokens"),
+                    (sr["usage"] or {}).get("completion_tokens"),
                     len(sr["content"]),
                     sr["reasoning_len"],
                     sr["emitted"],
@@ -1015,6 +1048,8 @@ async def run_unified_tool_loop(
                 LLM_CALL_LATENCY.labels(model=model_name, purpose="unified_loop").observe(time.time() - _llm_t0)
             except Exception as e:
                 LLM_CALL_ERRORS.labels(model=model_name, error_type=type(e).__name__).inc()
+                if context_usage.overflow_from_error(e):
+                    return await _overflowed(e)
                 logger.error("[%s] Call failed: %s at %s", label, exc_brief(e), exc_where(e))
                 return await _finalize(
                     "Sorry, I couldn't complete that action. Please try again.", already_streamed=False, canned=True
@@ -1040,6 +1075,9 @@ async def run_unified_tool_loop(
                 (llm_resp.get("choices") or [{}])[0].get("finish_reason"),
                 time.time() - _llm_t0,
             )
+
+        if on_primary:
+            context_usage.record(llm_resp.get("usage"), sent_chars, is_voice=is_voice)
 
         choice = llm_resp.get("choices", [{}])[0]
         message = choice.get("message", {})
@@ -1125,6 +1163,17 @@ async def run_unified_tool_loop(
         if retry_text_only and tool_calls:
             logger.info("[%s] Ignoring %d tool call(s) in the post-tool empty-reply retry", label, len(tool_calls))
             tool_calls = []
+
+        # Nothing visible because the prompt left no room to answer in: a retry
+        # would end the same way.
+        if (
+            on_primary
+            and not tool_calls
+            and choice.get("finish_reason") == "length"
+            and not clean_response(content).strip()
+            and context_usage.is_full(llm_resp.get("usage"))
+        ):
+            return await _overflowed()
 
         # No tool calls and nothing visible: the model ended its turn
         # immediately (or only echoed the <think></think> prefill). Nothing
