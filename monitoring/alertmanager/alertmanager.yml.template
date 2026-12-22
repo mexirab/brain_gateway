@@ -114,7 +114,7 @@ route:
     # they all fell through to "null" — the UPS exporter sat dead for three
     # months unnoticed.
     - matchers:
-        - alertname=~"UPSOnBattery|UPSLowBattery|OrchestratorDown|NodeDown|MorningBriefingStale|EveningBriefingStale|GoogleTokenRefreshStale|SchedulerJobsMissed|JessBackupStale|JessHABackupStale|JessCalendarBackupStale|JessActualBackupStale|JessGristBackupStale|LoggingMountMissing|DocumentsMountMissing|MediaMountMissing|PrometheusNotIngesting|EmbeddingModelBroken|ClosetTemperatureCritical|HeliosPoweredButUnreachable"
+        - alertname=~"UPSOnBattery|UPSLowBattery|OrchestratorDown|NodeDown|MorningBriefingStale|EveningBriefingStale|GoogleTokenRefreshStale|SchedulerJobsMissed|JessBackupStale|JessHABackupStale|JessCalendarBackupStale|JessActualBackupStale|JessGristBackupStale|JessSheetsBackupStale|LoggingMountMissing|DocumentsMountMissing|MediaMountMissing|PrometheusNotIngesting|EmbeddingModelBroken|ClosetTemperatureCritical|HeliosPoweredButUnreachable"
       receiver: "pushover"
     # Non-paging tier: comfort-feature staleness that should surface without
     # a priority-1 page at midnight. Same Pushover creds, priority 0 (respects

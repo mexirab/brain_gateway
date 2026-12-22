@@ -1,0 +1,32 @@
+#!/bin/bash
+# Runs inside the LibreOffice container at session start: opens a blank
+# spreadsheet, and another whenever LibreOffice is closed.
+# First start only: seed the settings below; later changes in Tools > Options stick.
+PROFILE="$HOME/.config/libreoffice/4/user"
+if [ ! -f "$PROFILE/registrymodifications.xcu" ]; then
+  mkdir -p "$PROFILE"
+  cat > "$PROFILE/registrymodifications.xcu" <<'XCU'
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Setup/Product"><prop oor:name="ooSetupLastVersion" oor:op="fuse"><value>25.8</value></prop></item>
+<item oor:path="/org.openoffice.Office.Recovery/AutoSave"><prop oor:name="Enabled" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Recovery/AutoSave"><prop oor:name="TimeIntervall" oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Office.Recovery/AutoSave"><prop oor:name="UserAutoSaveEnabled" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
+</oor:items>
+XCU
+fi
+# Open and Save start in the "documents" folder. Point it at the one Jess reads
+# and the backup copies: a sheet saved elsewhere would miss both.
+printf 'XDG_DOCUMENTS_DIR="$HOME/Spreadsheets"\nXDG_DESKTOP_DIR="$HOME/Spreadsheets"\n' > "$HOME/.config/user-dirs.dirs"
+cd "$HOME/Spreadsheets" || exit 1
+while true; do
+  # Nothing is running here, so a lock is left over from a killed container.
+  # LibreOffice would stop and ask whether another user has it open.
+  rm -f "$HOME/.config/libreoffice/4/.lock"
+  soffice --calc
+  sleep 2
+done

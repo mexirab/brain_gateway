@@ -588,6 +588,16 @@ SPREADSHEET_TOTAL = Counter(
     ["action", "result"],
 )
 
+SHEET_FILES_TOTAL = Counter(
+    "bgw_sheet_files_total",
+    "Reads of the user's LibreOffice spreadsheet files by the sheet_files tool",
+    # action: list | read
+    # result: ok | disabled | folder_unavailable (mount missing) | no_file |
+    #         unknown_file | ambiguous_file | unknown_tab | unreadable | too_large |
+    #         encrypted | bad_file | busy | timeout | other
+    ["action", "result"],
+)
+
 CALCULATE_TOTAL = Counter(
     "bgw_calculate_total",
     "Programs run by the calculate tool (returned as text, so failures never reach bgw_tool_call_errors_total)",

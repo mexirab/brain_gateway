@@ -4,6 +4,22 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — LibreOffice in the browser, and Jess can read your spreadsheets (2026-12-22)
+
+### Why
+Grist has no A1-style formulas: something as simple as `=SUM(A3:A9)` isn't possible. The owner wanted an ordinary spreadsheet on Jupiter that Jess can read.
+
+### Added
+- **`libreoffice/`** (own compose project, optional): LibreOffice streamed to the browser at `:8486`, tailnet only. The image has no login, so it sits on an internal network (no internet, LAN or tailnet) behind a Caddy gate that admits one Tailscale login and strips cookies. Opens straight into a blank sheet, saves into one folder, autosaves every 2 minutes. Runbook: `docs/LIBREOFFICE.md`.
+- **`sheet_files` tool** (default off, `SHEET_FILES_ENABLED`): lists and reads `.ods` / `.xlsx` files, read-only, with formula results. Files are parsed in a child process with memory and CPU limits (`sheet_parser.py`).
+- **Nightly backup** `libreoffice/backup_sheets.sh` + paging `JessSheetsBackupStale`; the off-box alert covers it as `backup="sheets"`.
+- Metric `bgw_sheet_files_total{action,result}`. `libreoffice/` is a refused path for the coder box.
+
+### Upgrade
+Nothing changes until it is set up: follow `docs/LIBREOFFICE.md` → Set up. Grist is untouched.
+
+---
+
 ## [Unreleased] — Context meter: Jess knows when a chat is nearly full (2026-12-22)
 
 ### Why

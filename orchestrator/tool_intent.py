@@ -651,6 +651,7 @@ UNGATED_TOOLS = frozenset(
         "analyze_image",
         "paperless_search",
         "paperless_read",
+        "sheet_files",
         "check_claude_activity",
         "workout_status",
         "generate_workout",

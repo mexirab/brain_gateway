@@ -123,6 +123,7 @@ REFUSED_PREFIXES = (
     "radicale/",
     "actual/",
     "grist/",
+    "libreoffice/",
     "monitoring/",
     "models/",
 )

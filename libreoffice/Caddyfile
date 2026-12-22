@@ -1,0 +1,47 @@
+# Gatekeeper in front of LibreOffice (docker-compose.yml explains why).
+# Only the owner's Tailscale login gets through: Tailscale Serve sets
+# Tailscale-User-Login on each proxied request and strips client-sent copies.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# A page on another site, open in the owner's browser, could otherwise drive
+	# the session: its WebSocket would carry the owner's login too.
+	@foreign {
+		header Origin *
+		not header Origin {$SHEETS_ORIGIN}
+	}
+	handle @foreign {
+		respond "Not allowed" 403
+	}
+
+	@owner header Tailscale-User-Login {$SHEETS_OWNER_LOGIN}
+	handle @owner {
+		# Another site may not frame the session or have the page talk to it.
+		header {
+			>Content-Security-Policy "frame-ancestors 'none'; connect-src 'self' blob: data:; form-action 'self'"
+			>X-Frame-Options DENY
+			>Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			>Referrer-Policy no-referrer
+		}
+		reverse_proxy libreoffice:3000 {
+			header_up -Tailscale-User-*
+			# Cookies ignore the port: without this the container would get the
+			# dashboard's login cookie, and could overwrite it.
+			header_up -Cookie
+			header_up -Authorization
+			header_down -Set-Cookie
+		}
+	}
+
+	handle {
+		respond "Not allowed" 403
+	}
+}

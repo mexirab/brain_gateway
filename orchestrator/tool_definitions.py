@@ -1416,6 +1416,31 @@ STATIC_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "sheet_files",
+            "description": (
+                "Read the spreadsheet files the user makes in LibreOffice (.ods, .xlsx). list: the files, newest "
+                "first. read: one tab's cells by row number and column letter, with formula results, as last saved. "
+                "Read-only: you can't change these files. Not for the user's budget or spending."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "read"]},
+                    "file": {"type": "string", "description": "read: file name, or a part of it that fits one file."},
+                    "tab": {"type": "string", "description": "read: tab name (default: the first tab)."},
+                    "start_row": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "read: first row to show (default 1), to continue a long tab.",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "check_claude_activity",
             "description": "Check what Claude Code (the CLI coding assistant) has been working on recently. Use this when the user asks you to troubleshoot something that may have just changed, says 'what did I just do with Claude Code', mentions code they were editing, or asks you to help diagnose something that might be related to recent changes. Returns recent turns, files touched, or the current live session.",
             "parameters": {
@@ -1991,6 +2016,10 @@ PAPERLESS_TOOL_NAMES: frozenset[str] = frozenset({"paperless_save", "paperless_s
 # on incomplete config); the handler stays registered and self-gates.
 GRIST_TOOL_NAMES: frozenset[str] = frozenset({"spreadsheet"})
 
+# LibreOffice spreadsheet files, read-only (sheet_files.py) — hidden unless
+# SHEET_FILES_ENABLED; the handler stays registered and self-gates.
+SHEET_FILES_TOOL_NAMES: frozenset[str] = frozenset({"sheet_files"})
+
 # Research helper — hidden unless RESEARCH_HELPER_ENABLED; the handler stays
 # registered and self-gates. Not in the voice subset (a lookup takes ~1 min).
 RESEARCH_TOOL_NAMES: frozenset[str] = frozenset({"look_it_up"})
@@ -2033,6 +2062,7 @@ def _refresh_tool_caches() -> None:
         getattr(shared, "HELIOS_WAKE_ENABLED", False),
         getattr(shared, "PAPERLESS_ENABLED", False),
         getattr(shared, "GRIST_ENABLED", False),
+        getattr(shared, "SHEET_FILES_ENABLED", False),
         getattr(shared, "RESEARCH_HELPER_ENABLED", False),
         getattr(shared, "COMFYUI_ENABLED", False),
         getattr(shared, "MUSIC_ENABLED", False),
@@ -2055,6 +2085,8 @@ def _refresh_tool_caches() -> None:
             static = [t for t in static if t.get("function", {}).get("name") not in PAPERLESS_TOOL_NAMES]
         if not getattr(shared, "GRIST_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in GRIST_TOOL_NAMES]
+        if not getattr(shared, "SHEET_FILES_ENABLED", False):
+            static = [t for t in static if t.get("function", {}).get("name") not in SHEET_FILES_TOOL_NAMES]
         if not getattr(shared, "RESEARCH_HELPER_ENABLED", False):
             static = [t for t in static if t.get("function", {}).get("name") not in RESEARCH_TOOL_NAMES]
         if not getattr(shared, "COMFYUI_ENABLED", False):
