@@ -411,7 +411,7 @@ Grafana runs on Jupiter, bound to 127.0.0.1:3000 — browse via https://jupiter-
 | Brain Gateway | `brain-gateway-overview` | `brain_gateway_sre.py` | Primary SRE dashboard — request rates, latency, tools, LLM + llama-server health, every subsystem row. Start here: https://jupiter-amds.tail74fc4a.ts.net:3000/d/brain-gateway-overview |
 | Jess Glance | `jess-glance` | `jess_glance.py` | The closet kiosk's at-a-glance board (viewer user `closet-kiosk`) |
 | Homelab Infrastructure | `homelab-infra` | `homelab_infra.py` | Nodes online, CPU / memory / disk / network per node, GPU temps + utilization, closet temperature |
-| UPS / Power Chain | `ups-power-chain` | `ups.py` | Helios UPS via `nut-exporter` |
+| UPS / Power Chain | `ups-power-chain` | `ups.py` | Every UPS on Jupiter's USB via host NUT + `nut-exporter` (`apc`, `goldenmate`) |
 
 Edits made in the Grafana UI are lost on the next build: change the builder and re-run `build.py`.
 

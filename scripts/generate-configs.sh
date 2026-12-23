@@ -120,11 +120,54 @@ elif [[ -n "${DEADMAN_WEBHOOK_TOKEN:+set}" ]]; then
     DEADMAN_ON=1
 fi
 
+# UPS gate (host NUT on Jupiter, monitoring/README.md -> UPS): NUT_UPS_NAMES is
+# the comma list of ups.conf section names the nut-exporter serves, e.g.
+# "apc,goldenmate". Unset = no UPS: the prometheus `nut` job is stripped, so a
+# box without one never fires UPSExporterDown. Each name becomes a scrape target
+# and the `ups` label, so anything but [A-Za-z0-9_-] (or a repeat, compared
+# case-insensitively like upsd does) fails the render.
+UPS_ON=0
+export NUT_UPS_TARGETS=""
+_ups_list="${NUT_UPS_NAMES:-}"
+_ups_list="${_ups_list// /}"
+_profiles="${COMPOSE_PROFILES:-}"
+_profiles="${_profiles// /}"
+_ups_fail() {
+    echo -e "  ${RED}FAIL${NC}: NUT_UPS_NAMES must be distinct ups.conf names ([A-Za-z0-9_-], comma-separated), got '${NUT_UPS_NAMES}'"
+    exit 1
+}
+if [[ -n "$_ups_list" ]]; then
+    # Whole string first: `read` stops at a newline, so a multi-line value would
+    # otherwise drop every name after the first without a word.
+    [[ "$_ups_list" =~ ^[A-Za-z0-9_,-]+$ ]] || _ups_fail
+    _ups_seen=","
+    # The appended comma keeps a trailing empty entry ("apc,") so it fails below.
+    IFS=',' read -r -a _ups_names <<<"${_ups_list},"
+    for _ups in "${_ups_names[@]}"; do
+        if [[ ! "$_ups" =~ ^[A-Za-z0-9_-]{1,32}$ || "$_ups_seen" == *",${_ups,,},"* ]]; then
+            _ups_fail
+        fi
+        _ups_seen+="${_ups,,},"
+        NUT_UPS_TARGETS+="${NUT_UPS_TARGETS:+, }'${_ups}'"
+    done
+    NUT_UPS_TARGETS="[${NUT_UPS_TARGETS}]"
+    UPS_ON=1
+    case ",${_profiles}," in
+        *,ups,*) ;;
+        *) echo -e "  ${YELLOW}WARN${NC}: NUT_UPS_NAMES is set but COMPOSE_PROFILES has no 'ups': the nut-exporter container won't start and UPSExporterDown will fire" ;;
+    esac
+else
+    case ",${_profiles}," in
+        *,ups,*) echo -e "  ${YELLOW}WARN${NC}: COMPOSE_PROFILES has 'ups' but NUT_UPS_NAMES is empty: the nut-exporter runs, nothing scrapes it, and no UPS alert can fire" ;;
+    esac
+fi
+
 echo ""
 echo "Using configuration:"
 echo "  NODE_JUPITER_IP: ${NODE_JUPITER_IP}  (hub, monitoring stack, TTS on an RTX 5080)"
 echo "  NODE_HELIOS_IP:  ${NODE_HELIOS_IP}  (primary LLM, STT)"
 echo "  NODE_SATURN_IP:  ${NODE_SATURN_IP}  (off-box backups, dead-man's switch)"
+echo "  NUT_UPS_NAMES:   ${_ups_list:-(unset: no UPS scrape job)}"
 echo ""
 
 # Validate a candidate render before it touches the live bind mount — a
@@ -276,12 +319,16 @@ if [[ "$DEADMAN_ON" == 0 && -f "$prom_template" ]]; then
     strip_block deadman "$prom_template"
     prom_template="$STRIPPED"
 fi
+if [[ "$UPS_ON" == 0 && -f "$prom_template" ]]; then
+    strip_block ups "$prom_template"
+    prom_template="$STRIPPED"
+fi
 # Temp templates are removed by the EXIT trap, on this failure path too.
 prom_rc=0
 render_template \
     "$prom_template" \
     "${PROJECT_DIR}/monitoring/prometheus/prometheus.yml" \
-    '${NODE_JUPITER_IP} ${NODE_SATURN_IP} ${NODE_HELIOS_IP} ${NODE_HA_IP} ${SERVICE_ORCHESTRATOR_PORT} ${SERVICE_TTS_PORT} ${SERVICE_STT_PORT} ${MONITORING_GPU_EXPORTER_PORT} ${DEADMAN_HOST} ${DEADMAN_PORT} ${JUPITER_TTS_GPU_UUID_BARE}' \
+    '${NODE_JUPITER_IP} ${NODE_SATURN_IP} ${NODE_HELIOS_IP} ${NODE_HA_IP} ${SERVICE_ORCHESTRATOR_PORT} ${SERVICE_TTS_PORT} ${SERVICE_STT_PORT} ${MONITORING_GPU_EXPORTER_PORT} ${DEADMAN_HOST} ${DEADMAN_PORT} ${JUPITER_TTS_GPU_UUID_BARE} ${NUT_UPS_TARGETS}' \
     "" \
     prometheus \
     prometheus.yml.template || prom_rc=$?

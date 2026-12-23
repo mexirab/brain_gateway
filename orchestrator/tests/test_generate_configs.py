@@ -473,7 +473,7 @@ def test_begin_end_markers_pair_up_in_templates(sub):
     import re
 
     text = (_MON / sub / f"{sub}.yml.template").read_text()
-    for kind in ("deadman", "self-investigator", "llama-auth"):
+    for kind in ("deadman", "self-investigator", "llama-auth", "ups"):
         begins = len(re.findall(rf"^\s*# BEGIN {kind}( |$)", text, re.M))
         ends = len(re.findall(rf"^\s*# END {kind}( |$)", text, re.M))
         assert begins == ends, (sub, kind, begins, ends)
@@ -575,3 +575,115 @@ def test_tts_probe_uses_the_host_gateway_name(project):
     assert len(tts) == 1
     assert tts[0]["targets"] == ["http://host.docker.internal:8004/health"]
     assert tts[0]["labels"]["node"] == "jupiter"
+
+
+# -- UPS scrape job (NUT_UPS_NAMES, monitoring/README.md -> UPS) ---------------
+# The prometheus `nut` job renders only with NUT_UPS_NAMES: one target per
+# ups.conf name, all scraping the nut-exporter on host.docker.internal:9199. Without
+# it a box with no UPS would fire UPSExporterDown forever. The names become
+# YAML list items and the `ups` label, so anything odd fails the render.
+
+
+def test_ups_names_render_one_target_each_on_jupiter(project):
+    r = _run(project, {"NUT_UPS_NAMES": "apc,goldenmate", "COMPOSE_PROFILES": "advanced,ups"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    nut = _prom_jobs(_prom(project)[0])["nut"]
+    assert nut["static_configs"] == [{"targets": ["apc", "goldenmate"], "labels": {"node": "jupiter"}}]
+    assert nut["metrics_path"] == "/ups_metrics"
+    # Each target becomes the ?ups= param + the `ups` label.
+    assert {"source_labels": ["__address__"], "target_label": "ups"} in nut["relabel_configs"]
+    assert {"source_labels": ["__address__"], "target_label": "__param_ups"} in nut["relabel_configs"]
+    # Docker's bridge gateway, never the LAN IP: the exporter takes query params from any caller.
+    assert {"target_label": "__address__", "replacement": "host.docker.internal:9199"} in nut["relabel_configs"]
+    assert "COMPOSE_PROFILES has no 'ups'" not in r.stdout
+
+
+def test_ups_names_ignore_spaces_and_node_jupiter_ip(project):
+    # .env is bash-sourced: a value with spaces is quoted there.
+    r = _run(project, {"NUT_UPS_NAMES": '"apc, goldenmate"', "NODE_JUPITER_IP": "192.0.2.9", "COMPOSE_PROFILES": "ups"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    nut = _prom_jobs(_prom(project)[0])["nut"]
+    assert nut["static_configs"][0]["targets"] == ["apc", "goldenmate"]
+    assert {"target_label": "__address__", "replacement": "host.docker.internal:9199"} in nut["relabel_configs"]
+
+
+@pytest.mark.parametrize("names", [None, "", " "], ids=["unset", "empty", "blank"])
+def test_ups_job_stripped_without_names(project, names):
+    r = _run(project, {} if names is None else {"NUT_UPS_NAMES": names})
+    assert r.returncode == 0, r.stdout + r.stderr
+    rendered = _prom(project)[0]
+    jobs = _prom_jobs(rendered)
+    assert "nut" not in jobs and "/ups_metrics" not in rendered
+    # The range delete leaves the jobs on both sides of the block.
+    assert "jupiter-deadman" not in jobs and "orchestrator" in jobs and "netdata" in jobs
+    assert "(unset: no UPS scrape job)" in r.stdout
+    assert "COMPOSE_PROFILES has no 'ups'" not in r.stdout
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param("apc,", id="trailing-comma"),
+        pytest.param("apc,,goldenmate", id="empty-entry"),
+        pytest.param("apc,apc", id="repeat"),
+        pytest.param("apc]", id="bracket"),
+        pytest.param("apc:9199", id="colon"),
+        pytest.param("a" * 33, id="too-long"),
+        # upsd matches names case-insensitively: both would scrape one UPS twice.
+        pytest.param("apc,APC", id="case-repeat"),
+        # `read` stops at a newline: without the whole-string check, goldenmate
+        # would silently go unmonitored.
+        pytest.param('"apc\ngoldenmate"', id="newline"),
+    ],
+)
+def test_bad_ups_names_fail_the_render(project, bad):
+    root, _ = project
+    r = _run(project, {"NUT_UPS_NAMES": bad})
+    assert r.returncode != 0
+    assert "NUT_UPS_NAMES must be distinct ups.conf names" in r.stdout
+    assert not (root / "monitoring" / "prometheus" / "prometheus.yml").exists()
+
+
+@pytest.mark.parametrize(
+    ("profiles", "warns"),
+    [
+        pytest.param(None, True, id="unset"),
+        pytest.param("advanced,signal", True, id="other-profiles"),
+        pytest.param("upsx", True, id="prefix-only"),
+        pytest.param("ups", False, id="only-ups"),
+        pytest.param('"advanced, ups"', False, id="with-space"),  # .env is bash-sourced: quoted
+    ],
+)
+def test_ups_names_without_the_compose_profile_warn(project, profiles, warns):
+    env = {"NUT_UPS_NAMES": "apc"} if profiles is None else {"NUT_UPS_NAMES": "apc", "COMPOSE_PROFILES": profiles}
+    r = _run(project, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("COMPOSE_PROFILES has no 'ups'" in r.stdout) is warns
+    # The job renders either way: a missing exporter must fire UPSExporterDown, not hide.
+    assert _prom_jobs(_prom(project)[0])["nut"]["static_configs"][0]["targets"] == ["apc"]
+
+
+def test_ups_and_deadman_blocks_are_independent(project):
+    r = _run(project, {"NUT_UPS_NAMES": "apc", "DEADMAN_WEBHOOK_TOKEN": TOKEN})
+    assert r.returncode == 0, r.stdout + r.stderr
+    jobs = _prom_jobs(_prom(project)[0])
+    assert "nut" in jobs and "jupiter-deadman" in jobs
+    r = _run(project, {"NUT_UPS_NAMES": "apc"})
+    jobs = _prom_jobs(_prom(project)[0])
+    assert "nut" in jobs and "jupiter-deadman" not in jobs
+
+
+@pytest.mark.parametrize(
+    ("profiles", "warns"),
+    [
+        pytest.param("advanced,ups", True, id="ups-on"),
+        pytest.param("advanced", False, id="ups-off"),
+        pytest.param(None, False, id="unset"),
+    ],
+)
+def test_ups_profile_without_names_warns(project, profiles, warns):
+    """The silent mismatch: the exporter runs but nothing scrapes it, so no UPS alert can fire."""
+    r = _run(project, {} if profiles is None else {"COMPOSE_PROFILES": profiles})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("COMPOSE_PROFILES has 'ups' but NUT_UPS_NAMES is empty" in r.stdout) is warns
+    assert "nut" not in _prom_jobs(_prom(project)[0])

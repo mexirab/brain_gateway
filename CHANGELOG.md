@@ -4,6 +4,34 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — UPS monitoring moves to Jupiter (2026-12-23)
+
+### Why
+On 2026-12-21 Jupiter and Saturn lost power together: they sat on a UPS whose USB port had broken off inside its case, so nothing could read it, and the only monitored UPS hung off Helios, which sleeps most of the time. Saturn came back by itself; Jupiter stayed off for about 20 hours and nothing paged. A new APC Back-UPS XS 1500M now feeds Jupiter + Saturn, and both it and the Goldenmate 2000VA plug into Jupiter's USB.
+
+### Changed
+- **`nut-exporter` → `monitoring/docker-compose.yml`**, profile `ups` (CI-deployed with the monitoring stack). Host network, as `nobody`, listening on Docker's bridge gateway only (`172.17.0.1:9199`; Prometheus, which gains `host.docker.internal`, scrapes it there). Not the LAN: its `/ups_metrics` takes `variables` / `server` / … query params from any caller without a login, and the first request after a start fixes a UPS's variable list, so a LAN device could drop `ups.status` and blind every UPS alert, crash it, or grow it without bound (found in review, nut_exporter 3.2.5 source; the Helios exporter had the same exposure). No NUT credentials: upsd serves reads without a login and has no user for the exporter. Memory/pid/CPU caps, its own healthcheck (the image's probes localhost), `device_info` (serials) off.
+- **Prometheus `nut` job** scrapes `host.docker.internal:9199`, one target per `NUT_UPS_NAMES` entry (new `.env` var). `scripts/generate-configs.sh` strips the job (`# BEGIN ups` block) when the var is empty, fails the render on a bad, multi-line or repeated name (case-insensitive, like upsd), and warns when only one of `NUT_UPS_NAMES` and the `ups` profile is set.
+- **Alerts:** `UPSExporterDown` lost its Helios-awake gate (it also catches a UPS whose USB link dropped: the exporter answers 500 for it). `UPSOverload` fires on `ups.load` > 90% too, where the UPS reports it. Descriptions say upsmon is monitor-only and that an on-battery page needs the router powered.
+- **New alert `UPSStatusMissing`** (quiet): a UPS is scraped but has no `ups_status` or `battery_charge` series, so its flag or charge alerts could not fire.
+- **`UPSOnBattery` keeps firing 30 m** after mains returns (`keep_firing_for`): in a whole-house outage the router is down too, and without it the page never left the house.
+- **Dashboard UPS / Power Chain:** new **Load & Mains** row (load %, estimated W, input voltage); runtime shows per UPS (the Goldenmate's ~240 s hid the APC's); "UPSes Online" (green at 1, wrong with two UPSes) is now **UPSes off line power** (0 = green).
+- **Container → host firewall:** `monitoring_host-scrape` may reach 9199 (`jess-docker-input.conf`, layout test, `docs/internal/CONTAINER_HOST_REACHABILITY.md`).
+
+### Removed
+- `monitoring/nut-exporter/docker-compose.helios.yml` and `NUT_EXPORTER_PASSWORD`.
+
+### Upgrade actions (owner, Jupiter)
+1. Host NUT, monitor-only (done 2026-12-23): `monitoring/README.md` → UPS: NUT on Jupiter.
+2. `.env`: `NUT_UPS_NAMES=apc,goldenmate`, and `ups` added to `COMPOSE_PROFILES`.
+3. Live `/etc/jess-docker-input.conf`: 9199 on the `monitoring_host-scrape` line, then `sudo systemctl reload jess-docker-input`.
+4. Merge. Then, while Helios is awake: disable its NUT services and `docker compose -p nut-exporter-helios down`.
+
+### Files
+`monitoring/docker-compose.yml`, `monitoring/prometheus/prometheus.yml.template`, `monitoring/prometheus/alert-rules.yml`, `monitoring/grafana/dashgen/dashboards/ups.py` (+ `ups.json`), `scripts/generate-configs.sh`, `scripts/container-firewall/jess-docker-input.conf`, `monitoring/alertmanager/alertmanager.yml.template` (route), `monitoring/promtail/promtail-config.yml` (comment), `orchestrator/tests/test_generate_configs.py`, `orchestrator/tests/test_container_firewall_layout.py`, `.env.example`, `.claude/agents/prod-support.md`, docs.
+
+---
+
 ## [Unreleased] — Context meter: Jess knows when a chat is nearly full (2026-12-22)
 
 ### Why
