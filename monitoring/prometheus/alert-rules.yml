@@ -1009,9 +1009,12 @@ groups:
   # ===========================================================================
   # UPS / Power Chain
   # ===========================================================================
-  # One UPS feeds Helios via NUT + nut_exporter on port 9199: Goldenmate 2000VA
-  # LiFePO4, firmware-limited to status flags + battery charge/runtime (no load
-  # or voltage). The CyberPower CP1500PFCLCD was retired 2026-10-21.
+  # Every UPS is USB-attached to Jupiter (since 2026-12-23; Helios before) and
+  # read by host NUT + the nut-exporter on Jupiter:9199 (job "nut", one target
+  # per NUT_UPS_NAMES entry; no job at all without a UPS). This deployment: `apc`
+  # (APC Back-UPS XS 1500M: Jupiter + Saturn; full data incl. load and input
+  # voltage) and `goldenmate` (Goldenmate 2000VA LiFePO4: status flags + battery
+  # charge/runtime only). upsmon is monitor-only: nothing shuts down on its own.
   - name: brain_gateway_ups
     interval: 30s
     rules:
@@ -1019,13 +1022,21 @@ groups:
         # ups_status flag goes 1 the instant grid power is lost. Sustained
         # `for: 30s` lets brief AC blips (transfer test, brownout flicker)
         # not page; anything beyond that is a real outage.
+        # keep_firing_for: in a whole-house outage the router is down too, so
+        # the page can't leave; mains and router come back together, OB clears
+        # within a scrape or two, and Alertmanager never sends a resolved-only
+        # group, so the outage would go unreported. 30 m keeps it firing until
+        # the network is back (a modem can take 5-10 min to resync) and the page
+        # gets out on one of Alertmanager's 5-min retries. Only an outage that
+        # outlasts `for: 30s` fires at all.
         expr: network_ups_tools_ups_status{flag="OB"} == 1
         for: 30s
+        keep_firing_for: 30m
         labels:
           severity: warning
         annotations:
           summary: "UPS '{{ $labels.ups }}' on battery"
-          description: "Grid lost on {{ $labels.ups }} — running on battery. Watch the battery runtime panels on the UPS dashboard."
+          description: "Grid lost on {{ $labels.ups }} — running on battery. Watch the battery runtime panels on the UPS dashboard. If the router lost power too, this page arrives late, after power is back, and resolves 30 min after that: check `network_ups_tools_ups_status{flag=\"OB\"}` for the real timeline."
 
       - alert: UPSLowBattery
         # LB flag means the UPS itself thinks it's about to die. Below 20% is the
@@ -1036,7 +1047,7 @@ groups:
           severity: critical
         annotations:
           summary: "UPS '{{ $labels.ups }}' low battery"
-          description: "The UPS reports low battery (LB flag) or charge under 20% — graceful shutdown imminent. ({{ $value }} is the flag or the charge %, whichever fired.)"
+          description: "The UPS reports low battery (LB flag) or charge under 20%. Nothing shuts down on its own (upsmon is monitor-only): shut down what it feeds now, or it loses power when the battery does. ({{ $value }} is the flag or the charge %, whichever fired.)"
 
       - alert: UPSReplaceBattery
         expr: network_ups_tools_ups_status{flag="RB"} == 1
@@ -1048,9 +1059,9 @@ groups:
           description: "Self-test reported the battery should be replaced. Doesn't affect runtime today; plan a swap."
 
       - alert: UPSOverload
-        # OVER flag only: the Goldenmate doesn't expose ups.load, so the old
-        # `or ups_load > 90` half could never match (removed 2026-10-21).
-        expr: network_ups_tools_ups_status{flag="OVER"} == 1
+        # OVER flag, or load over 90% where the UPS reports ups.load (the APC
+        # does; the Goldenmate doesn't, so for it only the flag can fire).
+        expr: network_ups_tools_ups_status{flag="OVER"} == 1 or network_ups_tools_ups_load > 90
         for: 2m
         labels:
           severity: warning
@@ -1059,21 +1070,42 @@ groups:
           description: "The UPS reports an overload. Will cut runtime sharply on grid loss."
 
       - alert: UPSExporterDown
-        # The scrape itself failing — covers nut_exporter container down OR
-        # NUT server (upsd) down OR the UPS USB cable yanked. The exporter runs
-        # on the power-tiered Helios, so only while Helios is awake (plug
-        # monitor says running) — otherwise every sleep would fire it.
-        expr: up{job="nut"} == 0 and on() bgw_helios_running{job="orchestrator"} == 1
+        # The scrape itself failing — covers the nut-exporter container down,
+        # the NUT server (upsd) down, or a UPS whose driver lost it (USB cable
+        # out): the exporter answers 500 for that UPS (measured 2026-12-23,
+        # after a long wait, so the scrape may time out first; both are up=0).
+        # Jupiter is always on, so no gate (it was Helios-awake-only before).
+        expr: up{job="nut"} == 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "NUT exporter scrape failing for '{{ $labels.ups }}'"
-          description: "Prometheus can't reach the nut_exporter for {{ $labels.ups }}. UPS itself may be fine — check Helios:9199 + upsd."
+          description: "Prometheus can't read UPS {{ $labels.ups }} through the nut-exporter. The UPS itself may be fine. On Jupiter: `upsc {{ $labels.ups }}@localhost` (\"Driver not connected\" = USB link lost), `systemctl status nut-server nut-driver@{{ $labels.ups }}`, `docker logs nut-exporter`."
 
-      # UPSInputVoltageOutOfRange removed 2026-10-21: it read CyberPower's
-      # input.voltage, and the CyberPower is retired (Goldenmate doesn't
-      # expose input voltage).
+      - alert: UPSStatusMissing
+        # Scrape fine, but no ups_status (or no battery_charge) series for that
+        # UPS: every flag alert above (OnBattery, LowBattery's LB half,
+        # ReplaceBattery, Overload's OVER half), or LowBattery's charge half,
+        # can't fire. The exporter fixes its variable list per UPS on the FIRST
+        # request after a start, so a caller's `?variables=` can drop them until
+        # it restarts (who can reach it: monitoring/docker-compose.yml); a bad
+        # NUT_EXPORTER_VARIABLES does the same. Every UPS reports battery.charge.
+        expr: |
+          (up{job="nut"} == 1 unless on(ups) network_ups_tools_ups_status)
+          or
+          (up{job="nut"} == 1 unless on(ups) network_ups_tools_battery_charge)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS '{{ $labels.ups }}' is scraped but reports no status"
+          description: "Prometheus reads {{ $labels.ups }} but gets no ups_status or battery_charge series, so on-battery / low-battery alerts can't fire for it. `docker restart nut-exporter` resets the exporter's cached variable list; if it comes back, check NUT_EXPORTER_VARIABLES in monitoring/docker-compose.yml and `upsc {{ $labels.ups }}@localhost ups.status` on Jupiter."
+
+      # UPSInputVoltageOutOfRange removed 2026-10-21 (it read the retired
+      # CyberPower's input.voltage). The APC reports input.voltage again, but it
+      # switches to battery itself outside its transfer points (88-139 V), and
+      # UPSOnBattery covers that.
 
   - name: brain_gateway_deadmans
     interval: 60s

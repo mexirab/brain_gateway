@@ -91,6 +91,7 @@ Model, flags and measurements: `HELIOS_INFRASTRUCTURE.md` → 27B Q6_K unit and 
 | 2026-10-14 → 2026-11-24 | Monitoring kiosk: Callisto (Pi 4, 10.0.0.136) → closet monitors on Jupiter | Callisto unused from 2026-10-14; the Jupiter kiosk went live 2026-11-24 | `scripts/jupiter-kiosk/README.md` |
 | 2026-10-17 | Helios promtail → its own compose project, journald only | No Docker socket on Helios | `monitoring/README.md` |
 | 2026-10-21 | `nut-exporter` → its own Helios compose project | Out of the main compose | `monitoring/README.md` |
+| 2026-12-23 | UPS monitoring: Helios → Jupiter (host NUT + `nut-exporter` in the monitoring compose, profile `ups`) | Jupiter + Saturn went dark together on 2026-12-21 on a UPS nothing could read; the new APC and the Goldenmate both plug into Jupiter | `monitoring/README.md` → UPS: NUT on Jupiter |
 | 2026-11-21 | Two RTX 5080s into Jupiter; Saturn kept as backup box | The 5080 wouldn't run in Saturn | `HELIOS_INFRASTRUCTURE.md` → Cluster nodes |
 | 2026-11-23 | Live TTS: Helios GPU1 → a Jupiter RTX 5080 | The brain needed GPU1 for 262K context | `docs/VOICE_AND_TTS.md` → VoxCPM2 on Jupiter |
 
