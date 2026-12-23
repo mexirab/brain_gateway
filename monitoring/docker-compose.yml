@@ -83,10 +83,14 @@ services:
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=30d'
       - '--web.enable-lifecycle'
+    # The UPS nut-exporter listens on Docker's bridge gateway only (`nut` job).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       # host-scrape carries the default route (gw_priority): the node-exporter,
-      # Netdata and Conjure scrapes of 10.0.0.248 must arrive on the bridge the host
-      # firewall allows (scripts/container-firewall/).
+      # Netdata and Conjure scrapes of 10.0.0.248 (and the nut-exporter's
+      # host.docker.internal:9199) must arrive on the bridge the host firewall
+      # allows (scripts/container-firewall/).
       host-scrape:
         gw_priority: 1
       monitoring-net: {}
@@ -288,6 +292,72 @@ services:
       frontend-probe-net: {}
       grist-probe-net: {}
       searxng-probe-net: {}
+
+  # UPS exporter. Profile `ups` (add it to COMPOSE_PROFILES in .env together
+  # with NUT_UPS_NAMES, which renders the prometheus `nut` job). Reads the host
+  # NUT server (upsd on 127.0.0.1:3493, an owner-installed host step:
+  # monitoring/README.md -> UPS) and serves /ups_metrics?ups=<name> on :9199.
+  # network_mode host because upsd listens on the host's loopback only.
+  #
+  # Docker's bridge gateway ONLY (172.17.0.1, the VoxCPM pattern), never the
+  # LAN or tailnet: /ups_metrics takes server/variables/statuses/username query
+  # params from any caller with no login, caches one collector per UPS whose
+  # variables the FIRST request fixes, and writes that cache without a lock
+  # (nut_exporter 3.2.5 source, read 2026-12-23). From the LAN that meant:
+  # crash it, then `?ups=apc&variables=battery.charge` = no ups.status series =
+  # every UPS flag alert silent (UPSStatusMissing now catches that); or grow it
+  # without bound with odd `?server=` values. Here it is reached by host
+  # processes, the host-network containers (homeassistant, pihole) and the
+  # monitoring_host-scrape members (Prometheus, blackbox; allow line in
+  # jess-docker-input.conf), plus a LAN host that adds a static route to
+  # 172.17.0.0/16 via Jupiter (Linux accepts its own addresses on any interface;
+  # VoxCPM's socket also filters by source, this doesn't: accepted under the LAN
+  # trust posture, capped by mem_limit, and both quiet UPS alerts fire). Re-read its
+  # ServeHTTP before any image bump: a fix to its port parsing would turn
+  # `?server=` into an SSRF to any host:port.
+  #
+  # No credentials: upsd answers GET/LIST without a login and the exporter only
+  # reads (upsd.users has no user for it, so it can't run commands or SET).
+  # Lived on Helios until 2026-12-23 (nut-exporter-helios, retired).
+  # Hardening: digest-pinned image, nobody uid, cap_drop ALL, no-new-privileges,
+  # read-only rootfs with a /tmp tmpfs, memory/pid/CPU caps.
+  nut-exporter:
+    image: druggeri/nut_exporter:3.2.5@sha256:76fc9fb623bf8b7f1ee8ffc018ad7ffc568d297c04360accb54ef76981e0fa32
+    container_name: nut-exporter
+    profiles: ["ups"]
+    restart: unless-stopped
+    network_mode: host
+    user: "65534:65534"
+    command:
+      - "--web.listen-address=172.17.0.1:9199"
+    # The image's own check probes localhost:9199, where nothing listens.
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://172.17.0.1:9199/metrics"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 64m
+    pids_limit: 64
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - NUT_EXPORTER_SERVER=127.0.0.1
+      # The exporter skips variables a UPS doesn't publish: the Goldenmate gives
+      # only battery.charge/runtime + ups.status, the APC adds load and voltages.
+      - NUT_EXPORTER_VARIABLES=battery.charge,battery.runtime,battery.voltage,battery.voltage.nominal,input.voltage,input.voltage.nominal,output.voltage,ups.load,ups.realpower,ups.realpower.nominal,ups.status
+      # device_info carries the UPS serials; nothing reads it.
+      - NUT_EXPORTER_DISABLE_DEVICE_INFO=true
 
   # NODE EXPORTER runs on host (systemd), not in container
 

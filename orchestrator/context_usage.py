@@ -147,27 +147,45 @@ def prompt_note(system: str, tools: Optional[List[Dict]], messages: List[Dict]) 
 
     The warning OPENS the reply: ha_intent / tool_intent take a bare "yes" only
     when the reply it answers ends with Jess's own question, so a warning at the
-    end would make every "want me to turn it off?" unanswerable."""
+    end would make every "want me to turn it off?" unanswerable.
+
+    It says outright that this IS her counter and beats what she said earlier:
+    in a chat that already held "I have no counter I can read", the live brain
+    believed the chat over a plainer line and denied having one (2026-12-22)."""
     size = window()
     if not size:
         return ""
     pct = 100 * prompt_chars(system, tools, messages) * _ratio / size
     level = _level(pct)
     shown = min(100, max(5, 5 * round(pct / 5)))  # an estimate: no false precision
-    note = f"\n\n[CONTEXT SPACE] This chat fills about {shown}% of your context window ({size} tokens)."
+    step = 1000 if size >= 32_000 else 100 if size >= 2_000 else 10
+    tokens = min(size, step * round(size * shown / 100 / step))
+    note = (
+        f"\n\n[CONTEXT SPACE] Your live context counter, updated every turn: this chat fills about {shown}% of your "
+        f"context window, about {tokens:,} of {size:,} tokens."
+    )
+    if_asked = (
+        " If the user asks how full the chat is, give these numbers, even if you said earlier in this chat that you "
+        "have no counter or gave another figure."
+    )
     # A window so small that Jess's own instructions nearly fill it: a new chat
     # would be just as full, so suggesting one helps nobody.
     if level == "ok" or _level(100 * prompt_chars(system, tools, []) * _ratio / size) != "ok":
-        return note + " Mention it only if the user asks."
+        return note + if_asked + " Otherwise don't mention it."
+    # The order goes before if_asked, and names what counts as already said:
+    # the other way round the live brain mostly skipped the warning.
     if level == "warning":
-        return note + (
-            " Unless you already said so in this chat, start your reply with one short sentence: "
-            "this chat is getting long, so it's a good idea to start a new one soon. Then answer as usual."
+        note += (
+            " Start your reply with one short sentence: this chat is getting long, so it's a good idea to start a new "
+            "one soon. Then answer as usual. Skip that sentence only if one of your earlier replies already suggested "
+            "starting a new chat."
         )
-    return note + (
-        " It is almost full and replies will soon fail. Start your reply with one short sentence "
-        "telling the user to start a new chat now. Then answer as usual."
-    )
+    else:
+        note += (
+            " It is almost full and replies will soon fail. Start your reply with one short sentence "
+            "telling the user to start a new chat now. Then answer as usual."
+        )
+    return note + if_asked
 
 
 OVERFLOW_REPLY = (

@@ -95,7 +95,7 @@ Only these use the `INPUT` path, i.e. connect to a process on Jupiter itself:
 | orchestrator | 8053 | Pi-hole client (`PIHOLE_URLS`) |
 | orchestrator | 8004 | VoxCPM via `host.docker.internal` (= `172.17.0.1`): `TTS_URL` since VoxCPM moved to Jupiter in PR #172 |
 | orchestrator | 8888 | A call to `10.0.0.248:8888` from the orchestrator's publishing network is not DNAT'd. It hairpins through docker-proxy on `INPUT`. |
-| Prometheus, blackbox | 5050, 8004, 9100, 9400, 19999 | scrape jobs `node-exporter`, `conjure`, `netdata` and the Jupiter GPU exporter; blackbox `conjure` probe and `tts-voxcpm` probe (`http://host.docker.internal:8004/health`, since VoxCPM moved to Jupiter in PR #172) |
+| Prometheus, blackbox | 5050, 8004, 9100, 9199, 9400, 19999 | scrape jobs `node-exporter`, `conjure`, `netdata`, the Jupiter GPU exporter and `nut` (9199, added 2026-12-23: the UPS nut-exporter runs on Jupiter's host network bound to Docker's bridge gateway 172.17.0.1, scraped as `host.docker.internal:9199`, since both UPSes moved to Jupiter's USB); blackbox `conjure` probe and `tts-voxcpm` probe (`http://host.docker.internal:8004/health`, since VoxCPM moved to Jupiter in PR #172) |
 
 **Which bridge a packet arrives on.** It is the bridge of the container's **default-route** network, not of "its" network.
 - With no `gw_priority`, Docker picks the non-internal network whose name sorts first.
@@ -156,7 +156,7 @@ Host-side jobs are also outside the chain: backups, CI runner, Tailscale Serve, 
 | Network | Members | Fixed bridge | Allowed host ports |
 |---|---|---|---|
 | `gateway_nerves_host-access` | orchestrator (`gw_priority: 1`) | `br-jess-hostacc` | 8004, 8053, 8123, 8888 |
-| `monitoring_host-scrape` | prometheus, blackbox-exporter (`gw_priority: 1`) | `br-jess-scrape` | 5050, 8004, 9100, 9400, 19999 |
+| `monitoring_host-scrape` | prometheus, blackbox-exporter (`gw_priority: 1`) | `br-jess-scrape` | 5050, 8004, 9100, 9199, 9400, 19999 |
 
 - **Why dedicated networks:**
   - Only the containers that need host access get it. On gateway-net, radicale, actual-budget, redis, loki and the frontend would have got HA too.

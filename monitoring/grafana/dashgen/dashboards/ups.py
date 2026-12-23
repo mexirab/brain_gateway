@@ -1,18 +1,21 @@
 """
-ups — UPS power chain visibility for Helios.
+ups — UPS power chain visibility.
 
-One UPS is USB-attached to Helios (since the CyberPower CP1500PFCLCD was
-retired, 2026-10-21): the host NUT service feeds the nut_exporter container
-on Helios:9199, which Prometheus scrapes per UPS (relabel turns the static
-target into the `?ups=<name>` URL param the multi-target exporter requires).
+Every UPS is USB-attached to Jupiter (since 2026-12-23; Helios before): host
+NUT feeds the nut-exporter container (monitoring compose, profile `ups`) on
+Jupiter:9199, which Prometheus scrapes per UPS (relabel turns each static
+target, one per NUT_UPS_NAMES entry, into the `?ups=<name>` URL param the
+multi-target exporter requires).
 
-Metric prefix: `network_ups_tools_*`. Labels: `job="nut"`, `node="helios"`,
-`ups="goldenmate"`.
+Metric prefix: `network_ups_tools_*`. Labels: `job="nut"`, `node="jupiter"`,
+`ups=<ups.conf name>`.
 
-Goldenmate 2000VA LiFePO4 (BMS "Smart-Battery" USB chip) exposes only
-status flags, battery charge and battery runtime — no load watts, input
-voltage or battery voltage, so the old CyberPower power-chain panels are
-gone. If a full-data UPS comes back, restore them from git history.
+This deployment:
+  apc        — APC Back-UPS XS 1500M, feeds Jupiter + Saturn. Full data:
+               load %, input voltage, battery voltage (~2670 s runtime at 15%).
+  goldenmate — Goldenmate 2000VA LiFePO4 (BMS "Smart-Battery" USB chip):
+               status flags, battery charge and runtime only (~240 s).
+Panels for data only one UPS reports (load, mains) show that UPS alone.
 
 Status flags (`ups_status{flag=...}`):
   OL = on-line, OB = on battery, LB = low battery, CHRG = charging,
@@ -36,13 +39,15 @@ def build() -> dict:
 
     overview_row = [
         stat(
-            "UPSes Online",
-            # `or vector(0)`: count() of nothing is "No data", not 0, so without
-            # it the panel went blank exactly when the UPS dropped off line power.
-            'count(network_ups_tools_ups_status{flag="OL"} == 1) or vector(0)',
+            "UPSes off line power",
+            # Every scraped UPS (up counts failed scrapes too) minus those
+            # reporting OL, so a lost exporter or USB link counts as well; a
+            # fixed "1 = green" broke once there were two UPSes. `or vector(0)`:
+            # count() of nothing is "No data", not 0.
+            '(count(up{job="nut"}) or vector(0)) - (count(network_ups_tools_ups_status{flag="OL"} == 1) or vector(0))',
             unit="none",
             graph_mode="none",
-            thresholds=[(None, "red"), (1, "green")],
+            thresholds=[(None, "green"), (1, "red")],
         ),
         stat(
             "On Battery (now)",
@@ -62,11 +67,14 @@ def build() -> dict:
             thresholds=[(None, "red"), (20, "yellow"), (50, "green")],
         ),
         stat(
-            "Lowest runtime remaining",
-            "min(network_ups_tools_battery_runtime)",
+            "Runtime remaining",
+            # One value per UPS, not min(): the Goldenmate's flat ~240 s
+            # (2026-12-23) would hide the APC's, the one Jupiter runs on.
+            "network_ups_tools_battery_runtime",
             unit="s",
             graph_mode="area",
-            thresholds=[(None, "red"), (180, "yellow"), (300, "green")],  # Goldenmate reads ~420 s at full charge
+            legend="{{ups}}",
+            thresholds=[(None, "red"), (180, "yellow"), (300, "green")],
         ),
     ]
     row, y = grid_row(overview_row, y, heights=[5, 5, 5, 5])
@@ -94,11 +102,56 @@ def build() -> dict:
                 ("network_ups_tools_battery_runtime", "{{ups}}"),
             ],
             unit="s",
-            thresholds=[(None, "red"), (180, "yellow"), (300, "green")],  # Goldenmate reads ~420 s at full charge
-            description="Seconds at current load. Drops fast on grid loss.",
+            thresholds=[(None, "red"), (180, "yellow"), (300, "green")],
+            description="Seconds at current load, as the UPS estimates it. Drops fast on grid loss.",
         ),
     ]
     row, y = grid_row(battery_row, y, heights=[8, 8])
+    panels.extend(row)
+
+    # ------------------------------------------------------------- Load & mains
+    # Only UPSes that publish ups.load / input.voltage draw a line here (the APC
+    # does, the Goldenmate doesn't).
+    r, y = row_divider("Load & Mains", y)
+    panels.append(r)
+
+    load_row = [
+        timeseries(
+            "UPS load %",
+            [
+                ("network_ups_tools_ups_load", "{{ups}}"),
+            ],
+            unit="percent",
+            min_value=0,
+            max_value=100,
+            thresholds=[(None, "green"), (70, "yellow"), (90, "red")],
+            description="ups.load: percent of the UPS's rated output. Over 90% for 2 min fires UPSOverload.",
+        ),
+        timeseries(
+            "Estimated output (W)",
+            [
+                ("network_ups_tools_ups_load / 100 * network_ups_tools_ups_realpower_nominal", "{{ups}}"),
+            ],
+            unit="watt",
+            min_value=0,
+            description=(
+                "ups.load × ups.realpower.nominal (the APC: 900 W). A GPU burst shorter than "
+                "UPSOverload's 2 min shows here and nowhere else."
+            ),
+        ),
+        timeseries(
+            "Mains input voltage",
+            [
+                ("network_ups_tools_input_voltage", "{{ups}}"),
+            ],
+            unit="volt",
+            description=(
+                "input.voltage. The UPS switches to battery by itself outside its transfer "
+                "points (the APC: below 88 V or above 139 V), and UPSOnBattery pages then."
+            ),
+        ),
+    ]
+    row, y = grid_row(load_row, y, heights=[8, 8, 8])
     panels.extend(row)
 
     # ------------------------------------------------------------- Status flags
@@ -171,8 +224,8 @@ def build() -> dict:
         title="UPS / Power Chain",
         uid="ups-power-chain",
         description=(
-            "Goldenmate 2000VA LiFePO4 powers Helios (CyberPower retired 2026-10-21). "
-            "Source: druggeri/nut_exporter via NUT on the Helios host."
+            "Every UPS USB-attached to Jupiter (here: APC Back-UPS XS 1500M for Jupiter + Saturn, "
+            "Goldenmate 2000VA LiFePO4). Source: druggeri/nut_exporter via NUT on the Jupiter host."
         ),
         tags=["brain-gateway", "infra", "ups"],
         panels=assign_ids(panels),

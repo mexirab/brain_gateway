@@ -184,7 +184,7 @@ def test_conf_allows_only_the_dedicated_networks():
     # changing this reviewed table, not just the config.
     expected = {
         (_HOST_ACCESS, "tcp"): (8004, 8053, 8123, 8888),
-        (_HOST_SCRAPE, "tcp"): (5050, 8004, 9100, 9400, 19999),
+        (_HOST_SCRAPE, "tcp"): (5050, 8004, 9100, 9199, 9400, 19999),
     }
     got = {(a.network, a.proto): a.ports for a in allows}
     assert got == expected, (

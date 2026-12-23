@@ -65,7 +65,7 @@ hand-maintained install paths.
 | Primary model URL | `config.py:49` `MODEL_URL` (default `http://localhost:8080/v1`); compose default `http://vllm-primary:8000/v1` | |
 | Orchestrator state (all host bind-mounts under `GATEWAY_ROOT_PATH`) | `./data/chroma` (ChromaDB / memory palace), `./data/app/*.db` (brain_state.db, progress.db, finance.db, reminders, focus, …), `./data/hf_cache` (embedding model cache), `./credentials` (Google OAuth), `user_profile.yaml`, `data/routines.yaml`, `data/palace.yaml`, `data/selfcare_schedule.yaml` | Migration = rsync these to Jupiter. Bounded, well-contained. |
 | Installer | `install.sh` (root, 2-stage) | **GPU-mandatory**: `check_gpu()` (L67-82) `die`s with no NVIDIA card; Stage 1 installs nvidia-driver-580 + container toolkit. **Cannot run on Jupiter as written.** |
-| Service selection | `COMPOSE_PROFILES` in `.env` | `models` = LLM+TTS+STT; `advanced` = nebula-sync/promtail/nut-exporter; default = orchestrator+frontend+redis+searxng+open-webui |
+| Service selection | `COMPOSE_PROFILES` in `.env` | `models` = LLM+TTS+STT; `advanced` = nebula-sync (promtail and the UPS exporter have since moved: `monitoring/README.md`); default = orchestrator+frontend+redis+searxng+open-webui |
 | Power control today | `scripts/start-helios.sh`, `scripts/stop-helios.sh`, `scripts/helios-status.sh` | SSH-based manual start/stop already exists. |
 | Wake-on-LAN | **gone** | Zero WoL/etherwake remnants in tree. Old SSH auto-start/stop config existed; WoL proven non-functional (likely BIOS ErP or NIC not persisting `wol g`). Needs physical/BIOS access to fix. |
 | Tailscale | `helios.tail74fc4a.ts.net`, `jupiter-amds.tail74fc4a.ts.net` | Both nodes on the tailnet — basis for remote access + cross-node model URL. |

@@ -25,6 +25,8 @@ scrape_configs:
       # URIs from any LAN host, and these lines reach the self-audit LLM.
       # Do NOT add searxng: its warnings log upstream request URLs, which
       # carry the user's search text.
+      # Do NOT add nut-exporter: its lines echo caller-chosen query params
+      # (?server=, ?username=), the loki-push-gw problem again.
       - source_labels: ['__meta_docker_container_name']
         regex: '/(brain-.*|redis.*|grafana|prometheus|loki|promtail|node-exporter)'
         action: keep

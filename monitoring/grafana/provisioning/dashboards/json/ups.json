@@ -1,7 +1,7 @@
 {
   "title": "UPS / Power Chain",
   "uid": "ups-power-chain",
-  "description": "Goldenmate 2000VA LiFePO4 powers Helios (CyberPower retired 2026-10-21). Source: druggeri/nut_exporter via NUT on the Helios host.",
+  "description": "Every UPS USB-attached to Jupiter (here: APC Back-UPS XS 1500M for Jupiter + Saturn, Goldenmate 2000VA LiFePO4). Source: druggeri/nut_exporter via NUT on the Jupiter host.",
   "tags": [
     "brain-gateway",
     "infra",
@@ -56,7 +56,7 @@
     },
     {
       "type": "stat",
-      "title": "UPSes Online",
+      "title": "UPSes off line power",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -68,7 +68,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "count(network_ups_tools_ups_status{flag=\"OL\"} == 1) or vector(0)",
+          "expr": "(count(up{job=\"nut\"}) or vector(0)) - (count(network_ups_tools_ups_status{flag=\"OL\"} == 1) or vector(0))",
           "legendFormat": "__auto",
           "range": false,
           "instant": true,
@@ -83,11 +83,11 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "green",
                 "value": null
               },
               {
-                "color": "green",
+                "color": "red",
                 "value": 1
               }
             ]
@@ -271,7 +271,7 @@
     },
     {
       "type": "stat",
-      "title": "Lowest runtime remaining",
+      "title": "Runtime remaining",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -283,8 +283,8 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "min(network_ups_tools_battery_runtime)",
-          "legendFormat": "__auto",
+          "expr": "network_ups_tools_battery_runtime",
+          "legendFormat": "{{ups}}",
           "range": false,
           "instant": true,
           "refId": "A"
@@ -534,7 +534,7 @@
           "sort": "desc"
         }
       },
-      "description": "Seconds at current load. Drops fast on grid loss.",
+      "description": "Seconds at current load, as the UPS estimates it. Drops fast on grid loss.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -545,7 +545,7 @@
     },
     {
       "type": "row",
-      "title": "Status Flags",
+      "title": "Load & Mains",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -555,6 +555,288 @@
         "y": 15
       },
       "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "UPS load %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "network_ups_tools_ups_load",
+          "legendFormat": "{{ups}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "ups.load: percent of the UPS's rated output. Over 90% for 2 min fires UPSOverload.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 16
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Estimated output (W)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "network_ups_tools_ups_load / 100 * network_ups_tools_ups_realpower_nominal",
+          "legendFormat": "{{ups}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "ups.load \u00d7 ups.realpower.nominal (the APC: 900 W). A GPU burst shorter than UPSOverload's 2 min shows here and nowhere else.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 16
+      },
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "Mains input voltage",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "editorMode": "code",
+          "expr": "network_ups_tools_input_voltage",
+          "legendFormat": "{{ups}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "input.voltage. The UPS switches to battery by itself outside its transfer points (the APC: below 88 V or above 139 V), and UPSOnBattery pages then.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 16
+      },
+      "id": 12
+    },
+    {
+      "type": "row",
+      "title": "Status Flags",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "id": 13
     },
     {
       "type": "bargauge",
@@ -619,9 +901,9 @@
         "h": 6,
         "w": 6,
         "x": 0,
-        "y": 16
+        "y": 25
       },
-      "id": 10
+      "id": 14
     },
     {
       "type": "bargauge",
@@ -682,9 +964,9 @@
         "h": 6,
         "w": 6,
         "x": 6,
-        "y": 16
+        "y": 25
       },
-      "id": 11
+      "id": 15
     },
     {
       "type": "bargauge",
@@ -745,9 +1027,9 @@
         "h": 6,
         "w": 6,
         "x": 12,
-        "y": 16
+        "y": 25
       },
-      "id": 12
+      "id": 16
     },
     {
       "type": "bargauge",
@@ -808,9 +1090,9 @@
         "h": 6,
         "w": 6,
         "x": 18,
-        "y": 16
+        "y": 25
       },
-      "id": 13
+      "id": 17
     },
     {
       "type": "row",
@@ -821,9 +1103,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 31
       },
-      "id": 14
+      "id": 18
     },
     {
       "type": "timeseries",
@@ -913,9 +1195,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 23
+        "y": 32
       },
-      "id": 15
+      "id": 19
     },
     {
       "type": "timeseries",
@@ -999,9 +1281,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 23
+        "y": 32
       },
-      "id": 16
+      "id": 20
     }
   ]
 }

@@ -36,7 +36,8 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`): `advanced` adds `nebula-sync`; 
 | Grafana (Jupiter) | 3000 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:3000 (Tailscale Serve, login required) |
 | Prometheus / Alertmanager / Loki / Blackbox (Jupiter) | 9090 / 9093 / 3100 / 9115 (127.0.0.1 only) | No auth: the loopback bind is the control. Containers use `prometheus:9090`, `alertmanager:9093`, `loki:3100`. See `monitoring/README.md` |
 | loki-push-gw (Jupiter) | 3101 (LAN) | Push-only nginx in front of Loki for Helios logs (`NODE_HELIOS_IP` + `LOKI_PUSH_TOKEN`) |
-| Promtail / nut-exporter (Helios) | 9080 / 9199 | Own compose projects on Helios (`/opt/promtail-helios`, `/opt/nut-exporter-helios`). See `monitoring/README.md` → Log Pipeline |
+| Promtail (Helios) | 9080 | Own compose project on Helios (`/opt/promtail-helios`). See `monitoring/README.md` → Log Pipeline |
+| UPS: host NUT + nut-exporter (Jupiter) | 3493 (127.0.0.1) / 9199 (172.17.0.1 only) | Both UPSes on Jupiter's USB. NUT is a monitor-only owner step; the exporter = monitoring compose profile `ups` + `NUT_UPS_NAMES`, never LAN-bound (no auth on its query params). See `monitoring/README.md` → UPS: NUT on Jupiter |
 | SearXNG (Jupiter) | 8090 (127.0.0.1 only) | Jess uses `http://searxng:8080` over `searxng-net`. See `docs/ENV_VARS.md` → Web search (SearXNG) |
 | Actual Budget (own compose `actual/`) | 5006 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5007; containers: `http://actual-budget:5006`. See `docs/BACKUP.md` → Actual Budget |
 | Radicale CalDAV (own compose `radicale/`) | 5232 (127.0.0.1 only) | https://jupiter-amds.tail74fc4a.ts.net:5233; containers: `http://radicale:5232`. See `docs/CALENDAR.md` |
