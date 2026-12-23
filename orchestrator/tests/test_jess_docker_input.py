@@ -6,12 +6,15 @@ INPUT allow-list for traffic from Docker bridges to the host itself
 No root, iptables or docker: the module's single `run()` seam is replaced by an
 in-memory Host that models what the script uses of the real CLIs:
 
-- docker `network ls -q --no-trunc --filter driver=bridge` and
+- docker `network ls -q --no-trunc --filter driver=bridge`,
   `network inspect <ids>` (exit 1 plus the networks it did find when one
-  vanished in between, like the real CLI),
+  vanished in between, like the real CLI) and `container inspect --format
+  <id start name networks-json> <ids>` (the same on a vanished container),
+- `systemctl is-system-running` (`system_state`, "running" unless a test says),
 - iptables / ip6tables `-w` with -S / -C / -I / -D / -F / -X / -L, per family,
   on INPUT, on (IPv4) FORWARD with tailscaled's and Docker's jumps in it, on
-  Docker's DOCKER-USER (None = absent) and on user chains,
+  Docker's DOCKER-USER (None = absent; -N creates it, like the script's early
+  load before dockerd) and on user chains,
   Like the kernel: -I to a chain that doesn't exist fails, -X of a chain that is
   still referenced or not empty fails,
 - `*-restore -w --noflush [--test]`: parsed strictly (*filter, `:CHAIN - [0:0]`,
@@ -27,19 +30,24 @@ Any other command is recorded as unexpected and fails the test at teardown.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 import re
 import shlex
+import socket
 import stat
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
-from orchestrator.tests.fixtures_ops import FIREWALL_DIR, jess_docker_input
+from orchestrator.tests.fixtures_ops import FIREWALL_DIR, Proxy, jess_docker_input
 
 _SCRIPT = FIREWALL_DIR / "jess_docker_input.py"
 _REPO_CONF = FIREWALL_DIR / "jess-docker-input.conf"
@@ -78,6 +86,12 @@ def _cfg(mode="observe", extra=""):
 
 def _net_id(name):
     return hashlib.sha256(name.encode()).hexdigest()
+
+
+def _docker_time(epoch):
+    """An epoch second as Docker prints State.StartedAt (UTC, nanoseconds)."""
+    whole = int(epoch)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(whole)) + f".{int((epoch - whole) * 1e9):09d}Z"
 
 
 def _jump(fam, iface):
@@ -120,6 +134,8 @@ class Host:
         self.chains["ipv4"].update({"ts-forward": [], "DOCKER-FORWARD": []})
         self.counters = {f: {} for f in FAM}  # (chain, rule comment) -> packet count
         self.networks: dict[str, dict] = {}  # id -> docker inspect dict
+        self.containers: dict[str, dict] = {}  # id -> {"Name": "/name", "StartedAt": RFC 3339, "Networks": {...}}
+        self.system_state = "running"  # systemctl is-system-running
         self.journal = ""
         self.fail: dict[str, object] = {}  # "docker", "docker ls", "ipv4", "ipv4 -I", "ipv6 restore" ...
         self.vanish: set[str] = set()  # network ids removed between `ls` and `inspect`
@@ -133,8 +149,27 @@ class Host:
         opts = {"com.docker.network.bridge.enable_icc": "true"}
         if bridge_name is not None:
             opts["com.docker.network.bridge.name"] = bridge_name
-        self.networks[nid] = {"Name": name, "Id": nid, "Driver": driver, "EnableIPv6": ipv6, "Options": opts}
+        self.networks[nid] = {
+            "Name": name,
+            "Id": nid,
+            "Driver": driver,
+            "EnableIPv6": ipv6,
+            "Options": opts,
+            "Containers": {},
+        }
         return nid
+
+    def add_container(self, name, started, networks):
+        """A running container started at epoch `started`, on each network in
+        `networks` ({name: gw_priority}, like compose `gw_priority`)."""
+        cid = hashlib.sha256(name.encode()).hexdigest()
+        eps = {}
+        for network, prio in networks.items():
+            (net,) = [n for n in self.networks.values() if n["Name"] == network]
+            net["Containers"][cid] = {"Name": name, "EndpointID": "e" * 64, "IPv4Address": "10.213.252.2/29"}
+            eps[network] = {"GwPriority": prio, "IPAddress": "10.213.252.2", "DNSNames": [name]}
+        self.containers[cid] = {"Name": "/" + name, "StartedAt": _docker_time(started), "Networks": eps}
+        return cid
 
     def drop_network(self, name):
         for nid in [i for i, n in self.networks.items() if n["Name"] == name]:
@@ -170,7 +205,8 @@ class Host:
         return [
             c
             for c in self.calls
-            if (c[0].endswith("-restore") and "--test" not in c) or (len(c) > 2 and c[2] in ("-I", "-D", "-F", "-X"))
+            if (c[0].endswith("-restore") and "--test" not in c)
+            or (len(c) > 2 and c[2] in ("-I", "-D", "-F", "-X", "-N"))
         ]
 
     # -- run() -----------------------------------------------------------
@@ -188,7 +224,7 @@ class Host:
                 outcome = self.fail[key]
                 if isinstance(outcome, BaseException):
                     raise outcome
-                return outcome
+                return outcome() if callable(outcome) else outcome
         return None
 
     def _unexpected(self, prog, args):
@@ -198,6 +234,9 @@ class Host:
     def _dispatch(self, prog, args, input_text):
         if prog == jdi.DOCKER:
             return self._docker(args)
+        if prog == jdi.SYSTEMCTL and args == ("is-system-running",):
+            hit = self._injected("systemctl")
+            return hit or (0 if self.system_state == "running" else 1, f"{self.system_state}\n", "")
         if prog == jdi.JOURNALCTL and args[:1] == ("_TRANSPORT=kernel",) and "-g" in args:
             pattern = args[args.index("-g") + 1]
             flags = re.I if pattern == pattern.lower() else 0  # journalctl's smart case
@@ -227,6 +266,20 @@ class Host:
             if len(found) == len(refs):
                 return 0, out, ""
             return 1, out, "Error response from daemon: network not found"
+        if args[:4] == ("container", "inspect", "--format", jdi.CONTAINER_FORMAT) and args[4:]:
+            hit = self._injected("docker", "docker container inspect")
+            if hit:
+                return hit
+            refs = args[4:]
+            found = [r for r in refs if r in self.containers]
+            out = "".join(
+                f"{r} {c['StartedAt']} {c['Name']} {json.dumps(c['Networks'], separators=(',', ':'))}\n"
+                for r in found
+                if (c := self.containers[r])
+            )
+            if len(found) == len(refs):
+                return 0, out, ""
+            return 1, out, "Error: No such container"
         return self._unexpected(jdi.DOCKER, args)
 
     def _iptables(self, fam, args):
@@ -259,6 +312,13 @@ class Host:
             if target not in chains and target not in BUILTIN_TARGETS:
                 return 2, "", f"iptables v1.8.10 (nf_tables): Chain '{target}' does not exist"
             builtin[rest[0]].insert(0, rule)
+            return 0, "", ""
+        if op == "-N" and len(rest) == 1:
+            if fam != "ipv4" or rest[0] != "DOCKER-USER":
+                return self._unexpected(FAM[fam].iptables, args)  # the script creates no other chain this way
+            if self.docker_user is not None:
+                return 1, "", "iptables: Chain already exists."
+            self.docker_user = []
             return 0, "", ""
         if op == "-F" and len(rest) == 1:
             if rest[0] not in chains:
@@ -1592,3 +1652,579 @@ def test_guard_adds_the_docker_user_jumps_once_docker_has_the_chain(iso_host, is
     _dockerd_start(iso_host)
     w.guard_jumps()
     assert _fwd_on_top(iso_host) and _fwd_covered(iso_host)
+
+
+# --------------------------------------------------------------------------
+# Boot order: the chains go in before dockerd starts its containers (2026-12-23:
+# signal-api and whatsapp-api ran 9 s with no isolate rules under After=docker.service)
+# --------------------------------------------------------------------------
+
+SIG_C, WA_C, ORCH_C = "signal-api", "whatsapp-api", "brain-orchestrator"
+NOT_UP = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock")
+
+
+@pytest.fixture
+def boot(tmp_path, monkeypatch):
+    """The kernel's boot id (a file the tests rewrite to model a reboot)."""
+    path = tmp_path / "boot_id"
+    path.write_text("boot-a\n")
+    monkeypatch.setattr(jdi, "BOOT_ID", path)
+    return path
+
+
+@pytest.fixture
+def state(tmp_path):
+    d = tmp_path / "state"
+    d.mkdir()
+    return d / "state.json"
+
+
+def _booted(host):
+    """The host right after a reboot, before dockerd: no chain of ours, tailscaled's
+    FORWARD jump only, no Docker chains, dockerd not answering."""
+    host.input = {f: [TS_JUMP] for f in FAM}
+    host.forward = [TS_FWD_JUMP]
+    host.docker_user = None
+    host.chains = {f: {"ts-input": []} for f in FAM}
+    host.chains["ipv4"]["ts-forward"] = []
+    host.counters = {f: {} for f in FAM}
+    host.fail["docker"] = NOT_UP
+
+
+def _dockerd_boot(host):
+    """dockerd 29 starting (moby daemon/libnetwork/firewall_linux.go setupUserChain):
+    DOCKER-USER created only if missing (NewChain keeps a chain and its rules), then
+    DOCKER-FORWARD and DOCKER-USER jumped from FORWARD's top (EnsureJumpRule)."""
+    host.chains["ipv4"].setdefault("DOCKER-FORWARD", [])
+    if host.docker_user is None:
+        host.docker_user = []
+    for jump in (DOCKER_FWD_JUMP, DOCKER_USER_JUMP):
+        if jump in host.forward:
+            host.forward.remove(jump)
+        host.forward.insert(0, jump)
+
+
+class _Clock:
+    """The script's time.time(), moved by hand (everything else from the real module)."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = _Clock(1798040600.0)  # 2026-12-23T15:43:20Z
+    monkeypatch.setattr(jdi, "time", Proxy(time, time=c))
+    return c
+
+
+def _first_boot_sync(host, conf, mdir, state):
+    """An earlier boot's watcher: one good sync saves the bridge names."""
+    w = jdi.Watcher(conf, mdir, state)
+    w.sync()
+    assert w.last_ok and state.is_file()
+    return w
+
+
+def _bridges_at(host, started):
+    """The live layout: each bridge alone on its isolated network; the orchestrator on
+    both of them plus host-access, its default route (gw_priority 1)."""
+    host.add_container(SIG_C, started, {SIGNET: 0})
+    host.add_container(WA_C, started, {WANET: 0})
+    host.add_container(ORCH_C, started, {HOSTACC: 1, SIGNET: 0, WANET: 0, GWNET: 0})
+
+
+def _restart(host, *names, at):
+    for c in host.containers.values():
+        if c["Name"].lstrip("/") in names:
+            c["StartedAt"] = _docker_time(at)
+
+
+def _gauge(mdir):
+    return _metrics(mdir)["jess_docker_input_isolated_started_unprotected"]
+
+
+def test_early_load_covers_the_bridges_before_dockerd(iso_host, iso_conf, mdir, state, boot, capsys):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    boot.write_text("boot-b\n")
+    capsys.readouterr()
+    n = len(iso_host.calls)
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert not [c for c in iso_host.calls[n:] if c[0] == jdi.DOCKER], "the early load must never ask dockerd"
+    assert set(iso_host.chains["ipv4"]) >= {V4_CHAIN, FWD_CHAIN} and V6_CHAIN in iso_host.chains["ipv6"]
+    assert all(iso_host.top2(fam) == _ours(fam) for fam in FAM)
+    assert set(iso_host.docker_user) == FWD_JUMPS and set(iso_host.forward[:2]) == FWD_JUMPS
+    assert (w.enforcing, w.isolated) == (1, 2)
+    err = capsys.readouterr().err
+    assert "created DOCKER-USER ahead of dockerd" in err
+    assert "early load from saved bridge names: ipv4+ipv6+ipv4-fwd mode=enforce allow_rules=2 isolated=2" in err
+    _dockerd_boot(iso_host)  # dockerd keeps DOCKER-USER: the bridges' first packets meet our chain
+    assert _fwd_covered(iso_host) and set(iso_host.docker_user) == FWD_JUMPS
+    del iso_host.fail["docker"]  # dockerd's API answers
+    restores = len(iso_host.restores)
+    w.sync()
+    assert w.last_ok and len(iso_host.restores) == restores, "same networks: nothing reloaded (counters kept)"
+    assert _fwd_on_top(iso_host) and iso_host.forward[2:] == [DOCKER_USER_JUMP, DOCKER_FWD_JUMP, TS_FWD_JUMP]
+
+
+def test_early_load_with_dockerd_running_keeps_its_docker_user(iso_host, iso_conf, mdir, state, boot):
+    """A restart of the unit while Docker runs: the clean stop removed our chains; the early
+    load puts them back before any docker call, into Docker's own DOCKER-USER."""
+    w = _first_boot_sync(iso_host, iso_conf, mdir, state)
+    for fam in jdi.ALL_CHAINS:
+        jdi.remove(fam)
+    assert iso_host.docker_user == []
+    w2 = jdi.Watcher(iso_conf, mdir, state)
+    w2.early_load()
+    assert _fwd_on_top(iso_host) and _fwd_covered(iso_host)
+    assert not [c for c in iso_host.calls if c[1:3] == ("-w", "-N")]
+    assert w2.covered == w.covered, "same boot: when each bridge was first covered stays"
+
+
+def test_docker_user_created_by_dockerd_in_between_is_fine(iso_host, iso_conf, mdir, state, boot):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+
+    def dockerd_wins():  # dockerd ran -N first: ours fails with "already exists"
+        iso_host.docker_user = []
+        return 1, "", "iptables: Chain already exists."
+
+    iso_host.fail["ipv4 -N"] = dockerd_wins
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert set(iso_host.docker_user) == FWD_JUMPS and SIGNET in w.covered
+
+
+def test_early_load_without_saved_names_waits_for_dockerd(iso_host, iso_conf, mdir, state, capsys):
+    _booted(iso_host)
+    w = jdi.Watcher(iso_conf, mdir, state)  # first run after an install: no state file
+    w.early_load()
+    assert not iso_host.writes() and not w.loaded
+    assert "no saved bridge names yet: the rules wait for dockerd" in capsys.readouterr().err
+
+
+def test_early_load_skips_on_a_bad_config(iso_host, iso_conf, mdir, state, capsys):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    iso_conf.write_text("mode maybe\n")
+    n = len(iso_host.writes())
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert len(iso_host.writes()) == n and not w.loaded
+    assert "early load skipped, config error" in capsys.readouterr().err
+
+
+def test_early_load_failure_of_one_family_keeps_the_others(iso_host, iso_conf, mdir, state, capsys):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    iso_host.fail["ipv6 restore"] = (1, "", LOCKED)
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert _fwd_on_top(iso_host) and iso_host.top2("ipv4") == _ours("ipv4")
+    assert V6_CHAIN not in iso_host.chains["ipv6"]
+    err = capsys.readouterr().err
+    assert "early load from saved bridge names: ipv4+ipv4-fwd" in err and "early load failed (ipv6:" in err
+
+
+def test_boot_sync_retries_fast_until_dockerd_answers(iso_host, iso_conf, mdir, state, boot, capsys):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    capsys.readouterr()
+    assert w._check_interval() == jdi.JUMP_GUARD_S
+    w.sync()
+    assert not w.last_ok and FWD_CHAIN in iso_host.chains["ipv4"], "a failed sync leaves the early-loaded chains"
+    assert "dockerd not answering yet (" in capsys.readouterr().err
+    del iso_host.fail["docker"]
+    _dockerd_boot(iso_host)
+    w.sync()
+    assert w.last_ok and w._check_interval() == jdi.CHECK_INTERVAL_S
+    assert "recovered" in capsys.readouterr().err
+
+
+def test_sync_saves_the_bridge_names_only_when_they_change(iso_host, iso_conf, mdir, state, boot, monkeypatch):
+    saves = []
+    real = jdi.save_state
+    monkeypatch.setattr(jdi, "save_state", lambda path, st: (saves.append(st), real(path, st)))
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    data = json.loads(state.read_text())
+    assert data["bridges"][WANET] == _wa_bridge() and data["bridges"][HOSTACC] == "br-jess-hostacc"
+    assert data["boot_id"] == "boot-a" and data["covered"][WANET][0] == _wa_bridge() and data["covered"][WANET][1] > 0
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    n = len(saves)
+    w.sync()
+    assert len(saves) == n, "nothing changed: no write"
+    iso_host.drop_network(SIGNET)
+    w.sync()
+    assert SIGNET not in json.loads(state.read_text())["bridges"]
+
+
+def test_state_file_write_failure_never_fails_the_sync(iso_host, iso_conf, mdir, tmp_path, capsys):
+    w = jdi.Watcher(iso_conf, mdir, tmp_path / "no-such-dir" / "state.json")
+    w.sync()
+    assert w.last_ok and "cannot write state file" in capsys.readouterr().err
+
+
+def test_state_roundtrip(state):
+    st = jdi.State({"n": "br-0123456789ab", "bridge": "docker0"}, "boot-a", {"n": ("br-0123456789ab", 12.5)})
+    jdi.save_state(state, st)
+    assert jdi.load_state(state) == st
+    assert jdi.load_state(state.parent / "missing.json") is None and jdi.load_state(None) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("not json", id="not-json"),
+        pytest.param("[]", id="list"),
+        pytest.param("{}", id="no-bridges"),
+        pytest.param('{"bridges": []}', id="bridges-list"),
+        pytest.param('{"bridges": {"n": "br-x -j ACCEPT"}}', id="iface-injection"),
+        pytest.param('{"bridges": {"n": "br-0123456789abcdef"}}', id="iface-too-long"),
+        pytest.param('{"bridges": {"-n": "br-1"}}', id="bad-network"),
+        pytest.param('{"bridges": {"n": 1}}', id="iface-number"),
+        pytest.param('{"bridges": {}, "boot_id": 7}', id="boot-id-number"),
+        pytest.param('{"bridges": {}, "covered": []}', id="covered-list"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1"]}}', id="covered-short"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1 -j ACCEPT", 1]}}', id="covered-iface"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", -1]}}', id="since-negative"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", true]}}', id="since-bool"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", "1"]}}', id="since-string"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", Infinity]}}', id="since-infinite"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", NaN]}}', id="since-nan"),
+        pytest.param('{"bridges": {}, "covered": {"n": ["br-1", 1' + "0" * 400 + "]}}", id="since-huge-int"),
+    ],
+)
+def test_load_state_refuses_anything_else(state, text, capsys):
+    state.write_text(text)
+    assert jdi.load_state(state) is None
+    assert "ignored" in capsys.readouterr().err
+
+
+def test_a_state_file_that_crashes_the_loader_never_stops_the_start(iso_conf, mdir, state, monkeypatch, capsys):
+    def boom(path):
+        raise RecursionError
+
+    monkeypatch.setattr(jdi, "load_state", boom)
+    w = jdi.Watcher(iso_conf, mdir, state)
+    assert w.saved_bridges == {} and w.covered == {}
+    assert "unusable (RecursionError), ignored" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param("2026-12-23T15:43:30.394231832Z", 1798040610.394231832, id="nanoseconds"),
+        pytest.param("2026-12-23T15:43:30Z", 1798040610.0, id="whole-second"),
+        pytest.param("2026-12-23T15:43:30.5Z\n", 1798040610.5, id="trailing-newline"),
+        pytest.param("0001-01-01T00:00:00Z", None, id="never-started"),
+        pytest.param("2026-12-23T15:43:30+01:00", None, id="not-utc"),
+        pytest.param("2026-13-23T15:43:30Z", None, id="bad-month"),
+        pytest.param("yesterday", None, id="garbage"),
+    ],
+)
+def test_parse_docker_time(text, expected):
+    got = jdi.parse_docker_time(text)
+    if expected is None:
+        assert got is None
+    else:
+        assert got == pytest.approx(expected, rel=0, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "networks, expected",
+    [
+        pytest.param({"a": {"GwPriority": 0}}, {"a"}, id="one"),
+        pytest.param({"a": {"GwPriority": 1}, "b": {"GwPriority": 0}}, {"a"}, id="highest"),
+        pytest.param({"a": {"GwPriority": -1}, "b": {}}, {"b"}, id="missing-is-0"),
+        pytest.param({"a": {"GwPriority": 0}, "b": {"GwPriority": 0}}, {"a", "b"}, id="tie-counts-both"),
+        pytest.param({"a": {"GwPriority": True}, "b": {"GwPriority": 0}}, {"a", "b"}, id="bool-is-0"),
+        pytest.param({}, set(), id="none"),
+        pytest.param(None, set(), id="null"),
+    ],
+)
+def test_default_nets(networks, expected):
+    assert jdi._default_nets(networks) == expected
+
+
+def test_bridges_started_before_their_isolation_are_counted(iso_host, iso_conf, mdir, state, boot, capsys):
+    """The 2026-12-23 boot: dockerd started the bridges, the watcher loaded JESS-DOCKER-FWD after.
+    The orchestrator started then too, but its default route is host-access: not counted."""
+    _bridges_at(iso_host, time.time() - 9)
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    assert w.late == (SIG_C, WA_C) and _gauge(mdir) == "2"
+    assert f"before JESS-DOCKER-FWD was in place (LAN and tailnet open until then): {SIG_C}, {WA_C}" in (
+        capsys.readouterr().err
+    )
+    w.sync()
+    assert "before JESS-DOCKER-FWD" not in capsys.readouterr().err, "logged once"
+    _restart(iso_host, SIG_C, WA_C, at=time.time() + 1)  # the runbook: docker restart signal-api whatsapp-api
+    w.sync()
+    assert w.late == () and _gauge(mdir) == "0", "the orchestrator never holds the alert"
+    assert "every isolated container started after JESS-DOCKER-FWD was in place" in capsys.readouterr().err
+
+
+def test_a_member_whose_default_route_ties_with_an_isolated_network_counts(iso_host, iso_conf, mdir, state, boot):
+    iso_host.add_container("odd-bridge", time.time() - 9, {SIGNET: 0, GWNET: 0})  # Docker can't tell: count it
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    assert w.late == ("odd-bridge",)
+
+
+def test_bridges_started_after_the_early_load_are_not_counted(iso_host, iso_conf, mdir, state, boot):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    boot.write_text("boot-b\n")
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert w.boot == "boot-b" and set(w.covered) == {SIGNET, WANET}
+    _dockerd_boot(iso_host)
+    _bridges_at(iso_host, max(since for _, since in w.covered.values()) + 2)
+    del iso_host.fail["docker"]
+    w.sync()
+    assert w.last_ok and w.late == () and _gauge(mdir) == "0"
+
+
+def test_a_stale_saved_bridge_name_is_caught(iso_host, iso_conf, mdir, state, boot, clock):
+    """signal-net recreated while the watcher was off: the early load isolates the old bridge
+    name, the bridge starts on the new one with no rule, and the first sync must say so."""
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    boot.write_text("boot-b\n")
+    iso_host.drop_network(SIGNET)
+    iso_host.add_network(SIGNET, net_id="f" * 64)  # a new id: bridge br-ffffffffffff
+    clock.now += 100  # the reboot
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    _dockerd_boot(iso_host)
+    _bridges_at(iso_host, clock.now + 7)  # dockerd starts them 7 s after the early load
+    clock.now += 16  # its API answers
+    del iso_host.fail["docker"]
+    w.sync()
+    assert w.covered[SIGNET] == ("br-" + "f" * 12, clock.now)
+    assert w.late == (SIG_C,), "on the new bridge before the sync covered it; whatsapp-net was covered"
+
+
+def test_an_isolated_network_missing_from_the_state_file_is_caught(iso_host, iso_conf, mdir, state, boot, clock):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    data = json.loads(state.read_text())
+    del data["bridges"][WANET]
+    state.write_text(json.dumps(data))
+    _booted(iso_host)
+    boot.write_text("boot-b\n")
+    clock.now += 100
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.early_load()
+    assert set(w.covered) == {SIGNET}
+    _dockerd_boot(iso_host)
+    _bridges_at(iso_host, clock.now + 7)
+    clock.now += 16
+    del iso_host.fail["docker"]
+    w.sync()
+    assert w.late == (WA_C,)
+
+
+def test_a_network_recreated_while_running_is_measured(iso_host, iso_conf, mdir, state, boot):
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    iso_host.drop_network(WANET)
+    iso_host.add_network(WANET, net_id="e" * 64)
+    iso_host.add_container(WA_C, time.time(), {WANET: 0})  # compose started it before the event's sync
+    w.sync()
+    assert w.covered[WANET][0] == "br-" + "e" * 12 and w.late == (WA_C,)
+
+
+def test_a_watcher_restart_keeps_the_boots_coverage_times(iso_host, iso_conf, mdir, state, boot):
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    first = dict(w.covered)
+    iso_host.add_container(SIG_C, first[SIGNET][1] + 0.001, {SIGNET: 0})  # under the isolation, before the restart
+    w2 = jdi.Watcher(iso_conf, mdir, state)  # e.g. an upgrade: `systemctl restart jess-docker-input`
+    w2.sync()
+    assert w2.covered == first and w2.late == ()
+    boot.write_text("boot-b\n")  # a reboot: the old times mean nothing now
+    w3 = jdi.Watcher(iso_conf, mdir, state)
+    assert w3.covered == {}
+    _restart(iso_host, SIG_C, at=time.time())  # dockerd started it before this boot's sync
+    w3.sync()
+    assert w3.covered[SIGNET][1] > first[SIGNET][1] and w3.late == (SIG_C,)
+
+
+def test_unreadable_boot_id_is_never_carried_over(iso_host, iso_conf, mdir, state, boot):
+    boot.unlink()
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    first = dict(w.covered)
+    w.sync()
+    assert w.covered == first, "unchanged within the process"
+    assert jdi.Watcher(iso_conf, mdir, state).covered == {}, "no boot id: a new process can't trust it"
+
+
+def test_container_inspect_failure_keeps_the_count(iso_host, iso_conf, mdir, state, boot, capsys):
+    iso_host.add_container(SIG_C, time.time() - 9, {SIGNET: 0})
+    w = jdi.Watcher(iso_conf, mdir, state)
+    w.sync()
+    assert w.late == (SIG_C,)
+    iso_host.fail["docker container inspect"] = (1, "", "Error response from daemon")
+    w.sync()
+    w.sync()
+    assert w.last_ok and w.late == (SIG_C,)
+    assert capsys.readouterr().err.count("container start times unreadable") == 1
+
+
+def test_container_starts_skips_vanished_and_odd_lines(host):
+    cid = host.add_container("searxng", 1798040610.25, {GWNET: 0})
+    assert jdi.container_starts([cid, "f" * 64]) == {cid: jdi.Start("searxng", 1798040610.25, frozenset({GWNET}))}
+    host.containers[cid]["Name"] = "/bad name"
+    assert jdi.container_starts([cid]) == {}
+    assert jdi.container_starts([]) == {}
+
+
+def test_remove_keeps_the_chains_while_the_machine_shuts_down(iso_host, iso_conf, monkeypatch, capsys):
+    """live-restore: dockerd exits without stopping its containers, which run until systemd's
+    final kill (2026-12-23: ~6 s with no rules). The kernel drops the chains at power-off."""
+    _apply_all(_iso_cfg(), _iso_bridges())
+    before = iso_host.state()
+    monkeypatch.setenv("SERVICE_RESULT", "success")
+    iso_host.system_state = "stopping"
+    assert jdi.main(["remove", "--only-if-clean-stop"]) == 0
+    assert iso_host.state() == before
+    assert "system shutting down: keeping the chains" in capsys.readouterr().err
+    iso_host.system_state = "running"  # `systemctl stop jess-docker-input`: the rollback still works
+    assert jdi.main(["remove", "--only-if-clean-stop"]) == 0
+    assert FWD_CHAIN not in iso_host.chains["ipv4"] and V4_CHAIN not in iso_host.chains["ipv4"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param(subprocess.TimeoutExpired("systemctl", 60), id="timeout"),
+        pytest.param(FileNotFoundError(2, "No such file"), id="missing"),
+        pytest.param((1, "", "Failed to connect to bus"), id="no-bus"),
+    ],
+)
+def test_remove_when_the_shutdown_check_fails_removes_as_before(iso_host, monkeypatch, outcome):
+    _apply_all(_iso_cfg(), _iso_bridges())
+    iso_host.fail["systemctl"] = outcome
+    monkeypatch.setenv("SERVICE_RESULT", "success")
+    assert jdi.main(["remove", "--only-if-clean-stop"]) == 0
+    assert FWD_CHAIN not in iso_host.chains["ipv4"]
+
+
+def test_plain_remove_never_asks_systemd(iso_host):
+    _apply_all(_iso_cfg(), _iso_bridges())
+    assert jdi.main(["remove"]) == 0
+    assert not [c for c in iso_host.calls if c[0] == jdi.SYSTEMCTL]
+
+
+def test_sd_notify_sends_to_the_socket(monkeypatch):
+    d = tempfile.mkdtemp(prefix="jdi-", dir="/tmp")  # AF_UNIX paths are short (104 bytes on macOS)
+    path = os.path.join(d, "notify")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as srv:
+            srv.bind(path)
+            monkeypatch.setenv("NOTIFY_SOCKET", path)
+            jdi.sd_notify("READY=1")
+            assert srv.recv(64) == b"READY=1"
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        os.rmdir(d)
+
+
+def test_sd_notify_without_systemd_or_socket_never_raises(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    jdi.sd_notify("READY=1")
+    monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "gone"))
+    jdi.sd_notify("READY=1")
+    assert "cannot notify systemd" in capsys.readouterr().err
+
+
+class _Stop(Exception):
+    pass
+
+
+class _EndedStream:
+    """`docker events` that ends at once (dockerd went away): run_forever's loop breaks out."""
+
+    def __init__(self, *_a, **_k):
+        self.stdout = io.StringIO("")
+
+    def wait(self, timeout=None):
+        return 0
+
+
+@pytest.fixture
+def no_signals(monkeypatch):
+    monkeypatch.setattr(jdi.signal, "set_wakeup_fd", lambda fd: -1)
+    monkeypatch.setattr(jdi.signal, "signal", lambda *a: None)
+
+
+def test_run_forever_sends_ready_only_after_the_early_load(
+    iso_host, iso_conf, mdir, state, boot, no_signals, monkeypatch
+):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    seen = []
+
+    def notify(msg):
+        seen.append((msg, _fwd_on_top(iso_host)))
+        raise _Stop
+
+    monkeypatch.setattr(jdi, "sd_notify", notify)
+    n = len(iso_host.calls)
+    with pytest.raises(_Stop):
+        jdi.Watcher(iso_conf, mdir, state).run_forever()
+    assert seen == [("READY=1", True)]
+    assert not [c for c in iso_host.calls[n:] if c[0] == jdi.DOCKER], "no docker call before READY=1"
+
+
+def test_run_forever_first_sync_after_an_early_load_reloads_nothing(
+    iso_host, iso_conf, mdir, state, boot, no_signals, monkeypatch
+):
+    _first_boot_sync(iso_host, iso_conf, mdir, state)
+    _booted(iso_host)
+    del iso_host.fail["docker"]
+    _dockerd_boot(iso_host)
+    ready = []
+    monkeypatch.setattr(jdi, "sd_notify", ready.append)
+    monkeypatch.setattr(jdi.subprocess, "Popen", _EndedStream)
+    monkeypatch.setattr(jdi.select, "select", lambda r, w, x, t: (r[:1], [], []))
+    monkeypatch.setattr(jdi.time, "sleep", lambda s: (_ for _ in ()).throw(_Stop()))
+    w = jdi.Watcher(iso_conf, mdir, state)
+    with pytest.raises(_Stop):
+        w.run_forever()
+    assert ready == ["READY=1"] and w.ever_ok
+    assert len(iso_host.restores) == len(jdi.ALL_CHAINS) * 2, "first boot loaded 3 chains, the early load 3, the sync 0"
+
+
+def test_run_forever_sends_ready_even_if_the_early_load_crashes(iso_conf, mdir, state, no_signals, monkeypatch, capsys):
+    seen = []
+
+    def notify(msg):
+        seen.append(msg)
+        raise _Stop
+
+    monkeypatch.setattr(jdi.Watcher, "early_load", lambda self: 1 / 0)
+    monkeypatch.setattr(jdi, "sd_notify", notify)
+    with pytest.raises(_Stop):
+        jdi.Watcher(iso_conf, mdir, state).run_forever()
+    assert seen == ["READY=1"]
+    assert "early load failed (ZeroDivisionError), the rules wait for dockerd" in capsys.readouterr().err
+
+
+def test_main_watch_passes_the_state_file(monkeypatch, tmp_path):
+    got = {}
+    monkeypatch.setattr(jdi.Watcher, "run_forever", lambda self: got.update(state=self.state_path))
+    assert jdi.main(["watch", "--config", str(tmp_path / "c"), "--state-file", str(tmp_path / "s.json")]) == 0
+    assert got["state"] == tmp_path / "s.json"
+    assert jdi.main(["watch", "--config", str(tmp_path / "c")]) == 0
+    assert got["state"] == jdi.STATE_FILE == Path("/var/lib/jess-docker-input/state.json")

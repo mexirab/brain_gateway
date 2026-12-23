@@ -176,7 +176,7 @@ Host-side jobs are also outside the chain: backups, CI runner, Tailscale Serve, 
   - A clean stop removes the chains (that is the rollback); a crash keeps them for the restart.
 - **Survives reboots** without iptables-persistent: the unit rebuilds the chains at boot.
 - **Nothing else rewrites them:** Docker doesn't touch `INPUT`; tailscaled re-inserts its `ts-input` jump on top at every start, and the watcher re-tops ours within 5 s.
-- **Small boot window:** the chains are in place a few seconds after `docker.service` starts.
+- **No boot or shutdown window (since 2026-12-23):** the unit starts before `docker.service` and loads the chains from the bridge names it saved, so containers are filtered from their first packet; at shutdown it keeps the chains (with `live-restore` the containers outlive dockerd). Before that, under `After=docker.service`, both windows were real: ~9 s at boot, ~6 s at shutdown (measured below). How it works and what's left (a dockerd restart, a unit restart): `monitoring/README.md` → Container → host firewall → Boot order.
 
 ### Rollout, rollback, alerts
 
@@ -224,6 +224,16 @@ Rollback is `sudo systemctl disable --now jess-docker-input`.
   - the Prometheus `orchestrator` scrape of `10.0.0.248:8888` is up (host-scrape → host-access through Docker's DNAT, not this chain);
   - Alertmanager is up.
 - **TRANSITION lines removed:** from `/etc/jess-docker-input.conf` (previous copy kept as `/etc/jess-docker-input.conf.with-transition`) and from the repo copy. After the reload: `allow_rules=2`, `networks_missing 0`, traffic still on both allow rules, nothing unmatched.
+
+**2026-12-23, reboot after a UPS swap (boot 15:41:19 UTC):**
+- **The boot window was real.** dockerd started the restart-policy containers at 15:43:30.3, while it was still initializing (`signal-api` 15:43:30.394, `whatsapp-api` 15:43:30.338). Its API answered at 15:43:39.01, and only then did `docker.service` go active and this unit start (`After=docker.service`). The unit applied ipv4+ipv6+ipv4-fwd at 15:43:39.42.
+  - So for ~9 s both message bridges could reach the LAN and the tailnet, and every container every host port.
+  - Nothing records what was sent then. The internet was up (NTP synced 15:42:34).
+  - The shutdown before it had the same gap the other way: the chains went at 15:30:51.88, dockerd exited 2 ms after its SIGTERM without stopping a container (`live-restore`), and the containers ran until systemd's final kill at 15:30:57.7.
+- **Fix:** the unit is now `Before=docker.service` with an early load from saved bridge names, it keeps its chains at shutdown, and a per-boot check (`jess_docker_input_isolated_started_unprotected` → `ContainerFirewallLateAtBoot`) counts bridges that started before their isolation. It needs the owner's install (`monitoring/README.md` → Install or upgrade); the first reboot after it is the real test.
+- **`MessageBridgeReachedLAN` fired 15:56–16:10, and it was benign.** 5 SYNs (3 from whatsapp-net, 2 from signal-net) went to the ISP gateway's address (the hop after the router), port 443, at 15:54:44–15:55:10. All were rejected.
+  - The internet was down ~15:51–15:55. While the gateway's WAN is down, its DNS answers every name with its own address: `whatsapp-api` logged `web.whatsapp.com` dialed at that address.
+  - The firewall worked. How to tell that pattern from a bridge probing the gateway: `monitoring/README.md` → Isolating the message bridges → Known benign pattern.
 
 ## Not covered by this change
 

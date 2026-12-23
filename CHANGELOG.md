@@ -4,6 +4,32 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — Container firewall loads before Docker; MessageBridgeReachedLAN explained (2026-12-23)
+
+### Why
+After the 2026-12-23 reboot (UPS swap), `MessageBridgeReachedLAN` fired 15:56–16:10 UTC. It was benign: while the ISP gateway's WAN was down its DNS answered every name with its own address, so both message bridges dialed their servers there on 443 when the internet came back, and enforce refused all 5 SYNs. Looking at the boot found a real gap the alert can't see: under `After=docker.service`, `jess-docker-input` started only once dockerd's API answered, ~9 s after dockerd had started `signal-api` and `whatsapp-api`. For those seconds the bridges could reach the LAN and the tailnet, and every container every host port. The shutdown before it had a ~6 s gap the other way: with `live-restore` the containers outlive dockerd, and the chains were already gone.
+
+### Changed
+- **`jess-docker-input.service`:** `Before=docker.service` (was `After=`), `Type=notify` with `TimeoutStartSec=30`, `StateDirectory=jess-docker-input`, and `WantedBy=multi-user.target docker.service`.
+- **`jess_docker_input.py`:**
+  - After each good sync it saves the bridge names to `/var/lib/jess-docker-input/state.json`.
+  - At start it loads every chain from them and creates `DOCKER-USER` with its jumps, which Docker 29 keeps. Only then does it send `READY=1`, so the bridges' first packets meet JESS-DOCKER-FWD. This step never calls docker.
+  - Until a sync works, it retries every 5 s instead of 60 s.
+  - `remove --only-if-clean-stop` keeps the chains while systemd shuts down (`is-system-running` = stopping).
+- **New gauge `jess_docker_input_isolated_started_unprotected`** + alert **`ContainerFirewallLateAtBoot`** (warning, quiet route with the other `ContainerFirewall*` alerts). It counts the containers whose default route is an isolated network (not the orchestrator) and that started this boot before JESS-DOCKER-FWD had a rule for their bridge (a stale saved name and a recreated network count too).
+- **`MessageBridgeReachedLAN`:** the description names the ISP-DNS pattern and the checks that must all hold before calling it benign.
+
+### Upgrade actions (owner, Jupiter, after the merge)
+1. Install the script and the unit, then `sudo systemctl daemon-reload && sudo systemctl reenable jess-docker-input && sudo systemctl restart jess-docker-input` (`monitoring/README.md` → Install or upgrade). Use `reenable`: it adds the `docker.service.wants` link.
+2. `docker restart signal-api whatsapp-api`: `ContainerFirewallLateAtBoot` fires right after the install, because this boot's bridges really did start first. The restart clears it; so does the next reboot.
+3. Checks after the install, and at the next reboot: `monitoring/README.md` → Install or upgrade.
+4. Owner decision: give the router an upstream DNS other than the ISP gateway, so `MessageBridgeReachedLAN` has no benign cause left.
+
+### Files
+`scripts/container-firewall/jess_docker_input.py`, `scripts/container-firewall/jess-docker-input.service`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_jess_docker_input.py`, `orchestrator/tests/test_container_firewall_layout.py`, `monitoring/README.md`, `docs/internal/CONTAINER_HOST_REACHABILITY.md`, `CLAUDE.md`.
+
+---
+
 ## [Unreleased] — UPS monitoring moves to Jupiter (2026-12-23)
 
 ### Why
