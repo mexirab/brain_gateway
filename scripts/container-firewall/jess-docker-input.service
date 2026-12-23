@@ -11,8 +11,8 @@
 #
 # Service running = filtering on. A clean stop (systemctl stop/disable --now)
 # removes the jumps and chains (ExecStopPost). A crash keeps them in place for
-# the restart, and so does a shutdown (--only-if-clean-stop): with live-restore
-# dockerd leaves its containers running until systemd's final kill.
+# the restart, and so do a shutdown and rescue/emergency (--only-if-clean-stop):
+# with live-restore dockerd leaves its containers running.
 #
 # Boot order: Before=docker.service, and docker.service wants this unit
 # ([Install]). dockerd starts every restart-policy container before its API
@@ -28,8 +28,10 @@
 #   first install only:  sudo install -m 0644 scripts/container-firewall/jess-docker-input.conf /etc/jess-docker-input.conf
 #   sudo systemctl daemon-reload && sudo systemctl reenable jess-docker-input && sudo systemctl restart jess-docker-input
 #   (reenable = disable + enable: the links then match [Install], docker.service.wants included)
-#   then, on an upgrade from a version before 2026-12-23: docker restart signal-api whatsapp-api
-#   (clears ContainerFirewallLateAtBoot, which fires for the current boot: its bridges did start first)
+#   upgrading from a version before 2026-12-23: once the journal shows `applied` (or state.json exists),
+#   docker restart signal-api whatsapp-api  (clears ContainerFirewallLateAtBoot, which fires for the
+#   current boot: its bridges did start first; whatsapp-api's restart empties GOWA's in-memory queue)
+#   Checks after the install and at the next reboot: monitoring/README.md -> Install or upgrade
 #   sudo jess-docker-input status      # sha256 = `sha256sum scripts/container-firewall/jess_docker_input.py`
 #
 # Rollback (seconds):  sudo systemctl disable --now jess-docker-input
@@ -65,7 +67,8 @@ ProtectSystem=full
 ProtectHome=read-only
 ReadWritePaths=-/home/labadmin/node_exporter/textfile_collector
 # /var/lib/jess-docker-input/state.json: the last good sync's bridge names (for
-# the next boot's early load) and when JESS-DOCKER-FWD first went in this boot.
+# the next boot's early load) and, per isolated network, its bridge and since
+# when JESS-DOCKER-FWD has covered it this boot.
 StateDirectory=jess-docker-input
 StateDirectoryMode=0700
 PrivateTmp=yes

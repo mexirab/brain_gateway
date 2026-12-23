@@ -99,19 +99,25 @@ rules (and every container with no INPUT rules). So:
 - No saved names (first run after an install) = no early load: that boot is
   late once, and the metric below says so.
 - `jess_docker_input_isolated_started_unprotected` counts the containers whose
-  default route is an isolated network (highest GwPriority; all of them on a
-  tie) and that started this boot before JESS-DOCKER-FWD had a rule for that
+  default route is an isolated network (highest GwPriority among networks with
+  a gateway; every tied one, where Docker would pick by name) and that started
+  this boot before JESS-DOCKER-FWD had a rule for that
   network's real bridge. The state file keeps, per network and bridge, since
   when it has (per boot id, across restarts of the watcher); a bridge name the
   early load didn't know (stale saved names, a recreated network) starts that
-  time at the sync that covers it. A container restarted after that stops
-  counting. The orchestrator is on both isolated networks but routes by
-  host-access, so it never counts. In observe mode nothing is isolated: the
-  count then measures only the boot order.
+  time at the sync that covers it, and a network a sync no longer sees starts
+  over when it comes back. A container restarted after that stops counting.
+  The orchestrator is on both isolated networks but routes by host-access, so
+  it never counts. In observe mode nothing is isolated: the count then
+  measures only the boot order. Not measured: a container started while the
+  unit was stopped by hand (the times survive a clean stop within a boot;
+  ContainerFirewallNotRunning covers a stop).
 - At shutdown the chains stay: with live-restore (Jupiter) dockerd exits
   without stopping its containers, which run until systemd's final kill, so
   `remove --only-if-clean-stop` keeps the chains while systemd is shutting
-  down (`is-system-running` = stopping); the kernel drops them at power-off.
+  down (`is-system-running` = stopping) or isolates to rescue/emergency
+  (maintenance). The kernel drops them at power-off; after a soft-reboot (same
+  kernel) the next start's early load refreshes them.
 
 Commands
 --------
@@ -290,6 +296,7 @@ class Networks:
     bridges: dict[str, str] = field(default_factory=dict)  # network name -> bridge interface
     uncovered: list[str] = field(default_factory=list)  # bridge networks the jumps can't see
     containers: dict[str, tuple[str, ...]] = field(default_factory=dict)  # network name -> running container ids
+    internal: set[str] = field(default_factory=set)  # `internal: true` networks (no gateway: never a default route)
 
 
 @dataclass(frozen=True)
@@ -331,8 +338,9 @@ def log(msg: str) -> None:
 
 
 def run(cmd: list[str], *, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    # docker: 15 s, so a hung dockerd can't hold the loop (and the 5 s jump guard) for long.
-    timeout = 15 if cmd[:1] == [DOCKER] else 60
+    # docker: 15 s, so a hung dockerd can't hold the loop (and the 5 s jump guard) for long;
+    # systemctl (the shutdown check in ExecStopPost): 5 s, so a stuck PID 1 can't hold a shutdown.
+    timeout = 15 if cmd[:1] == [DOCKER] else 5 if cmd[:1] == [SYSTEMCTL] else 60
     return subprocess.run(cmd, input=input_text, capture_output=True, text=True, check=check, timeout=timeout)
 
 
@@ -444,6 +452,8 @@ def docker_networks() -> Networks:
         out.bridges[name] = iface
         members = net.get("Containers") or {}
         out.containers[name] = tuple(sorted(c for c in members if _CONTAINER_ID_RE.fullmatch(str(c))))
+        if net.get("Internal"):
+            out.internal.add(name)
         covered = iface == "docker0" or iface.startswith("br-")  # the jumps: -i docker0, -i br-+
         if not covered or net.get("EnableIPv6"):
             out.uncovered.append(name)
@@ -465,20 +475,26 @@ def parse_docker_time(text: str) -> float | None:
     return secs + float("0." + m.group(2)) if m.group(2) else float(secs)
 
 
-def _default_nets(networks: object) -> frozenset[str]:
+def _default_nets(networks: object, internal: frozenset[str] | set[str] = frozenset()) -> frozenset[str]:
     """The networks a container's default route can be on: the highest
-    GwPriority (Docker 28+; missing = 0), every one of them on a tie."""
-    if not isinstance(networks, dict) or not networks:
+    GwPriority (Docker 28+; missing = 0) among those with a gateway (an
+    `internal` network has none, so Docker skips it). Docker breaks a tie by
+    network name; this counts every tied network, which errs toward counting."""
+    if not isinstance(networks, dict):
         return frozenset()
     prio = {}
     for name, ep in networks.items():
+        if str(name) in internal:
+            continue
         p = ep.get("GwPriority", 0) if isinstance(ep, dict) else 0
         prio[str(name)] = p if isinstance(p, int) and not isinstance(p, bool) else 0
+    if not prio:
+        return frozenset()
     top = max(prio.values())
     return frozenset(n for n, p in prio.items() if p == top)
 
 
-def container_starts(ids: list[str]) -> dict[str, Start]:
+def container_starts(ids: list[str], internal: frozenset[str] | set[str] = frozenset()) -> dict[str, Start]:
     """id -> Start for running containers; ones that vanished in between or
     print something unexpected are left out."""
     if not ids:
@@ -502,7 +518,7 @@ def container_starts(ids: list[str]) -> dict[str, Start]:
         except ValueError:
             continue
         if name and started is not None:
-            out[parts[0]] = Start(name.group(1), started, _default_nets(networks))
+            out[parts[0]] = Start(name.group(1), started, _default_nets(networks, internal))
     if res.returncode != 0 and not out:
         raise DockerUnavailable("container inspect returned nothing")
     return out
@@ -593,9 +609,12 @@ def save_state(path: Path | None, state: State) -> None:
 
 
 def system_stopping() -> bool:
-    """systemd is shutting the machine down (`is-system-running` = stopping)."""
+    """systemd is shutting the machine down, or isolating to rescue/emergency."""
     try:
-        return run([SYSTEMCTL, "is-system-running"], check=False).stdout.strip() == "stopping"
+        # stopping = shutdown.target queued or active (reboot, poweroff, kexec, soft-reboot);
+        # maintenance = rescue/emergency: dockerd stops there too, and the bridges' scopes
+        # survive the isolate (IgnoreOnIsolate), so they'd keep running with no rules.
+        return run([SYSTEMCTL, "is-system-running"], check=False).stdout.strip() in ("stopping", "maintenance")
     except (subprocess.SubprocessError, OSError):
         return False
 
@@ -900,6 +919,7 @@ class Watcher:
             self.boot, self.covered = state.boot_id, dict(state.covered)
         self.late: tuple[str, ...] = ()  # isolated containers that started before their bridge was covered
         self.starts_unreadable = False
+        self.boot_phase = False  # early load placed the DOCKER-USER jumps; no good sync yet
 
     def _problem(self, msg: str) -> None:
         self.last_ok = False
@@ -952,6 +972,8 @@ class Watcher:
                     log(f"ipv4-fwd: created {DOCKER_USER} ahead of dockerd")
                 self._ensure_jumps(rs.family, displaced=False)
                 done.append(rs.family.name)
+                if rs.family is FWD4:
+                    self.boot_phase = True
             except (subprocess.SubprocessError, OSError) as e:
                 failed.append(f"{rs.family.name}: {_why(e)}")
         if FWD4.name in done:
@@ -971,15 +993,21 @@ class Watcher:
         """Save the bridge names for the next boot; count the containers whose
         default route is an isolated network and that started before that
         network's bridge was covered. Never fails the sync."""
+        self.boot_phase = False  # every jump checked: a later re-top is the guard's business
         if cfg.isolates:
             self._mark_covered(cfg.isolates, nets.bridges)  # every chain is in place: the sync worked
+        gone = [n for n in self.covered if n not in cfg.isolates or n not in nets.bridges]
+        if gone:  # a network that comes back (same bridge name or not) starts a new time
+            for n in gone:
+                del self.covered[n]
+            self._save_state()
         bridges = {n: i for n, i in nets.bridges.items() if _NETWORK_RE.fullmatch(n)}
         if bridges != self.saved_bridges:
             self.saved_bridges = bridges
             self._save_state()
         ids = sorted({c for n in cfg.isolates for c in nets.containers.get(n, ())})
         try:
-            starts = container_starts(ids)
+            starts = container_starts(ids, nets.internal)
         except DockerUnavailable as e:
             if not self.starts_unreadable:
                 log(f"container start times unreadable ({e}), unprotected-start count kept")
@@ -1018,6 +1046,22 @@ class Watcher:
             if displaced:  # not the first placement after a (re)load of ours
                 self.jumps_restored[fam.name] += 1
             log(f"{fam.name}: jumps placed at the top of {', '.join(moved)}")
+            if fam is FWD4 and DOCKER_USER in moved and displaced and self.boot_phase:
+                self._docker_user_dropped()
+
+    def _docker_user_dropped(self) -> None:
+        """The early load put our jumps in DOCKER-USER and they were gone before the
+        first good sync: dockerd no longer keeps the chain's rules at start (moby
+        setupUserChain changed?), so its containers may have started unisolated.
+        Count every isolated bridge as late from now."""
+        self.boot_phase = False
+        log(
+            f"WARNING: {DOCKER_USER} lost our jumps while dockerd started (does Docker still keep the chain's "
+            "rules?): the bridges may have started with no isolation; counting them as late"
+        )
+        now = time.time()
+        self.covered = {net: (iface, now) for net, (iface, _) in self.covered.items()}
+        self._save_state()
 
     def guard_jumps(self) -> None:
         """Every JUMP_GUARD_S: put displaced jumps of our existing chains back on

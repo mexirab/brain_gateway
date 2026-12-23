@@ -176,7 +176,7 @@ Host-side jobs are also outside the chain: backups, CI runner, Tailscale Serve, 
   - A clean stop removes the chains (that is the rollback); a crash keeps them for the restart.
 - **Survives reboots** without iptables-persistent: the unit rebuilds the chains at boot.
 - **Nothing else rewrites them:** Docker doesn't touch `INPUT`; tailscaled re-inserts its `ts-input` jump on top at every start, and the watcher re-tops ours within 5 s.
-- **No boot or shutdown window (since 2026-12-23):** the unit starts before `docker.service` and loads the chains from the bridge names it saved, so containers are filtered from their first packet; at shutdown it keeps the chains (with `live-restore` the containers outlive dockerd). Before that, under `After=docker.service`, both windows were real: ~9 s at boot, ~6 s at shutdown (measured below). How it works and what's left (a dockerd restart, a unit restart): `monitoring/README.md` → Container → host firewall → Boot order.
+- **No boot or shutdown window (the 2026-12-23 version, once the owner installs it):** the unit starts before `docker.service` and loads the chains from the bridge names it saved, so containers are filtered from their first packet; at shutdown it keeps the chains (with `live-restore` the containers outlive dockerd). Before that, under `After=docker.service`, both windows were real: ~9 s at boot, ~6 s at shutdown (measured below). How it works and what's left (a dockerd restart, a unit restart): `monitoring/README.md` → Container → host firewall → Boot order.
 
 ### Rollout, rollback, alerts
 
