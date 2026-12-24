@@ -28,8 +28,12 @@ the whole worktree: `docker run --rm -v "$PWD:/repo:ro" -w /repo gateway_nerves-
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
+from orchestrator.tests._helpers import REPO_ROOT
 from orchestrator.tests.fixtures_ops import COMPOSE as _COMPOSE
 from orchestrator.tests.fixtures_ops import (
     FIREWALL_DIR,
@@ -45,6 +49,8 @@ from orchestrator.tests.fixtures_ops import MON_COMPOSE as _MON_COMPOSE
 
 _SCRIPT = FIREWALL_DIR / "jess_docker_input.py"
 _CONF = FIREWALL_DIR / "jess-docker-input.conf"
+_UNIT = FIREWALL_DIR / "jess-docker-input.service"
+_RULES = REPO_ROOT / "monitoring" / "prometheus" / "alert-rules.yml"
 
 _BRIDGE_OPT = "com.docker.network.bridge.name"
 _HOST_ACCESS = "gateway_nerves_host-access"
@@ -229,3 +235,64 @@ def test_isolated_networks_are_covered_by_the_fwd_jump():
         # No `dns:`: Docker would then query from the container, through FORWARD, and the
         # isolation rejects it (host nameservers are queried from the host's namespace).
         assert "dns" not in (services.get(name) or {}), f"{name}: a dns setting breaks its DNS once isolated"
+
+
+# ---------------------------------------------------------------------------
+# Boot order (2026-12-23: under After=docker.service, signal-api and whatsapp-api
+# ran 9 s with no isolate rules; dockerd starts containers before its API answers)
+# ---------------------------------------------------------------------------
+
+
+def _unit(path: Path) -> dict[str, dict[str, list[str]]]:
+    """section -> key -> values, in order (systemd allows a key more than once)."""
+    out: dict[str, dict[str, list[str]]] = {}
+    section = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = out.setdefault(line[1:-1], {})
+            continue
+        assert section is not None, f"{rel(path)}: {line!r} outside a section"
+        key, _, value = line.partition("=")
+        section.setdefault(key.strip(), []).append(value.strip())
+    return out
+
+
+def _words(section: dict[str, list[str]], key: str) -> set[str]:
+    return {w for v in section.get(key, []) for w in v.split()}
+
+
+@needs(_UNIT, _SCRIPT)
+def test_unit_loads_the_rules_before_docker_starts_containers():
+    unit = _unit(_UNIT)
+    head, svc, install = unit["Unit"], unit["Service"], unit["Install"]
+    assert "docker.service" in _words(head, "Before"), "the chains must be in before dockerd starts containers"
+    assert "docker.service" not in _words(head, "After"), "After=docker.service puts the rules behind the containers"
+    assert "docker.service" in _words(install, "WantedBy"), "any start of Docker must pull the firewall in first"
+    assert "multi-user.target" in _words(install, "WantedBy")
+    # READY=1 only after the early load (sd_notify needs AF_UNIX); a bounded start never holds Docker long.
+    assert svc["Type"] == ["notify"] and svc.get("NotifyAccess") == ["main"]
+    assert "AF_UNIX" in _words(svc, "RestrictAddressFamilies")
+    (timeout,) = svc["TimeoutStartSec"]
+    assert int(timeout) <= 60
+
+
+@needs(_UNIT, _SCRIPT)
+def test_unit_state_directory_is_where_the_script_saves_bridge_names():
+    jdi = jess_docker_input()
+    svc = _unit(_UNIT)["Service"]
+    assert svc["StateDirectory"] == [jdi.STATE_FILE.parent.name]
+    assert jdi.STATE_FILE.parent == Path("/var/lib") / jdi.STATE_FILE.parent.name
+    (start,) = svc["ExecStart"]
+    assert " watch " in f"{start} " and "--state-file" not in start, "watch uses the default state file"
+    assert svc.get("StateDirectoryMode") == ["0700"]
+
+
+@needs(_RULES, _SCRIPT)
+def test_alert_rules_use_only_metrics_the_script_writes():
+    used = set(re.findall(r"\bjess_docker_input_[a-z0-9_]+", _RULES.read_text(encoding="utf-8")))
+    assert "jess_docker_input_isolated_started_unprotected" in used
+    unknown = sorted(used - set(jess_docker_input().METRICS))
+    assert not unknown, f"alert-rules.yml names metrics jess_docker_input.py never writes: {unknown}"

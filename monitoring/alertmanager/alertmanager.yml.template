@@ -164,10 +164,11 @@ route:
       repeat_interval: 24h
     # Container -> host firewall on Jupiter (scripts/container-firewall/). A stopped
     # watcher is the old "containers reach every host port" state, a failed check or
-    # an allow-list gap waits for an owner fix, and a container that keeps poking a
-    # blocked port keeps its alert active: once a day is enough.
+    # an allow-list gap waits for an owner fix, a container that keeps poking a
+    # blocked port keeps its alert active, and a late boot stays until the bridges
+    # restart: once a day is enough.
     - matchers:
-        - alertname=~"ContainerFirewallNotRunning|ContainerFirewallCheckFailing|ContainerFirewallRejecting|ContainerFirewallStillObserving"
+        - alertname=~"ContainerFirewallNotRunning|ContainerFirewallCheckFailing|ContainerFirewallRejecting|ContainerFirewallStillObserving|ContainerFirewallLateAtBoot"
       receiver: "pushover-quiet"
       repeat_interval: 24h
     # Messages on the Light Phone (docs/MESSAGES.md): a source that can't be

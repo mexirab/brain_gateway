@@ -29,6 +29,33 @@ A security review on 2026-12-15 confirmed that on `main` the bare to-do list nam
 
 ---
 
+## [Unreleased] — Container firewall loads before Docker; MessageBridgeReachedLAN explained (2026-12-23)
+
+### Why
+After the 2026-12-23 reboot (UPS swap), `MessageBridgeReachedLAN` fired 15:56–16:10 UTC. It was benign: while the ISP gateway's WAN was down its DNS answered every name with its own address, so both message bridges dialed their servers there on 443 when the internet came back, and enforce refused all 5 SYNs. Looking at the boot found a real gap the alert can't see: under `After=docker.service`, `jess-docker-input` started only once dockerd's API answered, ~9 s after dockerd had started `signal-api` and `whatsapp-api`. For those seconds the bridges could reach the LAN and the tailnet, and every container every host port. The shutdown before it had a ~6 s gap the other way: with `live-restore` the containers outlive dockerd, and the chains were already gone.
+
+### Changed
+- **`jess-docker-input.service`:** `Before=docker.service` (was `After=`), `Type=notify` with `TimeoutStartSec=30`, `StateDirectory=jess-docker-input`, and `WantedBy=multi-user.target docker.service`.
+- **`jess_docker_input.py`:**
+  - After each good sync it saves the bridge names to `/var/lib/jess-docker-input/state.json`.
+  - At start it loads every chain from them and creates `DOCKER-USER` with its jumps, which Docker 29 keeps. Only then does it send `READY=1`, so the bridges' first packets meet JESS-DOCKER-FWD. This step never calls docker.
+  - Until a sync works, it retries every 5 s instead of 60 s.
+  - `remove --only-if-clean-stop` keeps the chains while systemd shuts down or isolates to rescue/emergency (`is-system-running` = stopping / maintenance; 5 s timeout).
+  - If our `DOCKER-USER` jumps are gone before the first good sync (a Docker that no longer keeps the chain's rules), it logs `DOCKER-USER lost our jumps while dockerd started` and counts the bridges as late.
+- **New gauge `jess_docker_input_isolated_started_unprotected`** + alert **`ContainerFirewallLateAtBoot`** (warning, quiet route with the other `ContainerFirewall*` alerts). It counts the containers whose default route is an isolated network (highest `GwPriority` among networks with a gateway; not the orchestrator) and that started this boot before JESS-DOCKER-FWD had a rule for their bridge (a stale or missing saved name and a recreated network count too).
+- **`MessageBridgeReachedLAN`:** the description names the ISP-DNS pattern and the checks that must all hold before calling it benign.
+
+### Upgrade actions (owner, Jupiter, after the merge)
+1. Once CI has fast-forwarded the live checkout: install the script and the unit, then `sudo systemctl daemon-reload && sudo systemctl reenable jess-docker-input && sudo systemctl restart jess-docker-input` (`monitoring/README.md` → Install or upgrade; that block now installs the config only when `/etc` has none, so an upgrade can't put `mode observe` back). `reenable` leaves exactly the `[Install]` links, `docker.service.wants` included.
+2. Once the journal shows `applied` (or `state.json` exists): `docker restart signal-api whatsapp-api`. `ContainerFirewallLateAtBoot` fires right after the install because this boot's bridges really did start first; the restart clears it (it empties GOWA's in-memory retry queue and chat store), or leave it until the next reboot.
+3. Checks after the install, and at the next reboot: `monitoring/README.md` → Install or upgrade.
+4. Owner decision: give the router an upstream DNS other than the ISP gateway, so `MessageBridgeReachedLAN` has no benign cause left.
+
+### Files
+`scripts/container-firewall/jess_docker_input.py`, `scripts/container-firewall/jess-docker-input.service`, `monitoring/prometheus/alert-rules.yml`, `monitoring/alertmanager/alertmanager.yml.template`, `orchestrator/tests/test_jess_docker_input.py`, `orchestrator/tests/test_container_firewall_layout.py`, `monitoring/README.md`, `docs/internal/CONTAINER_HOST_REACHABILITY.md`, `CLAUDE.md`.
+
+---
+
 ## [Unreleased] — UPS monitoring moves to Jupiter (2026-12-23)
 
 ### Why
