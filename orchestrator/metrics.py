@@ -163,12 +163,17 @@ TOOL_CALL_SOURCE = Counter(
 # <tool_call>/<think>/<|im_start|> markup that was neutralized before reaching
 # the model, and a model round that tried to dispatch more than
 # MAX_TOOL_CALLS_PER_ROUND calls. Either firing is a signal that untrusted
-# content is trying to drive the loop.
+# content is trying to drive the loop. Text stored for later prompts and speech
+# counts once, when it is stored (prompt_builder.plain_line): tool = backlog,
+# decomposed_task, bookmark, focus.
 TOOL_RESULT_MARKUP_NEUTRALIZED = Counter(
     "bgw_tool_result_markup_neutralized_total",
-    "Tool results in which tool-call / chat-template control markup was neutralized",
+    "Tool results and stored items in which tool-call / chat-template control markup was neutralized",
     ["tool"],
 )
+# One event each, so the first after a restart must start from 0 to show.
+for _stored in ("backlog", "decomposed_task", "bookmark", "focus"):
+    TOOL_RESULT_MARKUP_NEUTRALIZED.labels(tool=_stored)
 
 # Same rewrite on the client's own history (2026-10-25): a typed
 # <tool_call>…</tool_call> + <tool_response> pair rendered byte-identical to a

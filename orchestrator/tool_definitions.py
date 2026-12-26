@@ -814,7 +814,7 @@ STATIC_TOOLS = [
             "description": (
                 "Add a to-do to the user's durable task backlog (a persistent list that survives "
                 "restarts). Use for open-ended things they want to do with NO specific time — 'add X "
-                "to my list', 'I need to do Y', 'put Z on my to-dos'. NOT for time-triggered reminders "
+                "to my to-do list', 'I need to do Y', 'put Z on my to-dos'. NOT for time-triggered reminders "
                 "(use set_reminder when there's a specific time), and NOT for breaking one task into "
                 "steps (use decompose_task)."
             ),
@@ -928,7 +928,7 @@ STATIC_TOOLS = [
         "type": "function",
         "function": {
             "name": "drop_task",
-            "description": "Remove a backlog task without completing it (no guilt). Use for 'drop X', 'take Y off my list', 'never mind Z', 'I'm not doing that'.",
+            "description": "Remove a backlog task without completing it (no guilt). Use for 'drop X', 'take Y off my to-do list', 'never mind Z', 'I'm not doing that'.",
             "parameters": {
                 "type": "object",
                 "properties": {"task": {"type": "string", "description": "A description or id of the task to drop"}},

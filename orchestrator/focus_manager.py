@@ -247,6 +247,11 @@ async def tool_start_focus(
     sprints = max(1, min(sprints, 10))
     check_in_interval = max(5, min(check_in_interval, 120))
 
+    # Spoken at every check-in and parked by the evening briefing.
+    from orchestrator.prompt_builder import plain_line  # local: heavy imports
+
+    task = plain_line(task, "focus") or "your task"
+
     if current_focus_session["active"]:
         elapsed = (datetime.now() - current_focus_session["started"]).total_seconds() / 60
         remaining = current_focus_session["duration"] - elapsed

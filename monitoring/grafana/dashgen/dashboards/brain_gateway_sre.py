@@ -408,7 +408,9 @@ def build() -> dict:
                 description=(
                     "Tool-call / chat-template markup rewritten as quoted text before it "
                     "reached the brain. tool:* = a tool result (web page, email, calendar, "
-                    "photo description...). client:* = a chat turn the client sent: "
+                    "photo description...) or task text, once when it is stored "
+                    "(backlog, decomposed_task, focus, bookmark). "
+                    "client:* = a chat turn the client sent: "
                     "position=latest is the new turn (each event once); history turns are "
                     "resent and counted again on every chat turn. client:assistant means "
                     "text Jess didn't write — usually an announcement quoting an outside "

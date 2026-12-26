@@ -754,6 +754,11 @@ async def evening_briefing():
                 parked_area = "work" if open_tasks[0].get("area") == "work" else "personal"
         if parked:
             try:
+                from orchestrator.prompt_builder import plain_line
+
+                # Spoken tonight and again by the morning briefing. A backlog
+                # row is plain already; a restored focus session's task may not be.
+                parked = plain_line(parked)
                 state_store.set_app_state("parked_item", parked)
             except Exception as park_err:
                 logger.warning(f"[EVENING_BRIEFING] Failed to persist parked item: {park_err}")
