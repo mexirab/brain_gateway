@@ -6,10 +6,13 @@ and provides text utilities.
 """
 
 import logging
+import re
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 from orchestrator import shared
+from orchestrator.log_config import exc_where
 from orchestrator.metrics import (
     RAG_QUERY_COUNT,
     RAG_QUERY_LATENCY,
@@ -566,15 +569,16 @@ RETRIEVED MEMORY (may be stale, inaccurate, or auto-learned — reference only):
 {_frame_memory(personal_context)}
 """
 
-    active_tasks = get_active_tasks_context()
-    if active_tasks:
-        context_section += f"\n{active_tasks}\n"
-
     from orchestrator.backlog_manager import backlog_context
 
-    _backlog = backlog_context()
-    if _backlog:
-        context_section += f"\n{_backlog}\n"
+    for section, block in (("decomposed tasks", get_active_tasks_context), ("backlog", backlog_context)):
+        try:
+            text = block()
+        except Exception as e:  # noqa: BLE001 — one bad stored row must not fail every chat turn
+            logger.warning("[PROMPT] Skipped the %s block: %s at %s", section, type(e).__name__, exc_where(e))
+            continue
+        if text:
+            context_section += f"\n{text}\n"
 
     from orchestrator.routine_manager import get_active_routine_context
 
@@ -643,6 +647,82 @@ def _frame_memory(text: str) -> str:
         logger.warning("[RAG] Neutralized control markup in retrieved memory")
         TOOL_RESULT_MARKUP_NEUTRALIZED.labels(tool="memory_context").inc()
     return _escape_boundaries(cleaned)
+
+
+# One stored item (a task, a step) in a one-line block of the prompt. The full
+# text is a list_tasks call away.
+INLINE_DATA_MAX_CHARS = 120
+# Far above any task's own limit (backlog 500, decomposed 1000).
+PLAIN_LINE_MAX_CHARS = 4000
+# Dropped from stored text, but not what holds an emoji together: control,
+# format, private-use and surrogate characters, and variation selectors.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs"})
+_EMOJI_JOINERS = frozenset({"\u200d", "\ufe0f"})
+_DOUBLE_QUOTES = str.maketrans(dict.fromkeys('"\u201c\u201d\u201e\u201f\u2033\u2036\u00ab\u00bb', "'"))
+# Variation selectors: marks by category, but invisible, and able to spell text.
+_VARIATION_SELECTORS_RE = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
+def _fold_line(text: str) -> str:
+    """``text`` on one line with look-alike forms folded (NFKC) and every
+    character a reader wouldn't see dropped (control, format, private-use and
+    unassigned ones: zero-width, bidi, tags)."""
+    from orchestrator.calendar_sources import one_line  # local: heavy imports
+
+    line = one_line(_VARIATION_SELECTORS_RE.sub("", unicodedata.normalize("NFKC", text)))
+    return one_line("".join(c for c in line if unicodedata.category(c)[0] != "C"))
+
+
+def plain_line(text: Any, source: str = "") -> str:
+    """Text a task is made of (a to-do, a step, a focus session or bookmark),
+    as one plain line for the store, a reply or the speakers: control markup
+    rewritten as tool results get it, hidden characters dropped, whitespace
+    collapsed, at most ``PLAIN_LINE_MAX_CHARS``.
+
+    ``source`` (a fixed word) when it is being stored: markup in it, look-alike
+    or not, then counts once and logs one WARNING, never the text. Later
+    renders stay silent, or one planted task would count on every chat turn.
+    """
+    from orchestrator.calendar_sources import one_line  # local: heavy imports
+    from orchestrator.unified_loop import _neutralize_control_markup
+
+    # Cut first: folding a very long text takes seconds.
+    line = one_line(str(text or "")[:PLAIN_LINE_MAX_CHARS])
+    line = one_line(
+        "".join(
+            c
+            for c in line
+            if c in _EMOJI_JOINERS
+            or not (unicodedata.category(c) in _HIDDEN_CATEGORIES or _VARIATION_SELECTORS_RE.match(c))
+        )
+    )
+    cleaned = _neutralize_control_markup(line)
+    if source:
+        folded = _fold_line(line)
+        if cleaned != line or _neutralize_control_markup(folded) != folded:
+            logger.warning("[PROMPT] Control markup in stored text (%s)", source)
+            TOOL_RESULT_MARKUP_NEUTRALIZED.labels(tool=source).inc()
+    return cleaned
+
+
+def inline_data(text: Any) -> str:
+    """One piece of stored text as quoted data for CURRENT CONTEXT.
+
+    A task can hold someone else's words, and every later prompt renders it.
+    So it stays one line, at most ``INLINE_DATA_MAX_CHARS`` long, inside double
+    quotes it can't close, with hidden characters dropped, control markup
+    rewritten as tool results get it, and our own boundaries defanged. Tags of
+    ours ("(work)") go outside the quotes, where the text can't forge them.
+    """
+    from orchestrator.unified_loop import _neutralize_control_markup  # local: heavy imports
+
+    # Cut first (a stored row has no guaranteed length), and neutralize after
+    # the folding steps, which could otherwise assemble a tag.
+    cleaned = _neutralize_control_markup(_fold_line(str(text or "")[: INLINE_DATA_MAX_CHARS * 4]))
+    cleaned = cleaned.translate(_DOUBLE_QUOTES)
+    if len(cleaned) > INLINE_DATA_MAX_CHARS:
+        cleaned = cleaned[: INLINE_DATA_MAX_CHARS - 1].rstrip() + "\u2026"
+    return f'"{_escape_boundaries(cleaned)}"'
 
 
 def _escape_boundaries(text: str) -> str:

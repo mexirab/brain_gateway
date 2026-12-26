@@ -52,6 +52,10 @@ PRESEEDED = (
         for p in ("latest", "history")
     ),
     *(
+        ("bgw_tool_result_markup_neutralized_total", {"tool": t})
+        for t in ("backlog", "decomposed_task", "bookmark", "focus")
+    ),
+    *(
         ("bgw_request_body_refused_total", {"surface": s, "reason": r})
         for s in ("light", "api")
         for r in ("length_required", "too_large", "bad_length")

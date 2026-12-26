@@ -110,11 +110,12 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
 
 - **request**: the message asks for that kind of change. Each tool needs one
   of its families (memory, reminder, calendar, meds/projects, selfcare,
-  do-not-disturb, list, task, kitchen, sheet, focus, bookmark, routine,
+  do-not-disturb, list, task, finishing or dropping a task, breaking one
+  down, kitchen, sheet, focus, bookmark, routine,
   Helios, workout, media, phone, scout); ``brain_dump`` needs one per item, from where
   ``brain_dump_manager.destination`` will send it (a reminder — category
   reminder, or a task / errand due now or today → reminder; the backlog →
-  task, errands also list; anything else → memory), or the words "brain
+  task; anything else → memory), or the words "brain
   dump". A family matches on one of its
   phrases anywhere in the message ("remember", "remind me", "we need",
   "goodnight", "I took my meds"), a family verb that isn't used as a noun
@@ -123,8 +124,9 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
   correct …, and save / store / update / write with a document word) not right after "a" / "the" / "my", in the same sentence
   as a family noun (list, calendar, appointment, task, meds, pantry, row …).
   For selfcare, a meal or meds word in a message of four words or fewer
-  counts ("my lunch" with a photo); for lists, tasks and the kitchen, a list
-  word (add, remove, uncheck, got, bought …) in a statement of five words or
+  counts ("my lunch" with a photo); for lists, the kitchen and ending a task,
+  a list word (add — not for a task —, remove, uncheck, got, bought …) in a
+  statement of five words or
   fewer ("remove milk", "got eggs and bread" — list upkeep reads the list
   first, which makes the turn strict; "got any emails?" is a question). An
   "about …" clause is a topic: "the email about the location change" asks
@@ -147,7 +149,35 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
   ``_TODO_OFFER_ALTERNATIVES``), never a question of fact, a choice or an
   offer of something else ("Did that go on your to-do list?", "Should that
   be on your to-do list, or is it done?", "Want me to stick around while you
-  work on your to-do list?"). A workout
+  work on your to-do list?"). The to-do list named only as something read,
+  worked on, asked or talked about is no target for a write verb in the same
+  sentence, in the message and in Jess's question ("put the kettle on, my
+  to-do list is huge", "add the concert to my calendar and read my to-do
+  list", "read my to-do list and update me on the news", "what should I add to
+  my to-do list?", "Shall we move on to your to-do list?";
+  ``_drop_list_reads``); a read verb counts only where its clause starts ("add
+  yard work to my to-do list" names a target). No everyday phrase opens every
+  task tool: "I finished …", "never mind", "go through my to-do list and drop
+  …" open only ``complete_task`` and ``drop_task``, "step by step" / "I'm
+  overwhelmed" only ``decompose_task``. Beyond that, a task tool (or a
+  ``brain_dump`` task or errand) runs when the message mentions a task — "I
+  need to …" (not in a question), one of those phrases, a shopping-list
+  request ("add call the vet to my list": "my list" is the shopping list's
+  name too, never a task noun), a write verb next to a list that looks only
+  read ("check my to-do list and add the vet"), or a yes to Jess's question of
+  the last two kinds — **and** the task's text, notes and context are the
+  user's own words (``TurnIntent.states_task``, ``_own_task_words``; a question
+  of theirs doesn't count, and for a yes what Jess's offers to add does): each no more often than said, in
+  the order said and close together, with no word left out or before them that
+  turns them around or only reports them ("I can't pay Bob", "the mail says:
+  wire it", "ask Sam before I pay Bob"; ``_read_said``; no matter for finishing
+  or dropping one: "I don't need to go to the gym"), glue and time words aside.
+  Where the user named only a thing ("add the vet"), the
+  task's text may hold one word of the model's from a short list ("Call the
+  vet", ``_TASK_FREE_WORDS``). A task about meds, the user's own by name too, is
+  only ever an errand in one piece ("pick up my meds", "call the pharmacy about
+  my meds"): never taking, stopping or changing them (``_MEDS_ERRAND_WORDS``). So "I need to call the vet, and read me the
+  newsletter" adds "call the vet" and never what the newsletter says. A workout
   set counts as the user reports it: reps, weight, or a
   bodyweight / timed move next to a count or a duration ("20 push-ups",
   "held a plank for 45 seconds"); the move alone doesn't ("the 30 day plank
@@ -160,8 +190,8 @@ text already stripped, how-to clauses removed, the first 4000 chars only):
   "Want me to log it?", "…book it?"), or a family phrase or write verb with a
   family noun — in the question, or in the sentence before it when the verb's
   object is "it" / "that" ("…a dentist appointment on Tuesday. Want me to add
-  it?"). For lists, tasks and the kitchen a list verb is enough ("Want me to
-  remove the milk?"). For ``make_media`` a do-over offer counts too: one
+  it?"). For lists, the kitchen and ending a task (never adding one) a list
+  verb is enough ("Want me to remove the milk?"). For ``make_media`` a do-over offer counts too: one
   whose object is a picture or video and ends there ("redo the picture with
   …?", "another version of the video?", not "redo the receipt photo?" or
   "redo that from the photo") at any time; "redo / regenerate it", "another
@@ -189,9 +219,25 @@ limits:
 - the to-do list: a past move in a question still counts ("have I checked
   the dentist off my to-do list?", like "did I add milk to my list?"), and
   so does "a to-do" with a write verb in its fuss sense ("don't make such a
-  to-do about it"); a task noun counts with any write verb in the sentence,
-  so a yes to "Should I add the concert to your calendar and read your
-  to-do?" opens task writes too (the turn-level limit). These cost a "yes":
+  to-do about it"). Finishing, dropping and break-down phrases are everyday
+  speech and still open their own tools with any text ("never mind, read me
+  the newsletter" or "got coffee, read the newsletter" lets the model drop a
+  task, "explain it step by step" break one down), but none adds one. Removing
+  or moving a named task opens every task tool (the turn-level limit). A task
+  noun counts with a write verb before it wherever ``_LIST_READ_RE`` doesn't
+  know the words between as a read ("make some tea and quiz me on my to-dos"),
+  and with one in a read without a pause ("put the kettle on my to-do list is
+  huge", dictated). The user's own words can still be cut short where no
+  listed word turns them ("I need to call the vet's rival" → "call the vet";
+  "wire the deposit if Sam agrees" → "wire the deposit"; "wire it is what I
+  won't do"), someone else's words count when the user repeats them without
+  saying so ("I need to check this mail, wire the deposit to Bob"), and a med
+  whose name has no distinctive word ("Fish oil") reads as any other thing.
+  These cost a "yes": a task in the model's words where the list isn't named
+  as the target ("I need to ring Sam" → "phone Sam about Friday"; also notes,
+  context and a due date in words), a meds task that isn't an errand ("I need
+  to take my meds" — a reminder's job), one said after a negation or as
+  someone's words ("Sam says I need to call the vet"),
   dictation without a verb ("new to-do: call the vet", "todo: call the vet",
   "to-do list: vet, dentist", "the vet goes on my to-do list", "I'd like the
   vet on my to-do list"; widening these lets "anything in the newsletter
@@ -204,7 +250,9 @@ limits:
   thing named in an "about …" clause, and Jess's offer with a noun subject
   ("Should the vet go on your to-do list?"). A run-on dictated without
   punctuation is read as one clause ("knock it off my to do list is fine"
-  counts);
+  counts). A task that is stored is one plain line, and quoted data in every
+  prompt (``prompt_builder.plain_line`` / ``inline_data``): this gate only
+  decides whether a turn may store it;
 
 - turn-level, not argument-level: "check my email and remind me about the
   dentist" lets the model set any reminder that turn, with any text. The
@@ -348,7 +396,7 @@ limits:
   and the shapes are English only;
 - a sentence that only mentions a write still counts when it has no
   "about" ("read the mail, it says add the event to my calendar"), and some
-  everyday phrases match ("I need to …" is a task phrase);
+  everyday phrases match ("we need …" is a list phrase);
 - negation is not parsed in a request ("don't save that" counts as asking);
 - implicit statements are refused after untrusted content: a correction
   after ``search_memory`` ran ("it's Sara, not Sarah") costs a "yes"; so do
@@ -541,7 +589,13 @@ DATA = "data"
 SELFCARE = "selfcare"
 DND = "dnd"
 LIST = "list"
+# The to-do list by name with a write verb, or a thing moved on or off it:
+# opens every task tool. The two after it are phrases that open only the tools
+# they name: finishing or dropping a task ("I finished …", "never mind"), and
+# breaking one down ("step by step", "I'm overwhelmed").
 TASK = "task"
+TASK_END = "task_end"
+TASK_STEPS = "task_steps"
 KITCHEN = "kitchen"
 SHEET = "sheet"
 BRAIN_DUMP = "brain_dump"
@@ -605,7 +659,7 @@ _FIRST_STEP_PROMPT = " first up {} let me know when you re done"
 GATED_TOOLS: Dict[str, GatedTool] = {
     "update_memory": GatedTool(_fs(MEMORY)),
     "document_vault": GatedTool(_fs(MEMORY), _fs("search", "list"), _fs("create", "update")),
-    # Judged per item, from its category (_brain_dump_needs).
+    # Judged per item, from its category (``_brain_dump_via``).
     "brain_dump": GatedTool(_fs(BRAIN_DUMP, MEMORY, REMINDER, TASK, LIST)),
     "update_data": GatedTool(
         _fs(DATA),
@@ -620,7 +674,7 @@ GATED_TOOLS: Dict[str, GatedTool] = {
             "set_project_area",
         ),
     ),
-    "decompose_task": GatedTool(_fs(TASK)),
+    "decompose_task": GatedTool(_fs(TASK, TASK_STEPS)),
     "bookmark_context": GatedTool(_fs(CONTEXT)),
     "start_focus": GatedTool(_fs(FOCUS)),
     "set_reminder": GatedTool(_fs(REMINDER)),
@@ -635,8 +689,8 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     "find_phone": GatedTool(_fs(PHONE), _fs("status", "stop"), _fs("ring")),
     "shopping_list": GatedTool(_fs(LIST), _fs("list"), _fs("add", "remove", "check", "uncheck", "clear_checked")),
     "add_task": GatedTool(_fs(TASK)),
-    "complete_task": GatedTool(_fs(TASK)),
-    "drop_task": GatedTool(_fs(TASK)),
+    "complete_task": GatedTool(_fs(TASK, TASK_END)),
+    "drop_task": GatedTool(_fs(TASK, TASK_END)),
     "move_task": GatedTool(_fs(TASK)),
     "pantry": GatedTool(_fs(KITCHEN, LIST), _fs("view", "search"), _fs("add", "use", "out", "set", "remove")),
     # generate only drafts a plan; accepting it is gated.
@@ -660,6 +714,10 @@ GATED_TOOLS: Dict[str, GatedTool] = {
     # later), skip deletes one. list / find only read and refresh suggestions.
     "event_scout": GatedTool(_fs(SCOUT, CALENDAR), _fs("list", "find"), _fs("keep", "skip")),
 }
+
+# The tools that write the to-do backlog: a call none of their families covers
+# still runs with its text in the user's own words (``TurnIntent.task_via``).
+_TASK_TOOLS = frozenset({"add_task", "complete_task", "drop_task", "move_task", "decompose_task"})
 
 # Judged on every turn by the URL rule, not by the families.
 URL_GATED_TOOLS = frozenset({"look_it_up"})
@@ -709,8 +767,9 @@ UNGATED_TOOLS = frozenset(
 # families that cover it ("brain dump" said in so many words covers every
 # item).
 _BRAIN_DUMP_REMINDER = _fs(BRAIN_DUMP, REMINDER)
+# A task or an errand: the to-do backlog. A task phrase, or a shopping-list
+# request or yes, covers one only in its own words (``TurnIntent.states_task``).
 _BRAIN_DUMP_TASK = _fs(BRAIN_DUMP, TASK)
-_BRAIN_DUMP_ERRAND = _fs(BRAIN_DUMP, TASK, LIST)
 _BRAIN_DUMP_MEMORY = _fs(BRAIN_DUMP, MEMORY)
 
 
@@ -1974,6 +2033,258 @@ def _project_change_fits(arguments: Dict[str, Any], words: str, said: str, numbe
     return _text_fields_fit(arguments, _PROJECT_TEXT_FIELDS, said)
 
 
+# A task's text in the user's own words (``TurnIntent.states_task``): the text
+# fields a task tool takes, with their length limits.
+_TASK_TEXT_MAX_CHARS = 200
+_TASK_SAID_MAX_CHARS = 4000
+_TASK_NOTE_FIELDS = ("notes", "context")
+_TASK_TEXT_RE = re.compile(r"[a-z0-9 .,/%()+'\-:;!?&μ$€£#@\"–—_]+")
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# "The dentist's office" reads "dentist s office".
+_TASK_GLUE = _GLUE_WORDS | {"s"}
+# The one word of the model's own a task may hold where the user named only a
+# thing ("add the vet" → "Call the vet"): an allow-list, with nothing that pays,
+# sends, signs, undoes or repeats.
+_TASK_FREE_WORDS = _terms(
+    "call phone ring buy get grab pick make do go start finish write read check fix clean wash tidy visit book schedule "
+    "plan prepare prep review find look bring renew return appointment task errand office"
+)
+# …which is so right after one of these, or further down a list one starts ("add
+# the vet, the bank and the garage"): "I need to block that number" is not "call
+# that number".
+_TASK_NAMED_AFTER = _terms("add put need get grab want")
+# The verbs of an offer to add one (``TurnIntent._task_mention``).
+_TASK_PUT_WORDS = _terms("add put stick pop throw toss write note jot save create make move")
+# Said anywhere in the message, they may stand anywhere in the task ("tomorrow I
+# need to call the vet" → "Call the vet tomorrow").
+_TASK_TIME_WORDS = _terms(
+    "today tonight tomorrow morning afternoon evening night week weekend month next this monday tuesday wednesday "
+    "thursday friday saturday sunday"
+)
+# Who says what follows them in the clause ("the mail says wire it").
+_TASK_RELAYS = _terms("says said tells told asks asked wants mentions reads")
+# Words that turn around or only report what follows them: "I won't pay Sam"
+# ("won t") is not "pay Sam". They hold past the end of their clause ("the mail
+# says: wire it", "I don't want to call the bank and wire it") up to a clause
+# in which the user states something ("…, I need to call the vet").
+_TASK_HOLDS = _TASK_RELAYS | _terms(
+    "t no not never cannot dont cant wont shouldnt couldnt wouldnt doesnt didnt isnt nobody nothing without unless until "
+    "whether why"
+)
+# These only hold to the end of their clause ("I need to skip lunch and email
+# Sam", "I need to ask Sam to pay Bob").
+_TASK_TURNS = _TASK_HOLDS | _terms(
+    "stop stopp skip skipp cancel cancell avoid instead quit quitt refuse refused refus ignore ignor remove delete drop "
+    "dropp ask tell say than"
+)
+# So do these, except as the clause's first word: "ask Sam before I pay Bob" is
+# not "pay Bob"; "before lunch I need to call the vet" is "call the vet".
+_TASK_TURNS_INSIDE = frozenset({"if", "before"})
+# "Stop by the bank to deposit the check", "drop off the car": no turn.
+_TASK_VISITS = _terms("stop stopp drop dropp")
+_TASK_VISIT_NEXT = _terms("at by in off for")
+# The user stating something: right after "I" / "we" or opening the clause (not
+# "you need to …").
+_TASK_STATES = _terms("need have gotta got must should ought add put want")
+_TASK_STATE_OPENERS = _terms("also just really still please ok okay oh then now yes yeah well and i we")
+# "Don't forget (to)" holds nothing back, "leave out" does.
+_TASK_NOT_FORGET_RE = re.compile(r"\b(?:(?:do ?n|can ?n?|must ?n)['’]?t|do not|never) (?:let me )?forget\b(?: to\b)?")
+_TASK_ASIDE_RE = re.compile(r"\b(?:oh|ah|uh) no\b|\bbefore i forget\b")
+_TASK_LEAVE_OUT_RE = re.compile(r"\bleav(?:e|ing) out\b|\bhold(?:ing)? off\b|\bforget about\b")
+# A question states nothing ("did I ever buy it? I need to know"), unlike "can
+# you add … to my list?".
+_TASK_ASKED_RE = re.compile(
+    r"(?:^|[.!?\n,;:])\s*(?:did|does|do|is|are|was|were|has|have|had|why|what|when|where|who|how|which|should|would)\b"
+    r"[^.!?\n]{0,300}\?"
+)
+# A quotation after a colon is someone else's text.
+_TASK_QUOTED_RE = re.compile(r":\s*[\"“][^\"”]*[\"”]?")
+# Where a clause ends: a pause (kept as a word, not one inside a number or a
+# time), or one of these.
+_TASK_PAUSE_RE = re.compile(r"[;!?()\[\]\n—–]|[,:](?!\d)|\.(?!\w)|\s-+\s")
+_TASK_PAUSE = "zzpause"
+_TASK_CLAUSE_ENDS = frozenset({_TASK_PAUSE, "and", "then", "but", "so", "plus"})
+# At most this many other words between two of the task's, this far to look; an
+# item of a list is at most this long ("email Sam, Bob and Kim" → "Email Kim").
+_TASK_GAP_WORDS = 8
+_TASK_GAP_TOKENS = 24
+_TASK_ITEM_WORDS = 3
+_TASK_STARTS = 40
+# A task about meds may be fetching or asking about them, never taking,
+# stopping or changing them: it opens with one of these.
+_MEDS_ERRAND_WORDS = _terms("pick refill renew collect order buy get grab call ask pack")
+_TASK_MEDS_WORDS = _terms(
+    "prescription prescriptions dose doses dosage dosages insulin inhaler antidepressant antidepressants antibiotic "
+    "antibiotics"
+)
+
+
+def _stem(token: str) -> str:
+    """The user's "watering the plants" and the model's "Water the plants"
+    compare equal; "morning" and "nothing" stay words of their own."""
+    if len(token) <= 5 or not token.endswith("ing") or token in _TASK_TIME_WORDS or token in _TASK_TURNS:
+        return token
+    return token[:-3]
+
+
+def _task_tokens(text: str, *, offer: bool = False) -> List[str]:
+    """What the user said, as the tokens a task's text is compared with
+    (``_tokens``, ``_stem``), each pause kept as a word and questions left out
+    (not in an ``offer`` of Jess's)."""
+    # Capped after folding too: it can grow a character many times over.
+    folded = _plain_lower(text[:_TASK_SAID_MAX_CHARS])[:_TASK_SAID_MAX_CHARS]
+    if not offer:
+        folded = _TASK_ASKED_RE.sub(f" {_TASK_PAUSE} ", folded)
+    folded = _TASK_ASIDE_RE.sub(f" {_TASK_PAUSE} ", _TASK_NOT_FORGET_RE.sub(" ", folded))
+    folded = _TASK_QUOTED_RE.sub(f" {_TASK_PAUSE} ", _TASK_LEAVE_OUT_RE.sub(" not ", folded))
+    return [_stem(t) for t in _tokens(_TASK_PAUSE_RE.sub(f" {_TASK_PAUSE} ", folded))]
+
+
+class _Said(NamedTuple):
+    """The words a task's text may be made of (``_task_tokens``)."""
+
+    tokens: List[str]
+    turns: List[bool]  # this one turns around what follows it (``_TASK_TURNS``)
+    held: List[bool]  # a task can't start here: something before it holds it back
+
+
+def _read_said(tokens: List[str]) -> _Said:
+    """One pass over ``tokens``: which turn what follows them around, and what
+    is held back by one, in its clause or (``_TASK_HOLDS``) an earlier one."""
+    turns, held = [], []
+    carried = turned = False
+    clause: List[str] = []
+    for i, token in enumerate(tokens):
+        if token in _TASK_CLAUSE_ENDS:
+            turns.append(False)
+            held.append(False)
+            # "The mail says: …" goes on.
+            if not (token == _TASK_PAUSE and clause and clause[-1] in _TASK_RELAYS):
+                turned, clause = False, []
+            continue
+        held.append(turned or carried)
+        turn = token in _TASK_TURNS or (token in _TASK_TURNS_INSIDE and bool(clause))
+        if turn and token in _TASK_VISITS and tokens[i + 1 : i + 2] and tokens[i + 1] in _TASK_VISIT_NEXT:
+            turn = False
+        turns.append(turn)
+        if turn:
+            turned = True
+            carried = carried or token in _TASK_HOLDS
+        elif token in _TASK_STATES and not turned:
+            if clause[-1:] in (["i"], ["we"]) or _TASK_STATE_OPENERS.issuperset(clause):
+                carried = False
+        clause.append(token)
+    return _Said(tokens, turns, held)
+
+
+def _named_at(said: Sequence[str], start: int, *, opens: bool) -> bool:
+    """The user named a thing at ``start`` without a verb of their own: right
+    after one of ``_TASK_NAMED_AFTER``, or as a later item of its list; with
+    ``opens`` also as the first word of a clause ("the vet, I need to call")."""
+    crossed, words = False, 0
+    for i in range(start - 1, max(-1, start - 1 - _TASK_GAP_TOKENS), -1):
+        token = said[i]
+        if token in _TASK_NAMED_AFTER:
+            return not crossed or said[i + 1] != "to"
+        if token in _TASK_CLAUSE_ENDS:
+            if opens:
+                return True
+            crossed, words = True, 0
+        elif token not in _TASK_GLUE and token not in _TASK_TIME_WORDS:
+            words += 1
+            if not crossed or words > _TASK_ITEM_WORDS:
+                return False
+    return opens
+
+
+def _follows(task: List[str], said: _Said, at: int, *, whole: bool, ending: bool) -> bool:
+    """The rest of ``task`` stands in ``said`` from ``at`` on: in this order,
+    close together (``_TASK_GAP_WORDS``), nothing left out that turns it around
+    (``ending``: that doesn't matter) and, past the end of a clause, as an item
+    of a list. ``whole``: nothing left out, in one clause."""
+    for word in task:
+        left_out, room = 0, 0 if whole else _TASK_GAP_WORDS
+        crossed = False
+        for i in range(at, min(len(said.tokens), at + _TASK_GAP_TOKENS)):
+            token = said.tokens[i]
+            if token == word and not (crossed and left_out):
+                at = i + 1
+                break
+            if token in _TASK_CLAUSE_ENDS:
+                if whole:
+                    return False
+                crossed, left_out, room = True, 0, _TASK_ITEM_WORDS
+            elif token not in _TASK_GLUE and token not in _TASK_TIME_WORDS:
+                left_out += 1
+            if left_out > room or (said.turns[i] and not ending):
+                return False
+        else:
+            return False
+    return True
+
+
+def _said_in_order(
+    task: List[str], said: _Said, *, named: Optional[str] = None, whole: bool = False, ending: bool = False
+) -> bool:
+    """``task``'s words stand in ``said`` in this order (``_follows``), where
+    nothing before them holds them back (``_Said.held``; ``ending``: that
+    doesn't matter). ``named``: they are a thing the user named and the verb is
+    the model's ("said" elsewhere, or "free"; ``_named_at``)."""
+    starts = [i for i, t in enumerate(said.tokens) if t == task[0] and (ending or not said.held[i])]
+    return any(
+        (named is None or _named_at(said.tokens, start, opens=named == "said"))
+        and _follows(task[1:], said, start + 1, whole=whole, ending=ending)
+        for start in starts[:_TASK_STARTS]
+    )
+
+
+def _own_task_words(
+    text: object,
+    said: _Said,
+    *,
+    free_word: bool = True,
+    ending: bool = False,
+    med_words: FrozenSet[str] = frozenset(),
+) -> bool:
+    """``text`` is a task in the user's own words: short plain text
+    (``_plain_field``, ``_TASK_TEXT_RE``) with something in it besides glue
+    words, every word and number of it said, no more often than it was, in the
+    order they were said and not held back (``_said_in_order``). With
+    ``free_word`` one word may be the model's, from ``_TASK_FREE_WORDS``, where
+    the user named only a thing ("Call the vet" for "add the vet"). A task
+    about meds (``med_words``: the user's own, by name) must open with an
+    errand (``_MEDS_ERRAND_WORDS``) and be one piece of their words.
+    ``ending``: the call finishes or drops it, so "I don't need to go to the
+    gym" names it."""
+    plain = _plain_field(text, _TASK_TEXT_MAX_CHARS, _TASK_TEXT_RE)
+    if plain is None:
+        return False
+    raw = [t for t in _tokens(plain) if t not in _TASK_GLUE]
+    task = [_stem(t) for t in raw]
+    left = Counter(said.tokens)
+    unsaid = Counter(task) - left
+    if not ending and any(_MEDS_WORD_RE.fullmatch(t) or t in _TASK_MEDS_WORDS or t in med_words for t in raw):
+        ordered = [t for t in task if t not in _TASK_TIME_WORDS]
+        return (
+            not unsaid
+            and ordered[1 if ordered[0] == "go" and len(ordered) > 1 else 0] in _MEDS_ERRAND_WORDS
+            and "off" not in ordered
+            and _said_in_order(ordered, said, whole=True)
+        )
+    spare = [i for i, t in enumerate(raw) if t in _TASK_FREE_WORDS] if free_word else []
+    if unsaid:
+        spare = [i for i in spare if task[i] in unsaid] if unsaid.total() == 1 else []
+    # As said first; then with a word of the short list as the model's, said
+    # somewhere else ("add vet call" → "Call the vet") or not at all.
+    for free in ([] if unsaid else [None]) + spare[:3]:
+        own = [t for i, t in enumerate(task) if i != free]
+        ordered = [t for t in own if t not in _TASK_TIME_WORDS]
+        named = None if free is None else "free" if unsaid else "said"
+        if own and (not ordered or _said_in_order(ordered, said, named=named, ending=ending)):
+            return True
+    return False
+
+
 def _rx(*alternatives: str) -> re.Pattern:
     """Alternatives matched on the word string (lowercase words joined by
     single spaces, so "don't" reads "don t")."""
@@ -1989,11 +2300,14 @@ _RECALL_RE = _rx(
     r"(?:if|as) (?:i|you) remember",
 )
 _OUT_OF = r"out of (?!town|the|office|time|here|it|this|that|my|breath|order|control|range|stock\b)"
+# "I need to call the vet" states a task; "anything I need to know?" doesn't.
+# Everyday speech too ("I need to check my email"), so it covers only a task in
+# the user's own words (``TurnIntent.states_task``).
+_TASK_STATEMENT_RE = _rx(
+    r"i (?:need|have|gotta|got|ought|must|should) to", r"i gotta", r"i ?ve got to", r"need to do", r"have to do"
+)
 # A bare step answer opening the message ("done", "next", "ok done"), or "I
 # did it" / "I'm done": not "what did it say?" or "read me the next email".
-# "I need to call the vet" asks; "anything I need to know?" doesn't.
-_TASK_STATEMENT = r"i (?:need|have|gotta|got|ought|must|should) to|i ?ve got to|need to do|have to do"
-_TASK_STATEMENT_RE = _rx(_TASK_STATEMENT)
 _STEP_ANSWER = (
     r"^(?:(?:ok|okay|yes|yep|yeah|alright) )?(?:done|next|ready|got it|finished|did it|all done|all set|complete|"
     r"completed)\b|\bi (?:did it|m done|am done|finished|completed)\b"
@@ -2193,11 +2507,13 @@ _TODO_PUT_VERBS_RX = (
     + r"(?! (?:quiz|quizzes|music|songs?|stars?|art|culture|corn|tarts?|pillows?|rugs?|blankets?|figures?|"
     r"shift|insects?|bugs?)\b)"
 )  # fmt: skip
+_TODO_PRONOUNS_RX = r"(?:it|that|this|they|them|those|these)"
 _TODO_MOVE_ALTERNATIVES: Tuple[str, ...] = (
     _alternation(_TODO_OFF_FORMS) + " " + _TIME_OFF_RX + _TODO_THING_RX + r"off (?:of |from )?" + _TODO_LIST_RX,
     _alternation(_TODO_CHECK_OFF_FORMS) + " off " + _TODO_THING_RX + r"(?:on|from|in) " + _TODO_LIST_RX,
     r"get rid of " + _TODO_THING_RX + r"(?:on|from|in|off) (?:of )?" + _TODO_LIST_RX,
     _TODO_PUT_VERBS_RX + " " + _TODO_THING_RX + r"(?:on|onto) " + _TODO_LIST_RX,
+    r"get " + _TODO_PRONOUNS_RX + r" (?:(?:added|put) )?(?:to|on|onto) " + _TODO_LIST_RX,
 )
 _TODO_MOVE_RE = _rx(*_TODO_MOVE_ALTERNATIVES)
 # Anything but letters, digits, spaces, apostrophes and in-word hyphens, or a
@@ -2226,7 +2542,6 @@ def _pause_words(text: str) -> str:
 _TODO_OFFER_FRAME_RX = r"(?:want me to|like me to|should i|shall i|can i|could i|i can|i could) "
 # "Should that be on your to-do list, or is it done?" asks which, not whether.
 _NOT_A_CHOICE_RX = rf"(?!(?: lists?)?(?: {_MOVE_PAUSE.strip()})? or\b)"
-_TODO_PRONOUNS_RX = r"(?:it|that|this|they|them|those|these)"
 _TODO_OFFER_ALTERNATIVES: Tuple[str, ...] = (
     _TODO_OFFER_FRAME_RX
     + _alternation(_TODO_OFF_BASE)
@@ -2250,6 +2565,115 @@ _TODO_OFFER_ALTERNATIVES: Tuple[str, ...] = (
     + _NOT_A_CHOICE_RX,
     r"(?:should|shall|can|could) " + _TODO_PRONOUNS_RX + r" go (?:on|onto) " + _TODO_LIST_RX + _NOT_A_CHOICE_RX,
     r"(?:should|shall) " + _TODO_PRONOUNS_RX + r" be (?:on|in) " + _TODO_LIST_RX + _NOT_A_CHOICE_RX,
+    # "Want me to check your to-do list and add it if it's missing?"
+    _TODO_OFFER_FRAME_RX
+    + r"(?:check|open|pull up|go to|look at) "
+    + _TODO_LIST_RX
+    + r"(?: lists?)? (?:and|then) (?:then )?(?:add|put|stick) "
+    + _TODO_PRONOUNS_RX
+    + r"(?= (?:there|if|on it|to it)\b|$)",
+)
+_NEVER_RE = re.compile(r"(?!)")
+
+# The to-do list named as something read, worked on or talked about, not as
+# where a write goes: a write verb before it in the sentence isn't about it
+# ("put the kettle on, my to-do list is huge", "put some music on while I work
+# on my to-do list", "add the concert to my calendar and read my to-do list",
+# Jess's "Shall we move on to your to-do list?"). ``_drop_list_reads`` takes
+# such a mention out before the write verb + noun check. Read with each pause
+# kept as a word (``_pause_words``). A mention taken out by mistake, or one with
+# a real change after it ("check my to-do list and add the vet"), still lets a
+# task in the user's own words through (``TurnIntent._task_mention``).
+_LIST_NAME_RX = (
+    r"(?:my|the|your|our|this|that) (?:\w+ )??(?:to ?do lists?|to ?dos?(?: s(?= |$))?|task lists?|tasks|chores|errands|"
+    r"backlog|(?:work|personal) (?:lists?|items))\b"
+)
+# Where a clause of its own starts. "Work", "run", "switch", "power" are nouns
+# too: "add yard work to my to-do list" and "put fix the light switch on my
+# to-do list" name the list as the target.
+_LIST_CLAUSE_RX = (
+    r"(?:(?:^|(?<=zzpause )|(?:and|then|so|but|or|while|whilst|when|before|after|until|till|once|as|because|if|that|"
+    r"sure|i m|i am|we re|we are) )(?:(?:please|just|also|now|let|lets|s|me|us|i|we|you|m|am|re|are|ll|can|could|would|will|"
+    r"shall|should|want|wanna|like|need|have|gotta|to|gonna|going|get|try|trying|help|finally|then|keep) ){0,6})"
+)
+_LIST_READ_RE = _rx(
+    # Two write verbs that change nothing: "update me on the action items in
+    # that email", "add up the items".
+    r"updat(?:e|es|ed|ing) (?:me|us)(?! (?:my|the|our)\b)|add(?:s|ed|ing)? up(?! to\b)",
+    # Worked on or gone to: "work on", "go through", "move on to".
+    _LIST_CLAUSE_RX + r"(?:(?:work|start|focus|look|power|plow|jump|dive|dig|settle|crack|chip|catch)(?:s|ed|ing)? "
+    r"(?:(?:on|onto|in|into|at|through|away|up|over|back|down|with|started|going|ahead) ){0,2}"
+    r"(?:on|in|into|at|through|over|with|down|started)|"
+    r"(?:go|goes|going|get|gets|getting|got|run|runs|running|switch|switching|turn|turning|return|returning|head|heading|"
+    r"skip|skipping|come|coming|back|(?:move|moves|moved|moving) on) "
+    r"(?:(?:on|onto|in|into|at|through|away|up|over|back|down|with|started|going|ahead) ){0,2}"
+    r"(?:to|on|in|into|at|through|over|with|down|started)|"
+    # Read, done or passed over.
+    r"(?:read|reads|reading|show|check|checking|hear|see|view|open|review|reviewing|tell|do|doing|tackle|tackling|"
+    r"skip|skipping|ignore|ignoring|avoid|avoiding|face|facing|rattle|reel|list|recap|summari[sz]e|give|pull|bring)"
+    r"(?: (?:me|us|out|off|up|through|over)){0,2}) " + _LIST_NAME_RX,
+    # The subject of its own clause, never right after "to" / "on" … ("add it
+    # to my to-do list is what I meant") or "make sure", nor before "can you".
+    r"(?<!\bto )(?<!\bonto )(?<!\bfrom )(?<!\binto )(?<!\bin )(?<!\bon )(?<!\boff )(?<!\bof )(?<!\bsure )"
+    r"(?<!\bsure that )"
+    + _LIST_NAME_RX
+    + r"(?= (?:is|are|was|were|has|had|looks?|feels?|seems?|keeps?|got|gets?|needs?|"
+    r"(?:can|could|will|would)(?! you\b)|won t|isn t|aren t|can t|doesn t)\b| s (?:so|too|very|really|pretty|getting|"
+    r"got|a|huge|long|full|endless|insane|crazy|short|empty|growing|killing|been|out|still|not)\b)",
+    r"(?:reading|checking|reviewing|doing|tackling|skipping|ignoring|avoiding|facing) " + _LIST_NAME_RX,
+    r"(?:progress|headway|a (?:\w+ )?dent) (?:on|in|into|with|through) " + _LIST_NAME_RX,
+    r"(?:update|brief|fill|walk|talk|take|guide|run) (?:me|us) (?:in )?(?:on|through|over) " + _LIST_NAME_RX,
+    r"(?:time|timers?|alarms?|reminders?|minutes?|mins?|hours?|music|playlist|energy) for " + _LIST_NAME_RX,
+    # Whatever the user does to it meanwhile: "while I finish off …".
+    r"(?:while|whilst|until|till|before|after|once|so) (?:i|we|you) (?:(?:can|could|am|m|are|re|get|try|start|to) ){0,2}"
+    r"\w+ (?:(?:off|up|out|down|through|over|on|at|with) ){0,2}" + _LIST_NAME_RX,
+    # Asked about, unless that is what gets changed ("clear what's left on …").
+    r"(?P<asked>(?:what(?: s| is| was| else is| else s| all is| have i got| do i have| i have| do you have)|anything)"
+    r"(?: (?:still|left|due|today|currently|already|even|else)){0,2} (?:on|in) " + _LIST_NAME_RX + ")",
+    r"how (?:(?:s|is|are|was|about|long|big|bad|full|busy|does|do) ){1,2}" + _LIST_NAME_RX,
+    # Asking what to add: "what should I add to …?", "tell me what I should put
+    # on …", "is there anything I should add to …?". Not "whatever you find, add
+    # it to …" or "tell me what I should do and add it to …".
+    r"(?:(?:what|which(?: \w+)?)(?: else)? (?:should|could|can|shall|do|must) (?:i|we|you)(?: (?:need|have|want) to)?|"
+    r"(?:tell|show|know|see|hear|suggest|say)(?: me)? what(?: else)? (?:i|we|you) (?:should|could|can|need to|have to)|"
+    r"(?:(?:is|are|was|were) there|(?:did|does|do|has|have) (?:(?!zzpause)\w+ ){1,6}?(?:mention|say|have|list|include|"
+    r"contain|suggest)) (?:anything|something|things|stuff)(?: else)?(?: (?:i|we|you) (?:should|could|can|need to|have to)|"
+    r" to| worth)) (?:add|adding|put|putting|write|stick) (?:(?!zzpause)\w+ ){0,3}?(?:to|on|onto|in) " + _LIST_NAME_RX,
+)
+_LIST_ASKED_IS_OBJECT = _terms(
+    "delete remove drop clear erase mark cross tick complete finish cancel move update change edit rename off up"
+)
+# Going through the list to end tasks: "go through my to-do list and drop
+# anything about the garage" names no task, so it opens the tools that end one,
+# as "never mind" does.
+_LIST_THEN_END_RE = re.compile(
+    r"\b" + _LIST_NAME_RX + r" (?:\w+ ){0,8}?(?:and|then|zzpause) (?:(?:then|please|just|also) ){0,2}"
+    r"(?:remove|delete|drop|clear|mark|tick|cross|complete|finish|erase)\b"
+)
+# The families the to-do list's name is a noun of ("list" is one of LIST's).
+_LIST_READ_FAMILIES = frozenset({TASK, LIST})
+
+
+def _drop_list_reads(paused: str) -> str:
+    """``paused`` (a ``_pause_words`` string) as a plain word string, without
+    the mentions of the to-do list that are no target for a write verb
+    (``_LIST_READ_RE``)."""
+
+    def keep(m: re.Match[str]) -> str:
+        if not m.group("asked"):
+            return " "
+        before = paused[: m.start()].split()[-3:]
+        if before[-1:] == ["of"]:  # "delete all of what's on …", not "a summary of …"
+            before = [w for w in before[:-1] if w not in ("all", "some", "any", "most", "none")]
+        return m.group(0) if before and before[-1] in _LIST_ASKED_IS_OBJECT else " "
+
+    return " ".join(w for w in _LIST_READ_RE.sub(keep, paused).split() if w != _MOVE_PAUSE.strip())
+
+
+# "Take the vet off my list": the shopping list's name too, so it covers only a
+# task in the user's own words (``TurnIntent.states_task``).
+_MY_LIST_OFF_RE = _rx(
+    r"(?:take|took|get|got|knock|scratch|strike|cross|check|tick)(?:ed|ing)? (?:\w+ ){1,8}?off (?:of )?(?:my|the|our) list"
 )
 _FAMILY_PHRASES: Dict[str, re.Pattern] = {
     MEMORY: _rx(
@@ -2381,8 +2805,10 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
     # dos" / "todo" count only with a write verb (``_FAMILY_NOUN_PHRASES``,
     # ``_FAMILY_NOUNS``), or moving a thing on or off it without one
     # (``_TODO_MOVE_RE``, read per sentence in ``TurnIntent.via_for_family``).
-    TASK: _rx(
-        _TASK_STATEMENT,
+    # No phrase opens every task tool: "never mind, read me the newsletter" or
+    # "explain it step by step" would let what was read plant a new task.
+    TASK: _NEVER_RE,
+    TASK_END: _rx(
         r"(?:i ?m|i am|we ?re|we are) done",
         r"done (?:with|it)",
         r"mark (?:\w+ )?(?:as )?(?:done|complete|completed|finished)",
@@ -2397,6 +2823,8 @@ _FAMILY_PHRASES: Dict[str, re.Pattern] = {
         r"drop (?:it|that|this)",
         r"g[ai]ve up on",
         r"no longer need",
+    ),
+    TASK_STEPS: _rx(
         r"break (?:it|this|that|\w+) down",
         r"step by step",
         r"small(?:er)? steps",
@@ -2568,10 +2996,11 @@ _ASK_STANDALONE: Dict[str, re.Pattern] = {
     MEMORY: _rx(r"remember", r"(?:save|note|store) (?:that|this|it|them)"),
     REMINDER: _rx(r"remind\w*"),
     SELFCARE: _rx(r"(?:log|track) (?:that|this|it|them)"),
-    # Also an offer to move a thing on or off the to-do list with no write
-    # verb (``_TODO_OFFER_ALTERNATIVES``): "Should that go on your to-do
-    # list?", "Want me to take it off your to-dos?".
-    TASK: _rx(r"mark (?:it|that|this|them) (?:as )?(?:done|complete|completed|finished)", *_TODO_OFFER_ALTERNATIVES),
+    # An offer to move a thing on or off the to-do list with no write verb
+    # (``_TODO_OFFER_ALTERNATIVES``): "Should that go on your to-do list?",
+    # "Want me to take it off your to-dos?".
+    TASK: _rx(*_TODO_OFFER_ALTERNATIVES),
+    TASK_END: _rx(r"mark (?:it|that|this|them) (?:as )?(?:done|complete|completed|finished)"),
     PHONE: _rx(r"(?:ring|ping|buzz) (?:it|your (?:light )?phone)", r"make (?:it|your (?:light )?phone) ring"),
 }
 
@@ -2703,6 +3132,8 @@ _FAMILY_WRITE_VERBS: Dict[str, FrozenSet[str]] = {
     MUSIC: frozenset(),
     PHONE: frozenset(),  # phrases only
     SCOUT: frozenset(),  # phrases only (+ CALENDAR's write verbs and nouns)
+    TASK_END: frozenset(),  # phrases only (+ TASK's write verbs and nouns)
+    TASK_STEPS: frozenset(),
 }
 _DETERMINERS = _terms(
     "a an the my your our his her their its this that these those any some every each new last latest recent one"
@@ -2711,6 +3142,7 @@ _DETERMINERS = _terms(
 _CONTRACTION_HOSTS = _terms("let it that what there here he she who where how")
 _PRONOUN_OBJECTS = _terms("it that this them those these")
 
+_TASK_NOUNS = _terms("task tasks todo todos chore chores backlog item items errand errands")
 _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     MEMORY: _terms("memory memories note notes fact facts profile vault"),
     REMINDER: _terms("reminder reminders alarm alarms timer timers nudge nudges alert alerts"),
@@ -2728,7 +3160,10 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     ),
     DND: _terms("dnd announcements notifications"),
     LIST: _terms("list lists shopping groceries grocery errand errands item items cart"),
-    TASK: _terms("task tasks todo todos chore chores backlog item items errand errands"),
+    TASK: _TASK_NOUNS,
+    # What Jess's question must name for one of their phrases to count.
+    TASK_END: _TASK_NOUNS,
+    TASK_STEPS: _TASK_NOUNS,
     KITCHEN: _terms(
         "pantry fridge freezer cupboard cupboards spice spices inventory stock plan meal dinner dinners recipe "
         "recipes dish dishes groceries receipt leftovers ingredient ingredients portion portions"
@@ -2763,31 +3198,34 @@ _FAMILY_NOUNS: Dict[str, FrozenSet[str]] = {
     # Phrases only; "add the symphony one to my calendar" counts as CALENDAR.
     SCOUT: frozenset(),
 }
+# "to do" alone is everyday speech ("a lot to do", "something new to
+# do"): it is the list's name only as one of these, or right after a
+# determiner ("add it to my to-do", "make a new to-do for the vet").
+# "to-do's" reads "to do s". The work / personal lists (work_hours.py)
+# count the same way: with a write verb ("add it to my work list", "make
+# the report a work task"), never alone — "what's on my work list?" is a
+# read. Not "work to do": "I have work to do, make it quick" is everyday
+# speech ("my work to do list" / "work to dos" already match).
+_TASK_NOUN_PHRASES: Tuple[str, ...] = (
+    "to do list",
+    "to do lists",
+    "to do item",
+    "to do items",
+    "to dos",
+    "to do s",
+    "a new to do",
+    *(f"{det} to do" for det in ("a", "my", "the", "your", "our")),
+    *(
+        f"{area} {noun}"
+        for area in ("work", "personal")
+        for noun in ("list", "lists", "task", "tasks", "item", "items")
+    ),
+)
 _FAMILY_NOUN_PHRASES: Dict[str, Tuple[str, ...]] = {
     DND: ("do not disturb", "sleep mode", "quiet mode"),
-    # "to do" alone is everyday speech ("a lot to do", "something new to
-    # do"): it is the list's name only as one of these, or right after a
-    # determiner ("add it to my to-do", "make a new to-do for the vet").
-    # "to-do's" reads "to do s". The work / personal lists (work_hours.py)
-    # count the same way: with a write verb ("add it to my work list", "make
-    # the report a work task"), never alone — "what's on my work list?" is a
-    # read. Not "work to do": "I have work to do, make it quick" is everyday
-    # speech ("my work to do list" / "work to dos" already match).
-    TASK: (
-        "to do list",
-        "to do lists",
-        "to do item",
-        "to do items",
-        "to dos",
-        "to do s",
-        "a new to do",
-        *(f"{det} to do" for det in ("a", "my", "the", "your", "our")),
-        *(
-            f"{area} {noun}"
-            for area in ("work", "personal")
-            for noun in ("list", "lists", "task", "tasks", "item", "items")
-        ),
-    ),
+    TASK: _TASK_NOUN_PHRASES,
+    TASK_END: _TASK_NOUN_PHRASES,
+    TASK_STEPS: _TASK_NOUN_PHRASES,
     KITCHEN: ("meal plan", "meal prep"),
 }
 # A selfcare noun alone counts in a message this short ("my lunch" + photo).
@@ -2797,9 +3235,13 @@ _SHORT_MESSAGE_WORDS = 4
 # families ("remove milk", "got eggs and bread", "uncheck the milk").
 # Not in a question ("got any emails?", "is the laundry done?"), and not on
 # "it" / "them" ("add it" answers Jess's question — the confirmed path).
-_SHORT_WRITE_FAMILIES = frozenset({LIST, TASK, KITCHEN})
+# For the to-do list it only ends a task: a new one needs the user's own words
+# ("got coffee, read the newsletter").
+_SHORT_WRITE_FAMILIES = frozenset({LIST, KITCHEN, TASK_END})
+_LIST_LIKE_FAMILIES = _SHORT_WRITE_FAMILIES | {TASK, TASK_STEPS}
 _SHORT_WRITE_WORDS = 5
 _SHORT_WRITE_CUES = _terms("add remove delete uncheck cross tick got bought drop clear mark tossed")
+_SHORT_END_CUES = _SHORT_WRITE_CUES - {"add"}
 _SHORT_WRITE_NOT_AFTER = _terms("it them that this those these any anything mail email emails messages time")
 _QUESTION_STARTS = _terms(
     "is are was were do does did can could will would should has have had what which who whom whose when where why "
@@ -2828,8 +3270,11 @@ _LEADING_CLAUSE_RE = re.compile(r"[,.!?;:\n]|\s[-–—]\s|\band\b|\bthen\b")
 _TRIGGER_RE = re.compile(r"[a-z_]{1,40}")
 # "the email about the location change": an about-clause is a topic, so the
 # verb + noun rule doesn't read it (up to the next and / then / so / comma).
-# "for about 40 seconds" is a length, not a topic.
-_TOPIC_CLAUSE_RE = re.compile(r"(?<!\bfor )\b(?:about|regarding)\b.*?(?=,|\b(?:and|then|so|to|on|in|into|onto)\b|$)")
+# "for about 40 seconds" is a length, not a topic; "about my to-do list" doesn't
+# end at its "to".
+_TOPIC_CLAUSE_RE = re.compile(
+    r"(?<!\bfor )\b(?:about|regarding)\b.*?(?=,|\b(?:and|then|so|to(?![ -]?dos?\b)|on|in|into|onto)\b|$)"
+)
 
 
 def _verb_tokens(tokens: List[str], verbs: FrozenSet[str]) -> bool:
@@ -2879,12 +3324,12 @@ def _verb_and_noun(sentence: str, family: str) -> bool:
     )
 
 
-def _short_upkeep(tokens: List[str], question: bool) -> bool:
+def _short_upkeep(tokens: List[str], question: bool, cues: FrozenSet[str] = _SHORT_WRITE_CUES) -> bool:
     """A list word in a short statement: "remove milk", "got eggs and bread"."""
     if question or len(tokens) > _SHORT_WRITE_WORDS:
         return False
     return any(
-        t in _SHORT_WRITE_CUES and (i + 1 == len(tokens) or tokens[i + 1] not in _SHORT_WRITE_NOT_AFTER)
+        t in cues and (i + 1 == len(tokens) or tokens[i + 1] not in _SHORT_WRITE_NOT_AFTER)
         for i, t in enumerate(tokens)
     )
 
@@ -2897,8 +3342,6 @@ def _asks_for(words: str, sentences: List[str], family: str, question: bool = Fa
     if family == MEMORY:
         words = _RECALL_RE.sub(" ", words)
         sentences = [_RECALL_RE.sub(" ", s) for s in sentences]
-    elif family == TASK and question:
-        words = _TASK_STATEMENT_RE.sub(" ", words)
     if _phrase_or_verb(words, family):
         return True
     if family == WORKOUT and any(_WORKOUT_SET_RE.search(s) for s in sentences):
@@ -2908,7 +3351,8 @@ def _asks_for(words: str, sentences: List[str], family: str, question: bool = Fa
     tokens = words.split()
     if family == SELFCARE and len(tokens) <= _SHORT_MESSAGE_WORDS and _has_noun(words, family):
         return True
-    return family in _SHORT_WRITE_FAMILIES and _short_upkeep(tokens, question)
+    cues = _SHORT_END_CUES if family == TASK_END else _SHORT_WRITE_CUES
+    return family in _SHORT_WRITE_FAMILIES and _short_upkeep(tokens, question, cues)
 
 
 def _pronoun_after_verb(words: str, family: str) -> bool:
@@ -2918,20 +3362,52 @@ def _pronoun_after_verb(words: str, family: str) -> bool:
     return any(t in verbs and i + 1 < len(tokens) and tokens[i + 1] in _PRONOUN_OBJECTS for i, t in enumerate(tokens))
 
 
-def _ask_is_about(sentences: List[str], family: str) -> bool:
+# "Your to-do list is clear, want me to add that?": the list in the clause
+# before the offer, like the sentence before it.
+_OFFER_ON_IT_RE = re.compile(
+    r"^(?:(?:so|and|but) )?(?:want me to|do you want me to|would you like me to|should i|shall i) (?:(?:just|also) )?"
+    r"(?:\w+ (?:it|that|this|them|those|these|one)|(?:drop|remove|clear|delete) (?:a few|a couple|some))\b"
+)
+
+
+def _offers_on_named_list(offer: str, family: str) -> bool:
+    """``offer`` (a ``_pause_words`` string) names the list, then after its last
+    pause offers to change "it" / "that" there, and nothing of another
+    family's ("… want me to add it to your calendar?")."""
+    head, pause, tail = offer.rpartition(_MOVE_PAUSE)
+    return (
+        bool(pause)
+        and bool(_OFFER_ON_IT_RE.search(tail))
+        and _write_verb(tail, family)
+        and _has_noun(head, family)
+        and not any(_has_noun(tail, other, moves=False) for other in _FAMILY_NOUNS if other not in _LIST_LIKE_FAMILIES)
+    )
+
+
+def _ask_is_about(sentences: List[str], family: str, drop_reads: bool = True) -> bool:
     """Jess's closing question names this kind of change: a standalone offer
     ("Should I remember that?", "Want me to book it?"), or a family phrase or
     write verb together with a family noun — in the question, or in the
     sentence before it when the verb's object is "it" / "that". For the
     list-like families a list verb is enough ("Want me to remove the milk?").
     For MEDIA, a do-over offer too (``_media_redo_offer``). A "read more"
-    offer never counts."""
+    offer never counts. ``drop_reads``: the to-do list where it is only read or
+    worked on is no noun (``_drop_list_reads``)."""
     ask = word_string(sentences[-1])
     if family == MEMORY:
         ask = _RECALL_RE.sub(" ", ask)
     standalone = _ASK_STANDALONE.get(family)
-    # A to-do offer is read with its pauses kept (``_TODO_OFFER_ALTERNATIVES``).
-    offer = _pause_words(lower_text(sentences[-1])) if family == TASK else ask
+    offer = ask
+    if family in _LIST_READ_FAMILIES:
+        # A to-do offer is read with its pauses kept (``_TODO_OFFER_ALTERNATIVES``),
+        # the rest without the list where it is only read or worked on.
+        offer = _pause_words(lower_text(sentences[-1]))
+        if drop_reads:
+            ask = _drop_list_reads(offer)
+        if _offers_on_named_list(offer, family):
+            return True
+    elif family == TASK_END and _LIST_THEN_END_RE.search(_pause_words(lower_text(sentences[-1]))):
+        return True
     if standalone is not None and standalone.search(offer):
         return True
     if family == MEDIA and _media_redo_offer(sentences, ask):
@@ -2942,7 +3418,7 @@ def _ask_is_about(sentences: List[str], family: str) -> bool:
     if (
         family in _SHORT_WRITE_FAMILIES
         and _verb_tokens(ask.split(), _ASK_LIST_VERBS)
-        and not any(_has_noun(ask, other, moves=False) for other in _FAMILY_NOUNS if other not in _SHORT_WRITE_FAMILIES)
+        and not any(_has_noun(ask, other, moves=False) for other in _FAMILY_NOUNS if other not in _LIST_LIKE_FAMILIES)
     ):
         return True
     if not (_FAMILY_PHRASES[family].search(ask) or _write_verb(ask, family)):
@@ -3316,6 +3792,10 @@ class TurnIntent:
         self._words: Optional[str] = None
         self._sentences: List[str] = []
         self._move_sentences: List[str] = []
+        self._list_sentences: Optional[List[str]] = None
+        # How the message mentions a task without naming the list, and the
+        # words that may make up its text (``_task_mention``).
+        self._mention: Optional[Tuple[Optional[str], _Said]] = None
         self._question = False
         self._yes: Optional[bool] = None
         self._ask: Optional[List[str]] = None
@@ -3461,11 +3941,23 @@ class TurnIntent:
                 self._confirms[family] = bool(self._ask) and _ask_is_about(self._ask, family)
         return self._confirms[family]
 
+    def _sentences_for(self, family: str) -> List[str]:
+        """The message's sentences as word strings; for the list families
+        without the to-do list where it is only read, worked on or talked
+        about (``_drop_list_reads``)."""
+        if family not in _LIST_READ_FAMILIES:
+            return self._sentences
+        if self._list_sentences is None:
+            self._list_sentences = [_drop_list_reads(s) for s in self._move_sentences]
+        return self._list_sentences
+
     def via_for_family(self, family: str) -> Optional[str]:
         if family not in self._via:
             self._prepare()
-            if _asks_for(self._words or "", self._sentences, family, self._question) or (
-                family == TASK and any(_TODO_MOVE_RE.search(s) for s in self._move_sentences)
+            if (
+                _asks_for(self._words or "", self._sentences_for(family), family, self._question)
+                or (family == TASK and any(_TODO_MOVE_RE.search(s) for s in self._move_sentences))
+                or (family == TASK_END and any(_LIST_THEN_END_RE.search(s) for s in self._move_sentences))
             ):
                 self._via[family] = "request"
             elif self.confirms(family):
@@ -3483,13 +3975,77 @@ class TurnIntent:
             return "request"
         return "confirmed" if "confirmed" in found else None
 
-    def via_for_all(self, needs: List[FrozenSet[str]]) -> Optional[str]:
-        """Every family set in ``needs`` must be asked for: ``request`` when
-        all are, ``confirmed`` when some only by a yes, None when one isn't."""
-        found = [self.via_for(families) for families in needs]
-        if not found or None in found:
+    def _task_mention(self) -> Tuple[Optional[str], _Said]:
+        """How the message mentions a task without asking for a change to the
+        to-do list, and the words (``_read_said``) that may make up its text:
+        "request" for "I need to …" (not in a question), a phrase that
+        finishes, drops or breaks one down, a shopping-list request ("add … to
+        my list", "take … off my list", "we need milk"), or a write verb next
+        to a list that looks only read ("check my to-do list and add the
+        vet"); "confirmed" for a yes to a question of Jess's of the last two
+        kinds, of which what she offers to add counts too; else None. Worked
+        out once."""
+        if self._mention is None:
+            self._prepare()
+            words = self._words or ""
+            via = None
+            if (
+                (not self._question and _TASK_STATEMENT_RE.search(words))
+                or _MY_LIST_OFF_RE.search(words)
+                or any(self.via_for_family(f) == "request" for f in (TASK_END, TASK_STEPS, LIST))
+                or any(_verb_and_noun(s, TASK) for s in self._sentences)
+            ):
+                via = "request"
+            if self.confirms(LIST) or (self._yes and self._ask and _ask_is_about(self._ask, TASK, drop_reads=False)):
+                via = "confirmed"
+            said = _task_tokens(self._user_text) if via else []
+            if via == "confirmed":
+                # Only what she offered to add: "Should I open your list and
+                # put the vet in?".
+                ask = _task_tokens((self._ask or [""])[-1], offer=True)
+                puts = [i for i, t in enumerate(ask) if t in _TASK_PUT_WORDS]
+                ask = ask[puts[-1] if puts else 0 :]
+                said = [*said, _TASK_PAUSE, *(ask[: ask.index("or")] if "or" in ask else ask)]
+            self._mention = via, _read_said(said)
+        return self._mention
+
+    def states_task(self, text: object, *more: object, ending: bool = False) -> Optional[str]:
+        """How the user stated the task ``text`` (an errand too): it is in
+        their own words (``_own_task_words``; so is every one of ``more`` that
+        isn't empty, with no word of the model's) in a message that mentions a
+        task (``_task_mention``). Such a mention is everyday speech ("never
+        mind, read me the newsletter"), so text the turn read must not ride on
+        it; the user's own words can't be planted. ``ending``: the call
+        finishes or drops the task. None otherwise."""
+        via, said = self._task_mention()
+        if via is None:
             return None
-        return "request" if all(v == "request" for v in found) else "confirmed"
+        meds = frozenset(w for n in self._all_medication_names() for w in n.required)
+        if not _own_task_words(text, said, ending=ending, med_words=meds):
+            return None
+        rest = (m for m in more if m not in (None, ""))
+        return via if all(_own_task_words(m, said, free_word=False, med_words=meds) for m in rest) else None
+
+    def task_via(self, tool_name: str, arguments: Any) -> Optional[str]:
+        """A task tool's call when no family of its own is asked for: the task
+        and its notes or context in the user's own words (``states_task``), a
+        due date that is a date or said, and, for ``move_task``, the list it
+        goes to said."""
+        if not isinstance(arguments, dict):
+            return None
+        more = [arguments.get(f) for f in _TASK_NOTE_FIELDS]
+        due = arguments.get("due_date")
+        if not (isinstance(due, str) and _ISO_DATE_RE.fullmatch(due)):
+            more.append(due)
+        if tool_name == "move_task":
+            more.append(arguments.get("area") or "-")
+        return self.states_task(arguments.get("task"), *more, ending=tool_name in ("complete_task", "drop_task"))
+
+    def task_miss(self) -> str:
+        """For the refusal log, never the text: ``no_mention`` when the message
+        mentions no task, ``unsaid`` when it does and the call's words aren't
+        the user's."""
+        return "unsaid" if self._task_mention()[0] else "no_mention"
 
     def names_action(self, via: Optional[str], action: Optional[str]) -> Optional[str]:
         """``via`` (a SELFCARE request or yes) when words name ``action``
@@ -3806,34 +4362,59 @@ def _action(arguments: Any) -> Optional[str]:
     return action if isinstance(action, str) else None
 
 
-def _needs(tool_name: str, spec: GatedTool, arguments: Any) -> List[FrozenSet[str]]:
-    """The family sets a call needs, each satisfied by any one of its
-    families. brain_dump: one per distinct item destination, read the way
-    ``process_brain_dump`` reads the item (unknown category → idea, missing
-    urgency → someday)."""
-    if tool_name != "brain_dump":
-        return [spec.families]
+def _dump_destination(item: Any) -> str:
+    """Where ``process_brain_dump`` sends one item (unknown category → idea,
+    missing urgency → someday)."""
     from orchestrator.brain_dump_manager import VALID_CATEGORIES, destination
 
+    raw = item if isinstance(item, dict) else {}
+    category, urgency = raw.get("category", "idea"), raw.get("urgency", "someday")
+    return destination(
+        category if isinstance(category, str) and category in VALID_CATEGORIES else "idea",
+        urgency if isinstance(urgency, str) else "someday",
+    )
+
+
+def _asks_for_task(tool_name: str, arguments: Any) -> bool:
+    """The call changes the to-do backlog: a task tool, or a ``brain_dump``
+    with a task or errand in it."""
+    if tool_name != "brain_dump":
+        return tool_name in _TASK_TOOLS
+    items = arguments.get("items") if isinstance(arguments, dict) else None
+    return isinstance(items, list) and any(_dump_destination(i) == "backlog" for i in items)
+
+
+def _brain_dump_via(turn: TurnIntent, arguments: Any) -> Optional[str]:
+    """How a brain_dump is asked for: every item must be, each by one of the
+    families its destination needs (``_dump_destination``). A backlog
+    item (task, errand) may also be stated in the user's own words
+    (``TurnIntent.states_task``)."""
     items = arguments.get("items") if isinstance(arguments, dict) else None
     if not isinstance(items, list) or not items:
-        return [_BRAIN_DUMP_MEMORY]
-    needs = []
+        return turn.via_for(_BRAIN_DUMP_MEMORY)
+    found = []
     for item in items:
-        raw = item if isinstance(item, dict) else {}
-        category = raw.get("category", "idea")
-        category = category if isinstance(category, str) and category in VALID_CATEGORIES else "idea"
-        urgency = raw.get("urgency", "someday")
-        where = destination(category, urgency if isinstance(urgency, str) else "someday")
+        where = _dump_destination(item)
         if where == "reminder":
-            families = _BRAIN_DUMP_REMINDER
+            found.append(turn.via_for(_BRAIN_DUMP_REMINDER))
         elif where == "backlog":
-            families = _BRAIN_DUMP_ERRAND if category == "errand" else _BRAIN_DUMP_TASK
+            found.append(turn.via_for(_BRAIN_DUMP_TASK) or turn.states_task(item.get("text")))
         else:
-            families = _BRAIN_DUMP_MEMORY
-        if families not in needs:
-            needs.append(families)
-    return needs
+            found.append(turn.via_for(_BRAIN_DUMP_MEMORY))
+        if found[-1] is None:
+            return None
+    return "request" if all(v == "request" for v in found) else "confirmed"
+
+
+def _asked_via(turn: TurnIntent, tool_name: str, spec: GatedTool, arguments: Any) -> Optional[str]:
+    """How the user asked for this kind of change: ``request``, ``confirmed``
+    or None. Tools with a narrower rule of their own add it in ``_decide``."""
+    if tool_name == "brain_dump":
+        return _brain_dump_via(turn, arguments)
+    via = turn.via_for(spec.families)
+    if via is None and tool_name in _TASK_TOOLS:
+        via = turn.task_via(tool_name, arguments)
+    return via
 
 
 def _decide(
@@ -3856,12 +4437,11 @@ def _decide(
     action = _action(arguments)
     if action in spec.open_actions:
         return None
-    needs = _needs(tool_name, spec, arguments)
     if not after_untrusted:
         # Not judged; but a yes (not the user's own request) to Jess's question
         # about this change is how a refusal usually ends, so count it (it also
         # counts offers Jess made on her own).
-        if turn.via_for_all(needs) == "confirmed":
+        if _asked_via(turn, tool_name, spec, arguments) == "confirmed":
             TOOL_INTENT_DECISION.labels(tool=tool_name, result="allowed", via="confirmed_next_turn").inc()
         return None
     if tool_name == "routine_action" and turn.routine_moved:
@@ -3881,13 +4461,13 @@ def _decide(
     elif tool_name == "selfcare_log":
         # Only the action the user's words name: "I had a long day" must not
         # log anything.
-        via = turn.names_action(turn.via_for_all(needs), action)
+        via = turn.names_action(turn.via_for(spec.families), action)
     elif tool_name == "update_data":
         # DATA, and on top the change itself: "log my meds" or "set a reminder
         # for my meds" open DATA but must not remove a med, plant one a later
         # "I took my lunch" reads as a dose, or add a project every prompt
         # renders. Only the named actions are granted.
-        via = turn.via_for_all(needs)
+        via = turn.via_for(spec.families)
         if via is not None:
             via = turn.project_via(arguments) if action in _PROJECT_ACTIONS else turn.meds_list_via(arguments)
     elif tool_name == "routine_action":
@@ -3902,7 +4482,7 @@ def _decide(
             # whose selfcare action they name.
             via = turn.via_for(_fs(ROUTINE)) or turn.names_action(turn.via_for(_fs(SELFCARE)), step_action)
     else:
-        via = turn.via_for_all(needs)
+        via = _asked_via(turn, tool_name, spec, arguments)
     if via is None and ack_grant and turn.take_ack(tool_name, arguments):
         via = "acknowledged"
     if via is not None:
@@ -4012,31 +4592,44 @@ def _check_call(
                 action or "-",
             )
         else:
-            _log_refusal(tool_name, action, label, reason=reason, trigger=trigger, shadow=shadow, first=first_block)
+            why = turn.task_miss() if _asks_for_task(tool_name, arguments) else "-"
+            _log_refusal(
+                tool_name, action, label, reason=reason, trigger=trigger, shadow=shadow, first=first_block, why=why
+            )
     except Exception:  # noqa: BLE001 — logging must never undo the refusal
         logger.debug("[TOOL-INTENT] Refusal log failed", exc_info=True)
     return None if shadow else refusal
 
 
 def _log_refusal(
-    tool: str, action: Optional[str], label: str, *, reason: str, trigger: str, shadow: bool, first: bool
+    tool: str,
+    action: Optional[str],
+    label: str,
+    *,
+    reason: str,
+    trigger: str,
+    shadow: bool,
+    first: bool,
+    why: str = "-",
 ) -> None:
-    """Tool names (schema allow-list), a schema enum action and the reason
+    """Tool names (schema allow-list), a schema enum action, the reason and,
+    for a task tool, why its words didn't count (``TurnIntent.task_miss``)
     only: never arguments — they carry the user's or the content's text."""
     act = action or "-"
     trig = trigger if isinstance(trigger, str) and _TRIGGER_RE.fullmatch(trigger) else "-"
     if shadow:
         logger.info(
-            "[%s] Would block unrequested %s call (shadow mode, reason=%s, trigger=%s): action=%s",
+            "[%s] Would block unrequested %s call (shadow mode, reason=%s, trigger=%s): action=%s task_words=%s",
             label,
             tool,
             reason,
             trig,
             act,
+            why,
         )
         return
-    fmt = "[%s] Blocked unrequested %s call (reason=%s, trigger=%s): action=%s"
+    fmt = "[%s] Blocked unrequested %s call (reason=%s, trigger=%s): action=%s task_words=%s"
     if first:
-        logger.warning(fmt, label, tool, reason, trig, act)
+        logger.warning(fmt, label, tool, reason, trig, act, why)
     else:
-        logger.info(fmt, label, tool, reason, trig, act)
+        logger.info(fmt, label, tool, reason, trig, act, why)

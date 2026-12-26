@@ -4,6 +4,29 @@ All notable changes to Brain Gateway are documented in this file. The format is 
 
 ---
 
+## [Unreleased] — To-do tasks: outside text can't plant one, and a stored one is only data (2026-12-25)
+
+No owner steps. The tool descriptions change, so the brain's prompt cache is rebuilt once after the deploy.
+
+### Why
+Four gaps left open by the to-do gate (2026-12-16 entry below). Task text went raw into every later system prompt, and on a turn that read a mail or a page, everyday speech ("never mind, read me the newsletter", "put the kettle on, my to-do list is huge") let that text get a task stored.
+
+### Changed
+- **Task text is data** (`prompt_builder.plain_line` / `inline_data`): backlog tasks, decomposed tasks and steps, focus tasks and interruption bookmarks are stored as one plain line, and prompts render them quoted, bounded and labelled as data. `INTERRUPTED CONTEXT` was raw too. The briefings, the weekly review, focus check-ins and `GET /api/tasks?status=open` get the plain line.
+- **`orchestrator/tool_intent.py`**:
+  - No everyday phrase opens `add_task` or `move_task`. "Never mind" / "I finished …" open only `complete_task` / `drop_task`, "step by step" only `decompose_task`.
+  - The to-do list named only as something read, worked on or talked about is no target for a write verb, in the user's message and in Jess's offers.
+  - A task mentioned any other way ("I need to call the vet", "add call the vet to my list") runs only in the user's own words, never what a negation or "the mail says" holds back, and one about meds only as an errand ("pick up my meds").
+  - A yes to a removal offer ("Want me to remove the milk?") no longer opens adding a task.
+- **`add_task` / `drop_task` descriptions** say "my to-do list"; "my list" stays the shopping list's name.
+- Refusal log lines for the task tools end in `task_words=unsaid|no_mention`.
+- `bgw_tool_result_markup_neutralized_total` has new `tool` values: `backlog`, `decomposed_task`, `focus`, `bookmark`.
+- **Behavior change, judged turns only:** a task the model words differently from the user costs one "yes" unless the to-do list is named as the target ("I need to ring Sam" → "Phone Sam about Friday"). Known limits: the `tool_intent` docstring.
+- Docs: `TECHNICAL_REFERENCE.md` → Work and personal, Write-tool gate; `monitoring/README.md`; `.claude/agents/prod-support.md`.
+- Tests: `test_tool_intent_gate.py`, `test_backlog.py`, `test_prompt_layout.py`, `test_context_tracker.py`, `test_task_decomposition.py`, `test_focus_body_doubling.py`, `test_evening_briefing.py`, `test_metric_preseed.py`.
+
+---
+
 ## [Unreleased] — Write-tool gate: reading the to-do list is not a task request (2026-12-16)
 
 No owner steps.
